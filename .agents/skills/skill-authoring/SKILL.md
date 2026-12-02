@@ -2,7 +2,7 @@
 name: skill-authoring
 description: >-
   Authoring and pruning agent instructions.
-  Use when creating, editing, or auditing a SKILL.md, references/ checklist, or AGENTS.md;
+  Use when creating, editing, or auditing a SKILL.md, references/ checklist, or AGENTS.md.
 ---
 
 # Skill Authoring Guide

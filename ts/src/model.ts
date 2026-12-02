@@ -1,5 +1,6 @@
 import { TableAuditor } from "./audit.js"
 import { EmissionError, F8Error, toF8Error } from "./errors.js"
+import { stringifyStrict } from "./json.js"
 import type {
   CellError,
   CellInspection,
@@ -33,28 +34,28 @@ import type {
 
 export interface WasmCompiledModelBinding {
   free(): void
-  emitWorkbook(options?: unknown): Uint8Array
-  summary(): unknown
-  errors(): unknown
-  toMarkdown(options?: unknown): string
+  emitWorkbook(optionsJson?: string): Uint8Array
+  summary(): string
+  errors(): string
+  toMarkdown(optionsJson?: string): string
   value(target: string, row?: string, col?: string): unknown
   num(target: string, row?: string, col?: string): number
   formatted(target: string, row?: string, col?: string, unit?: string): string
-  inspectCell(target: string, row?: string, col?: string): unknown
-  inspectTable(table: string): unknown
-  inspectSheet(sheet: string): unknown
+  inspectCell(target: string, row?: string, col?: string): string
+  inspectTable(table: string): string
+  inspectSheet(sheet: string): string
   precedentsOf(
     target: string,
     row?: string,
     col?: string,
     recursive?: boolean
-  ): unknown
+  ): string
   dependentsOf(
     target: string,
     row?: string,
     col?: string,
     recursive?: boolean
-  ): unknown
+  ): string
 }
 
 interface RawCoordinate {
@@ -469,12 +470,12 @@ export class CompiledModel {
     this.#ensureNotDisposed()
     try {
       const rawOptions = options
-        ? {
+        ? stringifyStrict({
             values_only: options.valuesOnly ?? false,
             omit_formula_cache: options.omitFormulaCache ?? false,
             title: options.title,
             author: options.author,
-          }
+          })
         : undefined
       return this.#wasm.emitWorkbook(rawOptions)
     } catch (err) {
@@ -517,7 +518,7 @@ export class CompiledModel {
   summary(): ModelSummary {
     this.#ensureNotDisposed()
     try {
-      const raw = this.#wasm.summary() as RawModelSummary
+      const raw = JSON.parse(this.#wasm.summary()) as RawModelSummary
       return mapModelSummary(raw)
     } catch (err) {
       throw toF8Error(err)
@@ -527,7 +528,7 @@ export class CompiledModel {
   errors(): CellError[] {
     this.#ensureNotDisposed()
     try {
-      const raw = this.#wasm.errors() as readonly RawCellError[]
+      const raw = JSON.parse(this.#wasm.errors()) as readonly RawCellError[]
       return (raw ?? []).map(mapCellError)
     } catch (err) {
       throw toF8Error(err)
@@ -573,7 +574,7 @@ export class CompiledModel {
       if (opts?.tables !== undefined) {
         rawOptions.tables = [...opts.tables]
       }
-      return this.#wasm.toMarkdown(rawOptions)
+      return this.#wasm.toMarkdown(stringifyStrict(rawOptions))
     } catch (err) {
       throw toF8Error(err)
     }
@@ -641,7 +642,9 @@ export class CompiledModel {
   inspectCell(target: string, row?: string, col?: string): CellInspection {
     this.#ensureNotDisposed()
     try {
-      const raw = this.#wasm.inspectCell(target, row, col) as RawCellInspection
+      const raw = JSON.parse(
+        this.#wasm.inspectCell(target, row, col)
+      ) as RawCellInspection
       return mapCellInspection(raw)
     } catch (err) {
       throw toF8Error(err)
@@ -651,7 +654,9 @@ export class CompiledModel {
   inspectTable(table: string): TableInspection {
     this.#ensureNotDisposed()
     try {
-      const raw = this.#wasm.inspectTable(table) as RawTableInspection
+      const raw = JSON.parse(
+        this.#wasm.inspectTable(table)
+      ) as RawTableInspection
       return mapTableInspection(raw)
     } catch (err) {
       throw toF8Error(err)
@@ -665,7 +670,9 @@ export class CompiledModel {
   inspectSheet(sheet: string): SheetInspection {
     this.#ensureNotDisposed()
     try {
-      const raw = this.#wasm.inspectSheet(sheet) as RawSheetInspection
+      const raw = JSON.parse(
+        this.#wasm.inspectSheet(sheet)
+      ) as RawSheetInspection
       return mapSheetInspection(raw)
     } catch (err) {
       throw toF8Error(err)
@@ -704,11 +711,8 @@ export class CompiledModel {
         recursive = arg2.recursive ?? false
       }
 
-      const raw = this.#wasm.precedentsOf(
-        target,
-        row,
-        col,
-        recursive
+      const raw = JSON.parse(
+        this.#wasm.precedentsOf(target, row, col, recursive)
       ) as RawDependencyTree
       return mapDependencyTree(raw)
     } catch (err) {
@@ -748,11 +752,8 @@ export class CompiledModel {
         recursive = arg2.recursive ?? false
       }
 
-      const raw = this.#wasm.dependentsOf(
-        target,
-        row,
-        col,
-        recursive
+      const raw = JSON.parse(
+        this.#wasm.dependentsOf(target, row, col, recursive)
       ) as RawDependencyTree
       return mapDependencyTree(raw)
     } catch (err) {

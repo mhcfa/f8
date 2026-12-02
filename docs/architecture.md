@@ -144,7 +144,7 @@ Strict decoupling of semantic identity, visual presentation, and physical grid l
   - Fluent builder DSL (`Model`, `Sheet`, `Band`, `Lane`, `Table`, `Cell`, `PrintSetup`, `HeaderFooter`), resolving workbook-level `Model.print` defaults with shallow per-sheet overrides and `"none"` opt-outs into canonical `SheetSpec.print`.
   - Table auditor (`TableAuditor`): dictionary conversions (`to_dict(orient="records" | "dict" | "index" | "split")`), rich GitHub-Flavored Markdown tables (`to_markdown(..., compact=False)`), Jupyter display protocol (`_repr_markdown_`).
 - TypeScript / WebAssembly adapter layer (`ts/` + `crates/f8-wasm`):
-  - Compiles `f8-core` to `wasm32-unknown-unknown` via `wasm-bindgen` and `serde-wasm-bindgen` with zero filesystem I/O in WASM, using a strict JS-object struct deserializer (`crates/f8-wasm/src/de.rs`) to enforce `#[serde(deny_unknown_fields)]` while preserving non-finite numeric values for Pass 1 validation.
+  - Compiles `f8-core` to `wasm32-unknown-unknown` via `wasm-bindgen` and UTF-8 JSON strings (`serde_json`) with zero filesystem I/O in WASM, enforcing `#[serde(deny_unknown_fields)]` directly via `serde_json` while guarding non-finite JS numbers and non-JSON JS values before serialization in `ts/src/json.ts`.
   - Synchronous WASM initialization in server/CLI runtimes (Node.js, Bun, Deno) and async `init()` for browser main threads.
   - Fluent builder DSL (`Model`, `Sheet`, `Table`, `Cell` with `Sheet.setBands` and `Model`->`Sheet` print cascade / `"none"` opt-out in `ts/src/builder.ts`).
   - Table auditor (`TableAuditor` in `ts/src/audit.ts`): dictionary conversions (`toDict("records" | "dict" | "index" | "split")`), rich GitHub-Flavored Markdown tables (`toMarkdown({ compact })`), and scalar/vector coordinate accessors.
@@ -153,18 +153,18 @@ Strict decoupling of semantic identity, visual presentation, and physical grid l
 
 ## 5. Technology Stack
 
-| Component             | Technology                                     | Purpose                                                                      |
-| :-------------------- | :--------------------------------------------- | :--------------------------------------------------------------------------- |
-| **Serialization**     | `serde`, `serde_json`                          | Type-safe JSON specification parsing and validation                          |
-| **Formula parser**    | Custom lexer & Pratt parser                    | Formula expression tokenization and AST parsing                              |
-| **Graph engine**      | `petgraph`                                     | Directed dependency graph, Tarjan SCC cycle detection, Kahn topological sort |
-| **Evaluation engine** | Native Rust                                    | Topological evaluation with Excel parity and lazy branch dispatch            |
-| **Function catalog**  | Extensible trait registry                      | Built-in Excel function implementations                                      |
-| **Workbook emitter**  | `rust_xlsxwriter`                              | Native OpenXML `.xlsx` generation with live formulas and deduplicated styles |
-| **Python bridge**     | `pyo3`, `maturin`, `pythonize`                 | Native C-extension (`abi3-py312`), GIL release, exception mapping            |
-| **Python SDK**        | Python 3.12+ (`uv`)                            | Fluent builder DSL, table auditor, CLI, bundled agent skills                 |
-| **WASM bridge**       | `wasm-bindgen`, `js-sys`, `serde-wasm-bindgen` | Universal `wasm32-unknown-unknown` compiler and inspection bindings          |
-| **TypeScript SDK**    | TypeScript 7 (`pnpm`, `oxlint`, `vitest`)      | Fluent builder DSL, table auditor, CLI, bundled agent skills                 |
+| Component             | Technology                                | Purpose                                                                      |
+| :-------------------- | :---------------------------------------- | :--------------------------------------------------------------------------- |
+| **Serialization**     | `serde`, `serde_json`                     | Type-safe JSON specification parsing and validation                          |
+| **Formula parser**    | Custom lexer & Pratt parser               | Formula expression tokenization and AST parsing                              |
+| **Graph engine**      | `petgraph`                                | Directed dependency graph, Tarjan SCC cycle detection, Kahn topological sort |
+| **Evaluation engine** | Native Rust                               | Topological evaluation with Excel parity and lazy branch dispatch            |
+| **Function catalog**  | Extensible trait registry                 | Built-in Excel function implementations                                      |
+| **Workbook emitter**  | `rust_xlsxwriter`                         | Native OpenXML `.xlsx` generation with live formulas and deduplicated styles |
+| **Python bridge**     | `pyo3`, `maturin`, `pythonize`            | Native C-extension (`abi3-py312`), GIL release, exception mapping            |
+| **Python SDK**        | Python 3.12+ (`uv`)                       | Fluent builder DSL, table auditor, CLI, bundled agent skills                 |
+| **WASM bridge**       | `wasm-bindgen`, `serde_json`              | Universal `wasm32-unknown-unknown` compiler and inspection bindings          |
+| **TypeScript SDK**    | TypeScript 7 (`pnpm`, `oxlint`, `vitest`) | Fluent builder DSL, table auditor, CLI, bundled agent skills                 |
 
 ## 6. Workspace Architecture
 
@@ -188,7 +188,7 @@ f8/
 │   │   └── src/                # Compiler bridge, PyCompiledModel, Serde marshaling, & error mapping
 │   │
 │   └── f8-wasm/                # WebAssembly bindings (wasm32-unknown-unknown)
-│       └── src/                # WasmCompiledModel, JSON-compatible Serde bridge, & WasmErrorPayload
+│       └── src/                # WasmCompiledModel, JSON Serde bridge, & WasmErrorPayload
 │
 ├── python/                     # Python SDK package
 │   └── f8/                     # Fluent builder, TableAuditor, CLI, & skills

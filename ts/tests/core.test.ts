@@ -775,8 +775,12 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
         "bogustable"
       )
 
-      // (i) Non-finite numeric cell values still fail Pass 1 validation (not silently coerced to null)
-      for (const nonFinite of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      // (i) Non-finite numeric inputs fail with SpecificationError (never silently coerced to null)
+      for (const nonFinite of [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
         expectSpecError(
           {
             modelName: "M",
@@ -791,10 +795,55 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
           "T1",
           "finite"
         )
+        expectSpecError(
+          {
+            modelName: "M",
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          [
+            {
+              ...t1,
+              rows: [
+                { kind: "data", id: "r1", cells: { c1: { value: nonFinite } } },
+              ],
+            },
+          ],
+          "T1",
+          "finite"
+        )
+        expectSpecError(
+          {
+            modelName: "M",
+            sheets: [
+              {
+                name: "S1",
+                layout: { kind: "grid", colWidth: nonFinite },
+                bands: [{ lanes: [{ tables: ["T1"] }] }],
+              },
+            ],
+          },
+          [t1],
+          null,
+          "finite"
+        )
       }
+      const nonFiniteTheme = defaultTheme()
+      ;(nonFiniteTheme.typography as Record<string, unknown>).data_size =
+        Number.NaN
+      expectSpecError(
+        {
+          modelName: "M",
+          theme: nonFiniteTheme,
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [t1],
+        null,
+        "finite"
+      )
 
       // (j) Malformed containers/fields raise SpecificationError with Serde diagnostics (not raw JS TypeError)
       expectSpecError(null, [], null, "invalid type")
+      expectSpecError(undefined, [], null, "invalid type")
       expectSpecError({ modelName: "M", sheets: null }, [], null, "sequence")
       expectSpecError({ modelName: "M", sheets: [null] }, [], null, "")
       expectSpecError(
@@ -805,6 +854,36 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
         null,
         null,
         "sequence"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        undefined,
+        null,
+        "invalid type"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [{ ...t1, rows: [{ kind: "data", id: "r1", cells: { c1: 1n } }] }],
+        "T1",
+        "bigint"
+      )
+      const circularTheme: Record<string, unknown> = {}
+      circularTheme.self = circularTheme
+      expectSpecError(
+        {
+          modelName: "M",
+          theme: circularTheme,
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [t1],
+        null,
+        "circular"
       )
       expectSpecError(
         {
@@ -831,7 +910,7 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
         },
         [{ ...t1, currency: 123 }],
         null,
-        "invalid type"
+        "expected value"
       )
       expectSpecError(
         {
@@ -861,7 +940,7 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
         null,
         "invalid type"
       )
-      // Nested struct deny_unknown_fields (e.g., Theme.palette) enforced through StrictDeserializer
+      // Nested struct deny_unknown_fields (e.g., Theme.palette) enforced via serde_json
       const badTheme = defaultTheme()
       ;(badTheme.palette as Record<string, unknown>).shade_accent_fill =
         "#112233"
@@ -875,6 +954,218 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
         null,
         "shade_accent_fill"
       )
+
+      // (k) Non-JSON JS values (functions, symbols, boxed primitives, Date/Map/Set, sparse arrays) fail strictly
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [
+          {
+            ...t1,
+            rows: [
+              { kind: "data", id: "r1", expr: "100", cells: { c1: () => 1 } },
+            ],
+          },
+        ],
+        "T1",
+        "function"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [
+          {
+            ...t1,
+            rows: [
+              {
+                kind: "data",
+                id: "r1",
+                expr: "100",
+                cells: { c1: Symbol("x") },
+              },
+            ],
+          },
+        ],
+        "T1",
+        "symbol"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [
+            {
+              name: "S1",
+              bands: [{ lanes: [{ tables: ["T1"] }] }],
+              bogusFn: () => 1,
+            },
+          ],
+        },
+        [t1],
+        null,
+        "function"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [
+            {
+              name: "S1",
+              bands: [{ lanes: [{ tables: ["T1"] }] }],
+              bogusSym: Symbol("x"),
+            },
+          ],
+        },
+        [t1],
+        null,
+        "symbol"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [
+          {
+            ...t1,
+            rows: [
+              { kind: "data", id: "r1", cells: { c1: Object(Number.NaN) } },
+            ],
+          },
+        ],
+        "T1",
+        "finite"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [
+          {
+            ...t1,
+            rows: [{ kind: "data", id: "r1", cells: { c1: Object(42) } }],
+          },
+        ],
+        "T1",
+        "boxed number"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [
+          {
+            ...t1,
+            rows: [{ kind: "data", id: "r1", cells: { c1: new Date(0) } }],
+          },
+        ],
+        "T1",
+        "date"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [
+          {
+            ...t1,
+            rows: [
+              {
+                kind: "data",
+                id: "r1",
+                expr: "100",
+                cells: new Map([["c1", 999]]),
+              },
+            ],
+          },
+        ],
+        "T1",
+        "map"
+      )
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [() => 1],
+        null,
+        "function"
+      )
+      const sparseTables: unknown[] = []
+      sparseTables[0] = t1
+      sparseTables.length = 2
+      expectSpecError(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        sparseTables,
+        null,
+        "undefined"
+      )
+
+      // (l) emitWorkbook and toMarkdown enforce the same strict JSON boundary as compile()
+      const validModel = compile(
+        {
+          modelName: "M",
+          sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+        },
+        [t1]
+      )
+      try {
+        for (const [label, invoke, expectedSubstr] of [
+          [
+            "emitWorkbook NaN",
+            () =>
+              validModel.emitWorkbook({
+                title: Number.NaN as unknown as string,
+              }),
+            "finite",
+          ],
+          [
+            "emitWorkbook BigInt",
+            () =>
+              validModel.emitWorkbook({
+                title: 1n as unknown as string,
+              }),
+            "bigint",
+          ],
+          [
+            "toMarkdown NaN",
+            () =>
+              validModel.toMarkdown({
+                sheets: [Number.NaN as unknown as string],
+              }),
+            "finite",
+          ],
+          [
+            "toMarkdown BigInt",
+            () =>
+              validModel.toMarkdown({
+                sheets: [1n as unknown as string],
+              }),
+            "bigint",
+          ],
+        ] as const) {
+          let caught: unknown
+          try {
+            invoke()
+          } catch (err) {
+            caught = err
+          }
+          expect(caught, label).toBeInstanceOf(SpecificationError)
+          const specErr = caught as SpecificationError
+          expect(specErr.message.toLowerCase(), label).toContain(expectedSubstr)
+        }
+      } finally {
+        validModel.dispose()
+      }
     })
 
     it("(d) throws FormulaParseError on cell-level token syntax error", () => {
@@ -2385,11 +2676,19 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
     })
 
     it("(q) wraps generic non-F8Error Error instances in F8Error with preserved cause", async () => {
+      const publicApi = await import("../src/index.js")
+      expect("toF8Error" in publicApi).toBe(false)
+      expect("stringifyStrict" in publicApi).toBe(false)
+
       const { toF8Error } = await import("../src/errors.js")
       const rawErr = new Error("wasm runtime trap")
       const wrapped = toF8Error(rawErr)
       expect(wrapped).toBeInstanceOf(F8Error)
       expect(wrapped.cause).toBe(rawErr)
+
+      const malformedJson = toF8Error("{not-valid-json")
+      expect(malformedJson).toBeInstanceOf(F8Error)
+      expect(malformedJson.message).toBe("{not-valid-json")
     })
 
     it("(r) evaluates LN, EXP, and MOD nominal values, runtime errors, native lowering, and compile-time F8Error rejections", () => {
