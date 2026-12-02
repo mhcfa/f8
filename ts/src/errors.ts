@@ -108,13 +108,28 @@ interface RawWasmError {
   readonly entity?: string
 }
 
+function parseWasmErrorPayload(err: unknown): RawWasmError | null {
+  if (typeof err !== "string" || !err.startsWith("{")) {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(err)
+    if (typeof parsed === "object" && parsed !== null && "kind" in parsed) {
+      return parsed as RawWasmError
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
 export function toF8Error(err: unknown): Error {
   if (err instanceof F8Error || err instanceof TypeError) {
     return err
   }
 
-  if (typeof err === "object" && err !== null && "kind" in err) {
-    const raw = err as RawWasmError
+  const raw = parseWasmErrorPayload(err)
+  if (raw !== null) {
     const msg = raw.message ?? "Unknown F8 error"
     switch (raw.kind) {
       case "CycleDetectedError":

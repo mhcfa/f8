@@ -1,5 +1,6 @@
 import { normalizeDetailedCellObject } from "./builder.js"
 import { F8Error, toF8Error } from "./errors.js"
+import { stringifyStrict } from "./json.js"
 import { CompiledModel } from "./model.js"
 import type {
   ProjectManifestInput,
@@ -17,7 +18,15 @@ import initWasm, {
 
 export { TableAuditor, unboxCellValue } from "./audit.js"
 export { Cell, Model, Sheet, Table } from "./builder.js"
-export * from "./errors.js"
+export {
+  CycleDetectedError,
+  EmissionError,
+  F8Error,
+  FormulaParseError,
+  InspectionError,
+  ReferenceResolutionError,
+  SpecificationError,
+} from "./errors.js"
 export * from "./types.js"
 export { CompiledModel } from "./model.js"
 
@@ -124,7 +133,7 @@ export let VERSION: string = initialized ? wasmVersion() : ""
 export function defaultTheme(): Record<string, unknown> {
   ensureInitSync()
   try {
-    return wasmDefaultTheme() as Record<string, unknown>
+    return JSON.parse(wasmDefaultTheme()) as Record<string, unknown>
   } catch (err: unknown) {
     throw toF8Error(err)
   }
@@ -142,6 +151,25 @@ function renameKey(
       obj[to] = val
     }
   }
+}
+
+function stringifyTables(tables: unknown): string {
+  if (!Array.isArray(tables)) {
+    return stringifyStrict(tables, null)
+  }
+  const parts: string[] = []
+  for (let i = 0; i < tables.length; i++) {
+    const table: unknown = tables[i]
+    const tableId =
+      typeof table === "object" &&
+      table !== null &&
+      !Array.isArray(table) &&
+      typeof (table as Record<string, unknown>).id === "string"
+        ? ((table as Record<string, unknown>).id as string)
+        : null
+    parts.push(stringifyStrict(table, tableId))
+  }
+  return `[${parts.join(",")}]`
 }
 
 function normalizeManifest(manifest: ProjectManifestInput): unknown {
@@ -167,18 +195,7 @@ function normalizeManifest(manifest: ProjectManifestInput): unknown {
         renameKey(normSheet, "tabColor", "tab_color")
         renameKey(normSheet, "freezePanes", "freeze_panes")
         renameKey(normSheet, "showGridlines", "show_gridlines")
-        if (normSheet.tab_color === undefined) {
-          delete normSheet.tab_color
-        }
-        if (normSheet.freeze_panes === undefined) {
-          delete normSheet.freeze_panes
-        }
-        if (normSheet.show_gridlines === undefined) {
-          delete normSheet.show_gridlines
-        }
-        if (normSheet.layout === undefined) {
-          delete normSheet.layout
-        } else if (
+        if (
           typeof normSheet.layout === "object" &&
           normSheet.layout !== null &&
           !Array.isArray(normSheet.layout)
@@ -187,14 +204,9 @@ function normalizeManifest(manifest: ProjectManifestInput): unknown {
             ...(normSheet.layout as Record<string, unknown>),
           }
           renameKey(layoutObj, "colWidth", "col_width")
-          if (layoutObj.col_width === undefined) {
-            delete layoutObj.col_width
-          }
           normSheet.layout = layoutObj
         }
-        if (normSheet.print === undefined) {
-          delete normSheet.print
-        } else if (
+        if (
           typeof normSheet.print === "object" &&
           normSheet.print !== null &&
           !Array.isArray(normSheet.print)
@@ -204,36 +216,6 @@ function normalizeManifest(manifest: ProjectManifestInput): unknown {
           }
           renameKey(printObj, "paperSize", "paper_size")
           renameKey(printObj, "centerHorizontally", "center_horizontally")
-          for (const key of [
-            "paper_size",
-            "orientation",
-            "fit",
-            "center_horizontally",
-            "header",
-            "footer",
-          ]) {
-            if (printObj[key] === undefined) {
-              delete printObj[key]
-            }
-          }
-          for (const section of ["header", "footer"]) {
-            const secVal = printObj[section]
-            if (
-              typeof secVal === "object" &&
-              secVal !== null &&
-              !Array.isArray(secVal)
-            ) {
-              const secObj: Record<string, unknown> = {
-                ...(secVal as Record<string, unknown>),
-              }
-              for (const zone of ["left", "center", "right"]) {
-                if (secObj[zone] === undefined) {
-                  delete secObj[zone]
-                }
-              }
-              printObj[section] = secObj
-            }
-          }
           normSheet.print = printObj
         }
         if (Array.isArray(normSheet.bands)) {
@@ -250,15 +232,6 @@ function normalizeManifest(manifest: ProjectManifestInput): unknown {
             }
             renameKey(normBand, "laneGap", "lane_gap")
             renameKey(normBand, "pageBreakBefore", "page_break_before")
-            if (normBand.gap === undefined) {
-              delete normBand.gap
-            }
-            if (normBand.lane_gap === undefined) {
-              delete normBand.lane_gap
-            }
-            if (normBand.page_break_before === undefined) {
-              delete normBand.page_break_before
-            }
             if (Array.isArray(normBand.lanes)) {
               normBand.lanes = normBand.lanes.map((lane: unknown) => {
                 if (
@@ -272,9 +245,6 @@ function normalizeManifest(manifest: ProjectManifestInput): unknown {
                   ...(lane as Record<string, unknown>),
                 }
                 renameKey(normLane, "tableGap", "table_gap")
-                if (normLane.table_gap === undefined) {
-                  delete normLane.table_gap
-                }
                 return normLane
               })
             }
@@ -312,16 +282,9 @@ function normalizeTables(tables: readonly TableSpecInput[]): unknown {
       } else {
         delete normTable.subtitles
       }
-    } else if (rawSubtitles === undefined) {
-      delete normTable.subtitles
     }
     if (typeof t.currency === "string") {
       normTable.currency = t.currency.toLowerCase()
-    } else if (t.currency === undefined) {
-      delete normTable.currency
-    }
-    if (t.collapsible === undefined) {
-      delete normTable.collapsible
     }
     const rawColumns: unknown = t.columns
     if (Array.isArray(rawColumns)) {
@@ -407,9 +370,9 @@ export function compile(
 ): CompiledModel {
   ensureInitSync()
   try {
-    const normalizedManifest = normalizeManifest(manifest)
-    const normalizedTables = normalizeTables(tables)
-    const model = wasmCompile(normalizedManifest, normalizedTables)
+    const manifestJson = stringifyStrict(normalizeManifest(manifest), null)
+    const tablesJson = stringifyTables(normalizeTables(tables))
+    const model = wasmCompile(manifestJson, tablesJson)
     return new CompiledModel(model)
   } catch (err: unknown) {
     throw toF8Error(err)
