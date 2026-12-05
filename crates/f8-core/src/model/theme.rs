@@ -213,7 +213,7 @@ impl Default for BordersConfig {
 }
 
 fn default_integer_format() -> String {
-    "0_);(-0);\"-\"_);@_)".to_string()
+    "0_);(0);\"-\"_);@_)".to_string()
 }
 
 fn default_general_format() -> String {
