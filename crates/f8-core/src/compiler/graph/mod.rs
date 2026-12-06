@@ -2,12 +2,10 @@
 //!
 //! Enforces FAST Standard DAG compliance and provides cycle traces.
 
-pub mod cycle;
 pub mod dependency;
 pub mod error;
 pub mod resolve;
 
-pub use cycle::{CycleHandler, StrictDagHandler};
 pub use dependency::DependencyGraph;
 pub use error::{GraphError, RangeDiscontinuity, ResolveError, format_cycle_trace};
 pub use resolve::{

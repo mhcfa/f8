@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use indexmap::{IndexMap, IndexSet};
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -8,7 +8,6 @@ use crate::compiler::ir::cell::CellGrid;
 use crate::compiler::ir::id::CellId;
 use crate::compiler::ir::symbol::SymbolTable;
 
-use super::cycle::{CycleHandler, StrictDagHandler};
 use super::error::GraphError;
 use super::resolve::resolve_cell_dependencies;
 
@@ -28,8 +27,8 @@ impl DependencyGraph {
     /// Builds and validates a dependency graph directly from a compiled `CellGrid` and `SymbolTable`.
     ///
     /// Automatically performs formula reference resolution (Pass 3A), constructs the
-    /// directed graph, runs Tarjan's SCC cycle detection, and computes the topological
-    /// calculation order.
+    /// directed graph, computes the topological calculation order via Kahn's algorithm,
+    /// and extracts a cycle trace via Tarjan's SCC if any node remains unvisited.
     pub fn from_grid(grid: &CellGrid, symbol_table: &SymbolTable) -> Result<Self, GraphError> {
         let dependencies = resolve_cell_dependencies(grid, symbol_table)?;
         Self::from_dependencies(grid, &dependencies)
@@ -37,20 +36,10 @@ impl DependencyGraph {
 
     /// Builds and validates a dependency graph from a `CellGrid` and pre-resolved dependency mappings.
     ///
-    /// Uses the default `StrictDagHandler` to enforce zero circularity.
+    /// Enforces FAST Standard (Section 2.01) zero-circularity.
     pub fn from_dependencies(
         grid: &CellGrid,
         dependencies: &IndexMap<CellId, IndexSet<CellId>>,
-    ) -> Result<Self, GraphError> {
-        let handler = StrictDagHandler;
-        Self::from_dependencies_with_handler(grid, dependencies, &handler)
-    }
-
-    /// Builds a dependency graph from a `CellGrid` and pre-resolved dependency mappings using a custom `CycleHandler`.
-    pub fn from_dependencies_with_handler<H: CycleHandler>(
-        grid: &CellGrid,
-        dependencies: &IndexMap<CellId, IndexSet<CellId>>,
-        handler: &H,
     ) -> Result<Self, GraphError> {
         let mut graph = DiGraph::<CellId, ()>::new();
         let mut node_indices = IndexMap::with_capacity(grid.len());
@@ -76,17 +65,13 @@ impl DependencyGraph {
             }
         }
 
-        // 3. Cycle detection using Tarjan's SCC algorithm
-        let sccs = petgraph::algo::tarjan_scc(&graph);
-        for scc in &sccs {
-            let is_cycle = scc.len() > 1 || (scc.len() == 1 && graph.contains_edge(scc[0], scc[0]));
-            if is_cycle && let Some(cycle_path) = find_cycle_in_scc(&graph, scc) {
-                handler.handle_cycles(&cycle_path)?;
-            }
-        }
+        // 3. Deterministic topological sorting via Kahn's algorithm with declaration-order tie-breaking
+        let topological_order = compute_stable_toposort(&graph);
 
-        // 4. Deterministic topological sorting via Kahn's algorithm with declaration-order tie-breaking
-        let topological_order = compute_stable_toposort(&graph)?;
+        // 4. An incomplete topological sort guarantees at least one cycle; extract its trace via Tarjan's SCC
+        if topological_order.len() != graph.node_count() {
+            return Err(GraphError::circular_dependency(extract_first_cycle(&graph)));
+        }
 
         Ok(Self {
             graph,
@@ -167,89 +152,61 @@ impl PartialEq for DependencyGraph {
     }
 }
 
-/// Reconstructs an ordered simple cycle loop from nodes in an SCC.
-fn find_cycle_in_scc(graph: &DiGraph<CellId, ()>, scc: &[NodeIndex]) -> Option<Vec<CellId>> {
-    if scc.is_empty() {
-        return None;
-    }
-
-    // Handle single-node self-loop
-    if scc.len() == 1 {
-        let node = scc[0];
-        if graph.contains_edge(node, node) {
-            let cell = graph[node].clone();
-            return Some(vec![cell.clone(), cell]);
-        }
-        return None;
-    }
-
-    let scc_set: HashSet<NodeIndex> = scc.iter().copied().collect();
-
-    // Sort SCC nodes deterministically by CellId for predictable cycle starting point
-    let mut sorted_scc = scc.to_vec();
-    sorted_scc.sort_by(|&a, &b| graph[a].cmp(&graph[b]));
-
-    for &start in &sorted_scc {
-        let mut visited = HashSet::new();
-        let mut on_stack = HashSet::new();
-        let mut path = Vec::new();
-
-        if let Some(cycle) = dfs_cycle(
-            graph,
-            start,
-            &scc_set,
-            &mut visited,
-            &mut on_stack,
-            &mut path,
-        ) {
-            return Some(cycle.iter().map(|&n| graph[n].clone()).collect());
+/// Extracts a deterministic simple cycle path from a graph proven cyclic by Kahn's algorithm.
+fn extract_first_cycle(graph: &DiGraph<CellId, ()>) -> Vec<CellId> {
+    for scc in petgraph::algo::tarjan_scc(graph) {
+        if let Some(cycle) = find_cycle_in_scc(graph, &scc) {
+            return cycle;
         }
     }
-
-    None
+    unreachable!("Kahn's algorithm left unvisited nodes, so at least one cyclic SCC must exist")
 }
 
-/// Recursive DFS helper for cycle path extraction within an SCC.
-fn dfs_cycle(
-    graph: &DiGraph<CellId, ()>,
-    u: NodeIndex,
-    scc_set: &HashSet<NodeIndex>,
-    visited: &mut HashSet<NodeIndex>,
-    on_stack: &mut HashSet<NodeIndex>,
-    path: &mut Vec<NodeIndex>,
-) -> Option<Vec<NodeIndex>> {
-    visited.insert(u);
-    on_stack.insert(u);
-    path.push(u);
-
-    // Collect and sort outgoing neighbors within the SCC for determinism
-    let mut neighbors: Vec<NodeIndex> = graph
-        .neighbors_directed(u, petgraph::Direction::Outgoing)
-        .filter(|v| scc_set.contains(v))
-        .collect();
-    neighbors.sort_by(|&a, &b| graph[a].cmp(&graph[b]));
-
-    for v in neighbors {
-        if on_stack.contains(&v) {
-            if let Some(pos) = path.iter().position(|&x| x == v) {
-                let mut cycle = path[pos..].to_vec();
-                cycle.push(v);
-                return Some(cycle);
+/// Reconstructs an ordered simple cycle loop from nodes in an SCC.
+///
+/// Every node in a multi-node SCC has at least one outgoing edge inside the SCC, so greedily
+/// following the lexicographically smallest in-SCC outgoing neighbor terminates in a simple
+/// cycle without backtracking.
+fn find_cycle_in_scc(graph: &DiGraph<CellId, ()>, scc: &[NodeIndex]) -> Option<Vec<CellId>> {
+    match scc {
+        [] => None,
+        &[node] => {
+            if graph.contains_edge(node, node) {
+                let cell = graph[node].clone();
+                Some(vec![cell.clone(), cell])
+            } else {
+                None
             }
-        } else if !visited.contains(&v)
-            && let Some(cycle) = dfs_cycle(graph, v, scc_set, visited, on_stack, path)
-        {
-            return Some(cycle);
+        }
+        nodes => {
+            let scc_set: HashSet<NodeIndex> = nodes.iter().copied().collect();
+            let mut current = *nodes.iter().min_by(|&&a, &&b| graph[a].cmp(&graph[b]))?;
+            let mut path: Vec<NodeIndex> = Vec::with_capacity(nodes.len());
+            let mut positions: HashMap<NodeIndex, usize> = HashMap::with_capacity(nodes.len());
+
+            loop {
+                if let Some(&pos) = positions.get(&current) {
+                    let mut cycle: Vec<CellId> =
+                        path[pos..].iter().map(|&n| graph[n].clone()).collect();
+                    cycle.push(graph[current].clone());
+                    return Some(cycle);
+                }
+
+                positions.insert(current, path.len());
+                path.push(current);
+                current = graph
+                    .neighbors_directed(current, petgraph::Direction::Outgoing)
+                    .filter(|v| scc_set.contains(v))
+                    .min_by(|&a, &b| graph[a].cmp(&graph[b]))?;
+            }
         }
     }
-
-    path.pop();
-    on_stack.remove(&u);
-    None
 }
 
 /// Computes a stable topological sort using Kahn's algorithm with declaration-order tie-breaking.
-fn compute_stable_toposort(graph: &DiGraph<CellId, ()>) -> Result<Vec<CellId>, GraphError> {
+///
+/// Returns fewer than `graph.node_count()` entries iff `graph` contains at least one cycle.
+fn compute_stable_toposort(graph: &DiGraph<CellId, ()>) -> Vec<CellId> {
     let node_count = graph.node_count();
     let mut in_degrees = vec![0usize; node_count];
 
@@ -288,10 +245,5 @@ fn compute_stable_toposort(graph: &DiGraph<CellId, ()>) -> Result<Vec<CellId>, G
         }
     }
 
-    if order.len() != node_count {
-        // Fallback: If for any reason Kahn's algorithm did not visit all nodes (due to cycle that escaped SCC check)
-        return Err(GraphError::circular_dependency(Vec::new()));
-    }
-
-    Ok(order)
+    order
 }
