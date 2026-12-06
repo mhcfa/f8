@@ -23,6 +23,7 @@ use crate::model::manifest::{
 use crate::model::print::SheetPrintSpec;
 use crate::model::table::{
     AxisRole, ColumnSpec, DataColumnSpec, DataRowSpec, RowSpec, TableSpec, ValueLiteral,
+    validate_tables,
 };
 use crate::model::theme::{MetricsConfig, Theme};
 use crate::value::{CellValue, format_accounting_number};
@@ -302,9 +303,24 @@ impl LayoutPlanner {
     /// for all tables and sheets declared in the manifest.
     ///
     /// # Errors
-    /// Returns [`LayoutError`] if unassigned tables exist, referenced tables cannot be resolved,
-    /// uniform grid constraints are violated, or coordinates exceed Excel grid limits.
+    /// Returns [`LayoutError`] if specification validation fails, unassigned tables exist,
+    /// referenced tables cannot be resolved, uniform grid constraints are violated, or
+    /// coordinates exceed Excel grid limits.
     pub fn plan(
+        manifest: &ProjectManifest,
+        tables: &[TableSpec],
+        grid: &CellGrid,
+        theme: &Theme,
+        evaluated: Option<&EvaluatedModel>,
+    ) -> Result<LayoutMap, LayoutError> {
+        manifest.validate()?;
+        theme.validate()?;
+        manifest.validate_print_with_theme(theme)?;
+        validate_tables(tables)?;
+        Self::plan_validated(manifest, tables, grid, theme, evaluated)
+    }
+
+    pub(crate) fn plan_validated(
         manifest: &ProjectManifest,
         tables: &[TableSpec],
         grid: &CellGrid,
@@ -333,15 +349,18 @@ impl LayoutPlanner {
         for sheet_spec in &manifest.sheets {
             let sheet_id = SheetId::from(sheet_spec.name.as_str());
 
-            // Resolve bands, lanes, and tables belonging to this sheet in canonical order,
-            // defensively ignoring empty bands/lanes or zero-column tables if called directly.
-            let mut resolved_bands: Vec<ResolvedBand<'_>> = Vec::new();
+            // Resolve bands, lanes, and tables belonging to this sheet in canonical order.
+            // Pass 1 validation guarantees non-empty bands, lanes, and table columns.
+            let mut resolved_bands: Vec<ResolvedBand<'_>> =
+                Vec::with_capacity(sheet_spec.bands.len());
             let mut placed_tables: Vec<&TableSpec> = Vec::new();
 
             for band_spec in &sheet_spec.bands {
-                let mut resolved_lanes: Vec<ResolvedLane<'_>> = Vec::new();
+                let mut resolved_lanes: Vec<ResolvedLane<'_>> =
+                    Vec::with_capacity(band_spec.lanes.len());
                 for lane_spec in &band_spec.lanes {
-                    let mut lane_tables: Vec<&TableSpec> = Vec::new();
+                    let mut lane_tables: Vec<&TableSpec> =
+                        Vec::with_capacity(lane_spec.tables.len());
                     for table_id in &lane_spec.tables {
                         let matched =
                             tables.iter().find(|t| t.id == *table_id).ok_or_else(|| {
@@ -350,26 +369,20 @@ impl LayoutPlanner {
                                     sheet: sheet_id.clone(),
                                 }
                             })?;
-                        if !matched.columns.is_empty() {
-                            lane_tables.push(matched);
-                            placed_tables.push(matched);
-                        }
+                        lane_tables.push(matched);
+                        placed_tables.push(matched);
                     }
-                    if !lane_tables.is_empty() {
-                        resolved_lanes.push(ResolvedLane {
-                            table_gap: lane_spec.table_gap.unwrap_or(DEFAULT_VERTICAL_TABLE_GAP),
-                            tables: lane_tables,
-                        });
-                    }
-                }
-                if !resolved_lanes.is_empty() {
-                    resolved_bands.push(ResolvedBand {
-                        gap: band_spec.gap.unwrap_or(DEFAULT_VERTICAL_TABLE_GAP),
-                        lane_gap: band_spec.lane_gap.unwrap_or(DEFAULT_HORIZONTAL_TABLE_GAP),
-                        page_break_before: band_spec.page_break_before,
-                        lanes: resolved_lanes,
+                    resolved_lanes.push(ResolvedLane {
+                        table_gap: lane_spec.table_gap.unwrap_or(DEFAULT_VERTICAL_TABLE_GAP),
+                        tables: lane_tables,
                     });
                 }
+                resolved_bands.push(ResolvedBand {
+                    gap: band_spec.gap.unwrap_or(DEFAULT_VERTICAL_TABLE_GAP),
+                    lane_gap: band_spec.lane_gap.unwrap_or(DEFAULT_HORIZONTAL_TABLE_GAP),
+                    page_break_before: band_spec.page_break_before,
+                    lanes: resolved_lanes,
+                });
             }
 
             let mut col_widths: IndexMap<u32, f64> = IndexMap::new();
@@ -917,10 +930,8 @@ impl<'a> SheetPlanContext<'a> {
         for table in self.sheet_tables {
             let mut col_desc_chars = vec![0usize; table.columns.len()];
 
-            if !table.columns.is_empty() {
-                self.scan_grid_table_headers(table, base_w, &mut col_desc_chars)?;
-                self.scan_grid_table_cells(table, &mut uniform_w, &mut col_desc_chars)?;
-            }
+            self.scan_grid_table_headers(table, base_w, &mut col_desc_chars)?;
+            self.scan_grid_table_cells(table, &mut uniform_w, &mut col_desc_chars)?;
 
             desc_max_chars_per_table.push(col_desc_chars);
         }

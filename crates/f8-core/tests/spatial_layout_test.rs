@@ -5,6 +5,7 @@ use f8_core::compiler::layout::{
     coordinate_to_a1,
 };
 use f8_core::compiler::{Compiler, ir};
+use f8_core::model::error::ModelError;
 use f8_core::model::format::SemanticStyle;
 use f8_core::model::id::{ColId, SheetId, TableId};
 use f8_core::model::manifest::{BandSpec, FreezePanes, LaneSpec, ProjectManifest, SheetSpec};
@@ -1406,7 +1407,10 @@ fn test_scenario_19_wider_lower_left_card_auto_and_structural_non_overlap() {
 }
 
 #[test]
-fn test_scenario_20_direct_layout_planner_unknown_table_and_defensive_empty_containers() {
+fn test_scenario_20_direct_layout_planner_rejects_unknown_table_and_empty_inputs() {
+    use f8_core::compiler::{CompilerError, ErrorDiagnostic};
+    use f8_core::{HeaderFooterSpec, PaperSize, SheetPrintSpec};
+
     let theme = create_test_theme();
 
     // 1. Unknown table referenced in SheetSpec.bands fails with LayoutError::UnknownTable
@@ -1431,18 +1435,22 @@ fn test_scenario_20_direct_layout_planner_unknown_table_and_defensive_empty_cont
             if table.as_str() == "Ghost" && sheet.as_str() == "S1"
     ));
 
-    // 2. Direct LayoutPlanner::plan (bypassing manifest.validate) handles empty bands/lanes defensively
+    // 2. Direct LayoutPlanner::plan enforces Pass 1 validation on empty bands, empty lanes,
+    //    and zero-column tables across both Auto and Grid modes.
     let mut t1 = TableSpec::new("T1", "T1");
     t1.columns.push(ColumnSpec::new("c1").with_header("C1"));
     t1.rows.push(RowSpec::new("r1"));
     populate_table_cells(&mut t1);
+
+    let mut empty_col_table = TableSpec::new("ZeroCols", "ZeroCols");
+    empty_col_table.rows.push(RowSpec::new("r1"));
 
     for layout_spec in [
         f8_core::SheetLayoutSpec::Auto,
         f8_core::SheetLayoutSpec::grid(),
     ] {
         let valid_manifest = ProjectManifest {
-            model_name: "DefensiveEmpty".to_string(),
+            model_name: "ValidateDirect".to_string(),
             theme: Default::default(),
             sheets: vec![SheetSpec {
                 name: "S1".to_string(),
@@ -1454,8 +1462,10 @@ fn test_scenario_20_direct_layout_planner_unknown_table_and_defensive_empty_cont
                 bands: SheetSpec::stacked_bands(["T1"]),
             }],
         };
-        let raw_manifest = ProjectManifest {
-            model_name: "DefensiveEmpty".to_string(),
+        let (_sym, grid) = ir::expand_workbook(&valid_manifest, std::slice::from_ref(&t1)).unwrap();
+
+        let empty_band_manifest = ProjectManifest {
+            model_name: "EmptyBandDirect".to_string(),
             theme: Default::default(),
             sheets: vec![SheetSpec {
                 name: "S1".to_string(),
@@ -1466,22 +1476,142 @@ fn test_scenario_20_direct_layout_planner_unknown_table_and_defensive_empty_cont
                 print: None,
                 bands: vec![
                     BandSpec::new(Vec::<LaneSpec>::new()),
-                    BandSpec::new([LaneSpec::new(Vec::<&str>::new()), LaneSpec::new(["T1"])]),
+                    BandSpec::single("T1"),
                 ],
             }],
         };
-        let (_sym, grid) = ir::expand_workbook(&valid_manifest, std::slice::from_ref(&t1)).unwrap();
-        let planned = LayoutPlanner::plan(
-            &raw_manifest,
+        let band_err = LayoutPlanner::plan(
+            &empty_band_manifest,
             std::slice::from_ref(&t1),
             &grid,
             &theme,
             None,
         )
-        .unwrap();
-        let p = planned.get_table(&TableId::from("T1")).unwrap();
-        assert_eq!(p.start_row, 1);
-        assert_eq!(p.start_col, 1);
+        .unwrap_err();
+        assert_eq!(
+            band_err,
+            LayoutError::Model(ModelError::EmptyBand {
+                sheet: "S1".to_string(),
+                band_index: 0,
+            })
+        );
+        assert!(matches!(
+            CompilerError::from(band_err).diagnostic(),
+            ErrorDiagnostic::SpecificationError { table: None, .. }
+        ));
+
+        let empty_lane_manifest = ProjectManifest {
+            model_name: "EmptyLaneDirect".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: "S1".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout: layout_spec,
+                print: None,
+                bands: vec![BandSpec::new([
+                    LaneSpec::new(Vec::<&str>::new()),
+                    LaneSpec::new(["T1"]),
+                ])],
+            }],
+        };
+        let lane_err = LayoutPlanner::plan(
+            &empty_lane_manifest,
+            std::slice::from_ref(&t1),
+            &grid,
+            &theme,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            lane_err,
+            LayoutError::Model(ModelError::EmptyLane {
+                sheet: "S1".to_string(),
+                band_index: 0,
+                lane_index: 0,
+            })
+        );
+
+        let zero_col_manifest = ProjectManifest {
+            model_name: "ZeroColDirect".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: "S1".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout: layout_spec,
+                print: None,
+                bands: vec![BandSpec::single("ZeroCols")],
+            }],
+        };
+        let col_err = LayoutPlanner::plan(
+            &zero_col_manifest,
+            std::slice::from_ref(&empty_col_table),
+            &ir::cell::CellGrid::new(),
+            &theme,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            col_err,
+            LayoutError::Model(ModelError::EmptyColumns {
+                table: TableId::from("ZeroCols"),
+            })
+        );
+        assert!(matches!(
+            CompilerError::from(col_err).diagnostic(),
+            ErrorDiagnostic::SpecificationError {
+                table: Some(ref t),
+                ..
+            } if t == "ZeroCols"
+        ));
+
+        // Invalid theme metrics fail cleanly with LayoutError::Model instead of panicking in f64::clamp
+        let mut inverted_theme = create_test_theme();
+        inverted_theme.metrics.min_col_width = 30.0;
+        inverted_theme.metrics.max_col_width = 10.0;
+        let theme_err = LayoutPlanner::plan(
+            &valid_manifest,
+            std::slice::from_ref(&t1),
+            &grid,
+            &inverted_theme,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            theme_err,
+            LayoutError::Model(ModelError::InvalidColWidthBounds {
+                min_col_width: 30.0,
+                max_col_width: 10.0,
+            })
+        );
+
+        // Print headers/footers are validated against the supplied theme
+        let mut bad_font_theme = create_test_theme();
+        bad_font_theme.typography.font_family = "Aptos\"Bad".to_string();
+        let mut print_spec = SheetPrintSpec::new(PaperSize::A4);
+        print_spec.header = Some(HeaderFooterSpec {
+            left: Some("{model}".to_string()),
+            center: None,
+            right: None,
+        });
+        let mut print_manifest = valid_manifest.clone();
+        print_manifest.sheets[0].print = Some(print_spec);
+        let print_err = LayoutPlanner::plan(
+            &print_manifest,
+            std::slice::from_ref(&t1),
+            &grid,
+            &bad_font_theme,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            print_err,
+            LayoutError::Model(ModelError::InvalidPrintThemeFont { ref sheet, .. })
+                if sheet == "S1"
+        ));
     }
 }
 
