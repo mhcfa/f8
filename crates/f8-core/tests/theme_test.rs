@@ -163,7 +163,7 @@ fn test_scenario_5_non_numeric_presets_ignore_decimals_and_currency() {
     let int_mask = theme
         .resolve_number_format(FormatPreset::Integer, Some(2), Some(CurrencyCode::Eur))
         .expect("integer format resolution failed");
-    assert_eq!(int_mask, "0_);(-0);\"-\"_);@_)");
+    assert_eq!(int_mask, "0_);(0);\"-\"_);@_)");
 }
 
 #[test]
@@ -249,6 +249,7 @@ fn test_scenario_6_custom_theme_json_parsing_and_validation() {
     assert_eq!(loaded.typography.font_family, "Calibri");
     assert!(loaded.typography.section_header_underline);
     assert_eq!(loaded.number_formats.defaults.currency_decimals, 2);
+    assert_eq!(loaded.number_formats.integer, "0_);(0);\"-\"_);@_)");
     assert_eq!(loaded.number_formats.general, "General_);(General);0_);@_)");
 
     // Also test inline custom theme inside ProjectManifest via ThemeSpec
@@ -652,7 +653,7 @@ fn test_scenario_15_uniform_trailing_alignment_defaults_and_general_serde() {
     );
     assert_eq!(theme.number_formats.date, "yyyy-mm-dd_)");
     assert_eq!(theme.number_formats.text, "@_)");
-    assert_eq!(theme.number_formats.integer, "0_);(-0);\"-\"_);@_)");
+    assert_eq!(theme.number_formats.integer, "0_);(0);\"-\"_);@_)");
     assert_eq!(theme.number_formats.general, "General_);(General);0_);@_)");
 
     // Backward-compatible deserialization when theme.json omits number_formats.general

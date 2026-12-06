@@ -5,7 +5,7 @@ use super::id::{ColId, RowId, TableId};
 use super::print::{HeaderFooterSection, HeaderFooterZone};
 
 /// Structured diagnostic errors for f8 specifications and model validation.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error, PartialEq)]
 pub enum ModelError {
     #[error(
         "Table '{table}': {context} specifies decimals ({decimals}) for preset '{preset}' which does not support decimals"

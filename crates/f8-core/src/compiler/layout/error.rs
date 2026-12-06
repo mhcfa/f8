@@ -2,11 +2,16 @@
 
 use thiserror::Error;
 
+use crate::model::error::ModelError;
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 
 /// Errors encountered during spatial layout planning.
 #[derive(Debug, Error, PartialEq)]
 pub enum LayoutError {
+    /// Upstream manifest or table specification validation error.
+    #[error("specification validation error: {0}")]
+    Model(#[from] ModelError),
+
     /// Table is not assigned to any worksheet in the manifest.
     #[error("table '{table}' is not assigned to any sheet in the manifest")]
     UnassignedTable { table: TableId },

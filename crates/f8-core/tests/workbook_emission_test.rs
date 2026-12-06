@@ -2299,7 +2299,7 @@ fn test_scenario_20_uniform_trailing_alignment_space_openxml_emission() {
         ("E7", "0.0%_);(0.0%);\"-\"_);@_)"),
         ("F7", "0.0\"x\"_);(0.0\"x\");\"-\"_);@_)"),
         ("G7", "#,##0\" bps\"_);(#,##0\" bps\");\"-\"_);@_)"),
-        ("H7", "0_);(-0);\"-\"_);@_)"),
+        ("H7", "0_);(0);\"-\"_);@_)"),
     ];
     for (cell_ref, expected_code) in expected_numeric_cells {
         let (_, code) = cell_num_fmt(&sheet_xml, &xf_num_fmt_ids, &num_fmts, cell_ref);

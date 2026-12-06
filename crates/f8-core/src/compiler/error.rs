@@ -206,60 +206,11 @@ impl CompilerError {
     pub fn diagnostic(&self) -> ErrorDiagnostic {
         let message = self.to_string();
         match self {
-            Self::Model(model_err) => {
-                let table = match model_err {
-                    ModelError::InvalidPrecisionForPreset { table, .. }
-                    | ModelError::InvalidCurrencyForPreset { table, .. }
-                    | ModelError::EmptyTableSubtitle { table }
-                    | ModelError::EmptyColumnGroup { table, .. }
-                    | ModelError::PrecisionOutOfBounds { table, .. }
-                    | ModelError::UnknownCellColumn { table, .. }
-                    | ModelError::MutuallyExclusiveCellPayload { table, .. }
-                    | ModelError::EmptyCellPayload { table, .. }
-                    | ModelError::InvalidIndentOnMeasureCell { table, .. }
-                    | ModelError::EmptyRowId { table }
-                    | ModelError::EmptyColumnId { table }
-                    | ModelError::DuplicateRowId { table, .. }
-                    | ModelError::DuplicateColumnId { table, .. }
-                    | ModelError::DuplicateTableId { table }
-                    | ModelError::InvalidTableId { table }
-                    | ModelError::NonFiniteCellNumber { table, .. }
-                    | ModelError::EmptyColumns { table }
-                    | ModelError::EmptyRows { table }
-                    | ModelError::DuplicateSheetTable { table, .. } => Some(table.to_string()),
-                    ModelError::EmptySheets
-                    | ModelError::DuplicateSheetName { .. }
-                    | ModelError::InvalidSheetName { .. }
-                    | ModelError::InvalidSheetTabColor { .. }
-                    | ModelError::InvalidFreezePanes { .. }
-                    | ModelError::InvalidSheetColWidth { .. }
-                    | ModelError::EmptyBand { .. }
-                    | ModelError::EmptyLane { .. }
-                    | ModelError::InvalidFirstBandGap { .. }
-                    | ModelError::InvalidSingleLaneGap { .. }
-                    | ModelError::InvalidSingleTableGap { .. }
-                    | ModelError::ThemeNotFound { .. }
-                    | ModelError::InvalidThemeColor { .. }
-                    | ModelError::InvalidThemeMetric { .. }
-                    | ModelError::InvalidColWidthBounds { .. }
-                    | ModelError::MissingDecimalPlaceholder { .. }
-                    | ModelError::MissingCurrencySymbolPlaceholder
-                    | ModelError::ThemePrecisionOutOfBounds { .. }
-                    | ModelError::InvalidFirstBandPageBreak { .. }
-                    | ModelError::PageBreakWithoutPrint { .. }
-                    | ModelError::PageBreakWithFitPage { .. }
-                    | ModelError::TooManyPageBreaks { .. }
-                    | ModelError::EmptyPrintHeaderFooter { .. }
-                    | ModelError::InvalidPrintHeaderFooterZone { .. }
-                    | ModelError::InvalidPrintThemeFont { .. }
-                    | ModelError::PrintHeaderFooterTooLong { .. } => None,
-                };
-                ErrorDiagnostic::SpecificationError {
-                    message: message.clone(),
-                    table,
-                    reason: message,
-                }
-            }
+            Self::Model(model_err) => ErrorDiagnostic::SpecificationError {
+                message: message.clone(),
+                table: model_error_table(model_err),
+                reason: message,
+            },
             Self::Ir(IrError::FormulaParse {
                 table,
                 row,
@@ -296,7 +247,8 @@ impl CompilerError {
                     | IrError::DecimalsConflict { table, .. }
                     | IrError::CurrencyConflict { table, .. }
                     | IrError::ShadeConflict { table, .. } => Some(table.to_string()),
-                    IrError::FormulaParse { .. } | IrError::Model(_) => None,
+                    IrError::Model(model_err) => model_error_table(model_err),
+                    IrError::FormulaParse { .. } => None,
                 };
                 ErrorDiagnostic::SpecificationError {
                     message: message.clone(),
@@ -324,6 +276,7 @@ impl CompilerError {
             ) => ErrorDiagnostic::F8Error { message },
             Self::Layout(layout_err) => {
                 let table = match layout_err {
+                    LayoutError::Model(model_err) => model_error_table(model_err),
                     LayoutError::UnassignedTable { table }
                     | LayoutError::UnknownTable { table, .. }
                     | LayoutError::GridMeasureHeaderTooWide { table, .. }
@@ -356,5 +309,55 @@ impl CompilerError {
             ) => ErrorDiagnostic::EmissionError { message },
             Self::Inspection(insp_err) => insp_err.diagnostic(),
         }
+    }
+}
+
+fn model_error_table(model_err: &ModelError) -> Option<String> {
+    match model_err {
+        ModelError::InvalidPrecisionForPreset { table, .. }
+        | ModelError::InvalidCurrencyForPreset { table, .. }
+        | ModelError::EmptyTableSubtitle { table }
+        | ModelError::EmptyColumnGroup { table, .. }
+        | ModelError::PrecisionOutOfBounds { table, .. }
+        | ModelError::UnknownCellColumn { table, .. }
+        | ModelError::MutuallyExclusiveCellPayload { table, .. }
+        | ModelError::EmptyCellPayload { table, .. }
+        | ModelError::InvalidIndentOnMeasureCell { table, .. }
+        | ModelError::EmptyRowId { table }
+        | ModelError::EmptyColumnId { table }
+        | ModelError::DuplicateRowId { table, .. }
+        | ModelError::DuplicateColumnId { table, .. }
+        | ModelError::DuplicateTableId { table }
+        | ModelError::InvalidTableId { table }
+        | ModelError::NonFiniteCellNumber { table, .. }
+        | ModelError::EmptyColumns { table }
+        | ModelError::EmptyRows { table }
+        | ModelError::DuplicateSheetTable { table, .. } => Some(table.to_string()),
+        ModelError::EmptySheets
+        | ModelError::DuplicateSheetName { .. }
+        | ModelError::InvalidSheetName { .. }
+        | ModelError::InvalidSheetTabColor { .. }
+        | ModelError::InvalidFreezePanes { .. }
+        | ModelError::InvalidSheetColWidth { .. }
+        | ModelError::EmptyBand { .. }
+        | ModelError::EmptyLane { .. }
+        | ModelError::InvalidFirstBandGap { .. }
+        | ModelError::InvalidSingleLaneGap { .. }
+        | ModelError::InvalidSingleTableGap { .. }
+        | ModelError::ThemeNotFound { .. }
+        | ModelError::InvalidThemeColor { .. }
+        | ModelError::InvalidThemeMetric { .. }
+        | ModelError::InvalidColWidthBounds { .. }
+        | ModelError::MissingDecimalPlaceholder { .. }
+        | ModelError::MissingCurrencySymbolPlaceholder
+        | ModelError::ThemePrecisionOutOfBounds { .. }
+        | ModelError::InvalidFirstBandPageBreak { .. }
+        | ModelError::PageBreakWithoutPrint { .. }
+        | ModelError::PageBreakWithFitPage { .. }
+        | ModelError::TooManyPageBreaks { .. }
+        | ModelError::EmptyPrintHeaderFooter { .. }
+        | ModelError::InvalidPrintHeaderFooterZone { .. }
+        | ModelError::InvalidPrintThemeFont { .. }
+        | ModelError::PrintHeaderFooterTooLong { .. } => None,
     }
 }

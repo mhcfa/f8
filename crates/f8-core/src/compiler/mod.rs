@@ -96,7 +96,8 @@ impl Compiler {
         let theme = validate_workbook_specs(manifest, tables)?;
 
         let (_symbol_table, grid) = ir::expand::expand_validated_workbook(manifest, tables)?;
-        let layout_map = layout::LayoutPlanner::plan(manifest, tables, &grid, &theme, evaluated)?;
+        let layout_map =
+            layout::LayoutPlanner::plan_validated(manifest, tables, &grid, &theme, evaluated)?;
         Ok(layout_map)
     }
 
@@ -144,8 +145,13 @@ impl Compiler {
         let (symbol_table, grid) = ir::expand::expand_validated_workbook(manifest, tables)?;
         let graph = graph::DependencyGraph::from_grid(&grid, &symbol_table)?;
         let evaluated = eval::Evaluator::evaluate(&grid, &graph, &symbol_table, registry)?;
-        let layout_map =
-            layout::LayoutPlanner::plan(manifest, tables, &grid, &theme, Some(&evaluated))?;
+        let layout_map = layout::LayoutPlanner::plan_validated(
+            manifest,
+            tables,
+            &grid,
+            &theme,
+            Some(&evaluated),
+        )?;
         let lowered_map = lowering::FormulaLowerer::lower_grid(&grid, &symbol_table, &layout_map)?;
 
         let mut tables_map = indexmap::IndexMap::with_capacity(tables.len());

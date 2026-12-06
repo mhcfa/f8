@@ -1594,3 +1594,100 @@ fn test_bold_style_composition_and_cell_overrides() {
     );
     assert!(c.is_bold());
 }
+
+#[test]
+fn test_ir_model_error_preserves_typed_variant_and_diagnostic_table() {
+    use f8_core::compiler::{CompilerError, ErrorDiagnostic};
+    use f8_core::model::error::ModelError;
+    use f8_core::model::manifest::{BandSpec, LaneSpec};
+
+    // Sheet-scoped manifest error -> table: None
+    let empty_band_manifest = ProjectManifest {
+        model_name: "EmptyBandIr".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "S1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: Default::default(),
+            print: None,
+            bands: vec![BandSpec::new(Vec::<LaneSpec>::new())],
+        }],
+    };
+    let band_err = expand_workbook(&empty_band_manifest, &[]).unwrap_err();
+    assert_eq!(
+        band_err,
+        IrError::Model(ModelError::EmptyBand {
+            sheet: "S1".to_string(),
+            band_index: 0,
+        })
+    );
+    assert!(matches!(
+        CompilerError::from(band_err).diagnostic(),
+        ErrorDiagnostic::SpecificationError { table: None, .. }
+    ));
+
+    // Table-scoped error via expand_workbook -> table: Some("ZeroCols")
+    let mut zero_cols = TableSpec::new("ZeroCols", "ZeroCols");
+    zero_cols.rows.push(RowSpec::new("r1"));
+    let zero_col_manifest = ProjectManifest {
+        model_name: "ZeroColIr".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "S1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: Default::default(),
+            print: None,
+            bands: vec![BandSpec::single("ZeroCols")],
+        }],
+    };
+    let col_err = expand_workbook(&zero_col_manifest, &[zero_cols]).unwrap_err();
+    assert_eq!(
+        col_err,
+        IrError::Model(ModelError::EmptyColumns {
+            table: TableId::from("ZeroCols"),
+        })
+    );
+    assert!(matches!(
+        CompilerError::from(col_err).diagnostic(),
+        ErrorDiagnostic::SpecificationError {
+            table: Some(ref t),
+            ..
+        } if t == "ZeroCols"
+    ));
+
+    // Table-scoped EmptyCellPayload via expand_table -> table: Some("BadCell")
+    let mut cells = IndexMap::new();
+    cells.insert(
+        ColId::from("c1"),
+        CellInput::Detailed(DetailedCellInput::default()),
+    );
+    let bad_cell_table = create_simple_table(
+        "BadCell",
+        &["c1"],
+        vec![RowSpec::new("r1").with_cells(cells)],
+    );
+    let mut symbols = SymbolTable::new();
+    symbols
+        .register_table(SheetId::from("S1"), &bad_cell_table)
+        .unwrap();
+    let cell_err = expand_table(&symbols, &bad_cell_table).unwrap_err();
+    assert_eq!(
+        cell_err,
+        IrError::Model(ModelError::EmptyCellPayload {
+            table: TableId::from("BadCell"),
+            row: RowId::from("r1"),
+            column: ColId::from("c1"),
+        })
+    );
+    assert!(matches!(
+        CompilerError::from(cell_err).diagnostic(),
+        ErrorDiagnostic::SpecificationError {
+            table: Some(ref t),
+            ..
+        } if t == "BadCell"
+    ));
+}

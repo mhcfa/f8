@@ -623,7 +623,7 @@ def test_custom_theme_path_on_model_init(tmp_path: Path) -> None:
             "basis_points": '#,##0{dec}" bps"',
             "date": "yyyy-mm-dd",
             "text": "@",
-            "integer": '0;(-0);"-"_)',
+            "integer": '0;(0);"-"_)',
             "defaults": {
                 "currency_decimals": 2,
                 "number_decimals": 0,

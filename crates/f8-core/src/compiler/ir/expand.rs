@@ -4,6 +4,7 @@ use super::cell::{CellGrid, CellNode, CellPayload};
 use super::error::IrError;
 use super::id::CellId;
 use super::symbol::SymbolTable;
+use crate::model::error::ModelError;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 use crate::model::manifest::ProjectManifest;
@@ -120,9 +121,12 @@ fn expand_validated_table(
                                 })?;
                             CellPayload::Formula(parsed)
                         } else {
-                            return Err(IrError::Model(format!(
-                                "Cell '{cell_id}' specifies neither 'value' nor 'expr'"
-                            )));
+                            return Err(ModelError::EmptyCellPayload {
+                                table: table.id.clone(),
+                                row: row_data.id.clone(),
+                                column: col_data.id.clone(),
+                            }
+                            .into());
                         }
                     }
                 };

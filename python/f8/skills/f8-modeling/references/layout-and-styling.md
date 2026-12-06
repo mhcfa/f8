@@ -106,7 +106,7 @@ sheet.set_bands(
 | `"percentage"`   | `1`                | `0..=14`            | No                  | `"15.0%"` / `"(15.0%)"` / `"0.0%"`                 | Excel: zero displays `-`                                      |
 | `"multiple"`     | `1`                | `0..=14`            | No                  | `"12.5x"` / `"(12.5x)"` / `"0.0x"`                 | Excel: zero displays `-`                                      |
 | `"basis_points"` | `0`                | `0..=14`            | No                  | `0.015` -> `"150 bps"` / `"(150 bps)"` / `"0 bps"` | In-memory scales `10,000x`; Excel: unscaled, zero `-`         |
-| `"integer"`      | `None`             | No                  | No                  | `"2024"` / `"(2024)"` / `"0"`                      | Excel: neg `(-2024)`, zero `-`                                |
+| `"integer"`      | `None`             | No                  | No                  | `"2024"` / `"(2024)"` / `"0"`                      | Excel: zero displays `-`                                      |
 | `"date"`         | `None`             | No                  | No                  | `45657` -> `"2024-12-31"`                          | Expects Excel serial (Excel: `yyyy-mm-dd`)                    |
 | `"text"`         | `None`             | No                  | No                  | `"Sample"`                                         | Excel: text mask                                              |
 | `None` (default) | `None`             | In-memory only      | No                  | `"1,250"` / `"(12.5)"` / `"0"`                     | In-memory: 1 dec (trims `.0`) or `decimals`; Excel: `General` |

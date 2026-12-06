@@ -394,3 +394,41 @@ fn test_scenario_8_omitted_argument_contributes_zero_dependencies() {
     // Rate is the only dependency; _ contributes zero references
     assert_eq!(pmt_deps, vec![&rate]);
 }
+
+#[test]
+fn test_scenario_9_cycle_trace_trims_scc_stem_and_downstream_nodes() {
+    // Dependency edges (dep -> dependent): d -> a -> b -> c -> {b, d}, a -> downstream.
+    // {a, b, c, d} forms one SCC; greedy walk from `a` visits a -> b -> c -> b and trims stem `a`.
+    let table = create_table(
+        "Model",
+        &["2024E"],
+        vec![
+            ("a", Some("Model[\"d\", @col] + 1"), None),
+            ("b", Some("Model[\"a\", @col] + Model[\"c\", @col]"), None),
+            ("c", Some("Model[\"b\", @col] + 1"), None),
+            ("d", Some("Model[\"c\", @col] + 1"), None),
+            ("downstream", Some("Model[\"a\", @col] * 2"), None),
+        ],
+    );
+
+    let mut symbols = SymbolTable::new();
+    symbols
+        .register_table(SheetId::from("Sheet1"), &table)
+        .unwrap();
+    let grid = expand_grid(&symbols, &[table]).unwrap();
+
+    let cell_b = CellId::new("Model", "b", "2024E");
+    let cell_c = CellId::new("Model", "c", "2024E");
+
+    match DependencyGraph::from_grid(&grid, &symbols) {
+        Err(GraphError::CircularDependency { cycle, trace }) => {
+            assert_eq!(cycle, vec![cell_b.clone(), cell_c, cell_b]);
+            assert!(!trace.contains("Model[\"a\""));
+            assert!(!trace.contains("downstream"));
+            assert!(trace.contains("1. Model[\"b\", \"2024E\"]"));
+            assert!(trace.contains("2. Model[\"c\", \"2024E\"]"));
+            assert!(trace.contains("3. Model[\"b\", \"2024E\"]"));
+        }
+        other => panic!("expected CircularDependency error, got {other:?}"),
+    }
+}
