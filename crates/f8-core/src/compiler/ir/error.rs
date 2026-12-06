@@ -1,11 +1,12 @@
 use thiserror::Error;
 
 use super::id::CellId;
+use crate::model::error::ModelError;
 use crate::model::format::{CurrencyCode, FormatPreset, Shade};
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 
 /// Errors encountered during intermediate representation construction and symbol registration.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum IrError {
     #[error("duplicate cell definition: '{id}'")]
     DuplicateCell { id: CellId },
@@ -96,14 +97,8 @@ pub enum IrError {
         col_shade: Shade,
     },
 
-    #[error("model validation error: {0}")]
-    Model(String),
-}
-
-impl From<crate::model::error::ModelError> for IrError {
-    fn from(err: crate::model::error::ModelError) -> Self {
-        Self::Model(err.to_string())
-    }
+    #[error("specification validation error: {0}")]
+    Model(#[from] ModelError),
 }
 
 fn format_parse_coords(row: &Option<RowId>, column: &Option<ColId>) -> String {

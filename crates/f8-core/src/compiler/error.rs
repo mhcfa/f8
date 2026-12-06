@@ -247,7 +247,8 @@ impl CompilerError {
                     | IrError::DecimalsConflict { table, .. }
                     | IrError::CurrencyConflict { table, .. }
                     | IrError::ShadeConflict { table, .. } => Some(table.to_string()),
-                    IrError::FormulaParse { .. } | IrError::Model(_) => None,
+                    IrError::Model(model_err) => model_error_table(model_err),
+                    IrError::FormulaParse { .. } => None,
                 };
                 ErrorDiagnostic::SpecificationError {
                     message: message.clone(),
