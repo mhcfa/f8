@@ -20,9 +20,21 @@ const compiled = model.compile()
 - `inspectSheet(sheet: string): SheetInspection`: Physical worksheet grid, bounding box, and column widths.
 - `precedentsOf(coord, opts?) / precedentsOf(table, row, col, opts?): DependencyTree`: Upstream precedent tree (1-hop or transitive when `opts?.recursive` is `true`).
 - `dependentsOf(coord, opts?) / dependentsOf(table, row, col, opts?): DependencyTree`: Downstream dependent tree (1-hop or transitive when `opts?.recursive` is `true`).
+- `recompute(overrides: CellOverrides): RecomputedModel`: Immutable, value-only incremental Pass 4 recompute pinning any existing literal or formula cell to a finite scalar literal (see below).
 - `save(path: string, options?: EmissionOptions): void`: Writes `.xlsx` via `node:fs` (creates parent dirs).
 - `emitWorkbook(options?: EmissionOptions): Uint8Array`: Emits `.xlsx` as in-memory `Uint8Array`.
-- `dispose(): void` / `[Symbol.dispose](): void`: Idempotently frees WASM linear memory (subsequent calls throw `F8Error`).
+- `dispose(): void` / `[Symbol.dispose](): void`: Idempotently frees WASM linear memory (subsequent calls throw `F8Error`; derived `RecomputedModel` handles remain valid until individually disposed).
+
+### Incremental Recompute (`RecomputedModel`)
+
+```ts
+using r1 = compiled.recompute({ 'WaccBuild["wacc", "val"]': 0.09 })
+using r2 = r1.recompute({ 'Assumptions["margin", "2026E"]': 0.25 })
+```
+
+- Methods: `recompute(overrides: CellOverrides): RecomputedModel`, `value(...)`, `num(...)`, `formatted(...)`, `errors(): CellError[]`, and `dispose(): void` / `[Symbol.dispose](): void` (same coordinate addressing and return contracts as `CompiledModel`; post-dispose calls throw `F8Error`).
+- Pinning, chaining & lifecycle: Any literal or formula cell can be pinned without mutating the base `CompiledModel` or prior handles; downstream chains preserve earlier pins unless overridden again, and derived `RecomputedModel` handles remain valid even after `compiled.dispose()` (shared `Arc<CompiledModel>`). Value-only: Pass 5 layout (`physicalAddress`, `grid` column checks) and Pass 6a lowered formulas (`excelFormula`) remain from the base compile; `.xlsx` emission and structural inspection stay on `CompiledModel`.
+- Override validation (`CellOverrides = Readonly<Record<string, CellValueLiteral>>`): `overrides` must be a plain object (`Object.prototype` or `null` prototype) whose own enumerable values are finite `number | string | boolean | null` (`undefined`, `NaN`/`±Infinity`, arrays, functions, symbols, `bigint`, boxed primitives, non-plain/`toJSON` objects, and duplicate resolved coordinates such as `'T["r", "c"]'` + `'T[r, c]'` throw `SpecificationError`; malformed or missing coordinates throw `InspectionError`; type-changing or `null` overrides re-run incremental Stage A/B validation and throw `F8Error` on static type or runtime `Empty` violations).
 
 ### Coordinate Addressing
 
@@ -86,7 +98,7 @@ const mdView = auditor.toMarkdown(view: TableViewMode, options?: Omit<TableMarkd
 
 ## 3. Inspection Types (`f8-engine`)
 
-All inspection interfaces and unions (`ModelSummary`, `SheetSummary`, `TableSummary`, `CellError`, `CellInspection`, `CellNeighborInspection`, `DependencyTree`, `DependencyNode`, `TableInspection`, `ColumnInspection`, `RowInspection`, `TableCellInfo`, `SheetInspection`, `SheetRowInspection`, `SheetCellInspection`, `SplitDict`, `CellCoordinate`, `ExcelErrorCode`, `SheetCellKind`) are exported from `"f8-engine"`. Non-obvious quirks:
+All inspection interfaces, unions, and recompute types (`RecomputedModel`, `CellOverrides`, `ModelSummary`, `SheetSummary`, `TableSummary`, `CellError`, `CellInspection`, `CellNeighborInspection`, `DependencyTree`, `DependencyNode`, `TableInspection`, `ColumnInspection`, `RowInspection`, `TableCellInfo`, `SheetInspection`, `SheetRowInspection`, `SheetCellInspection`, `SplitDict`, `CellCoordinate`, `ExcelErrorCode`, `SheetCellKind`) are exported from `"f8-engine"`. Non-obvious quirks:
 
 - `CellValueDict` tagged union: Raw inspection objects (`inspectCell`, `inspectTable`, `inspectSheet`, `precedentsOf`, `dependentsOf`) return Rust-tagged payloads (`{ Number: 10.0 }`, `{ Text: "s" }`, `{ Boolean: true }`, `"Empty"`, `{ Error: "Div0" | "Value" | "Ref" | "Num" | "Na" | "Name" }`). Call `unboxCellValue(val)` to convert to `CellScalarValue` (`compiled.value(...)` and `auditor.value(...)` unbox automatically).
 - `TableSummary` counting: `rowCount` includes section headers and row gutters, and `colCount` includes column gutters, whereas `cellCount` counts only calculable cells (`dataRows * dataCols`).
@@ -97,10 +109,10 @@ All inspection interfaces and unions (`ModelSummary`, `SheetSummary`, `TableSumm
 
 All compiler, evaluation, inspection, and emission errors inherit from `F8Error extends Error` (exported from `"f8-engine"`) with typed properties:
 
-- `F8Error` (`message: string`): Base class; thrown directly on formula validation, evaluation, and lowering errors (unknown function, arity/`_` omission, kind/shape/role/type/branch-unification mismatch, disallowed empty), WASM sync init failure, or calls on a disposed `CompiledModel`.
+- `F8Error` (`message: string`): Base class; thrown directly on formula validation, evaluation, and lowering errors (unknown function, arity/`_` omission, kind/shape/role/type/branch-unification mismatch, disallowed empty), WASM sync init failure, or calls on a disposed `CompiledModel` / `RecomputedModel`.
 - `CycleDetectedError` (`cycle: readonly string[]`, `message: string`): Circular DAG dependency; `cycle` holds ordered coordinate loop (`['T["a", "c1"]', ...]`).
 - `ReferenceResolutionError` (`coordinate: string`, `targetTable: string`, `row: string | null`, `col: string | null`, `message: string`): Unresolved table/row/col key, active axis mismatch, inverted/discontinuous slice, or out-of-bounds `prev`/`next` offset.
 - `FormulaParseError` (`table: string`, `row: string | null`, `col: string | null`, `tokenOffset: number | null`, `message: string`): Lexical or syntax error (`tokenOffset` is byte offset, or `null` on EOF).
-- `SpecificationError` (`table: string | null`, `reason: string`, `message: string`): Schema, 3-tier lattice, formatting, theme, or spatial layout violation (`table: null` for manifest/theme/deserialization errors).
-- `InspectionError` (`entity: string`, `message: string`): Unknown sheet/table/cell or malformed coordinate in `CompiledModel` inspection.
+- `SpecificationError` (`table: string | null`, `reason: string`, `message: string`): Schema, 3-tier lattice, formatting, theme, spatial layout, or `recompute` override container/type/duplicate/non-finite violation (`table: null` for manifest/theme/deserialization errors).
+- `InspectionError` (`entity: string`, `message: string`): Unknown sheet/table/cell or malformed coordinate in `CompiledModel` / `RecomputedModel` inspection or `recompute` overrides.
 - `EmissionError` (`message: string`): OpenXML serialization or file I/O failure in `save` / `emitWorkbook`.

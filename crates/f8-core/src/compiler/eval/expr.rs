@@ -12,6 +12,27 @@ use crate::functions::error::FunctionError;
 use crate::functions::registry::{FunctionRegistry, StageAError, StaticRef};
 use crate::value::{CellValue, ExcelError, TypeError};
 
+/// Zero-clone cell value lookup over either a single complete map or a base + delta overlay.
+#[derive(Clone, Copy)]
+pub(crate) enum ValueLookup<'a> {
+    Full(&'a IndexMap<CellId, CellValue>),
+    Overlay {
+        base: &'a IndexMap<CellId, CellValue>,
+        overlay: &'a IndexMap<CellId, CellValue>,
+    },
+}
+
+impl<'a> ValueLookup<'a> {
+    #[inline]
+    #[must_use]
+    pub(crate) fn get(&self, id: &CellId) -> Option<&'a CellValue> {
+        match self {
+            Self::Full(map) => map.get(id),
+            Self::Overlay { base, overlay } => overlay.get(id).or_else(|| base.get(id)),
+        }
+    }
+}
+
 /// Evaluates a formula AST expression within the context of an origin cell coordinate.
 ///
 /// - Statically validates all function calls, types, and slice shapes across the AST before evaluating
@@ -47,7 +68,13 @@ pub fn eval_expr(
             StageAError::Function(source) => EvalError::function(origin.clone(), source),
             StageAError::Resolve(source) => EvalError::Resolve(source),
         })?;
-    eval_root_expr_validated(expr, origin, memoized_values, symbol_table, registry)
+    eval_root_expr_validated(
+        expr,
+        origin,
+        ValueLookup::Full(memoized_values),
+        symbol_table,
+        registry,
+    )
 }
 
 /// Evaluates an already-validated root formula AST expression at `origin`, rejecting a top-level
@@ -55,11 +82,11 @@ pub fn eval_expr(
 pub(crate) fn eval_root_expr_validated(
     expr: &Expr,
     origin: &CellId,
-    memoized_values: &IndexMap<CellId, CellValue>,
+    values: ValueLookup<'_>,
     symbol_table: &SymbolTable,
     registry: &FunctionRegistry,
 ) -> Result<CellValue, EvalError> {
-    match eval_expr_validated(expr, origin, memoized_values, symbol_table, registry)? {
+    match eval_expr_validated(expr, origin, values, symbol_table, registry)? {
         CellValue::Empty => Err(EvalError::Type {
             cell: Box::new(origin.clone()),
             source: TypeError::EmptyFormulaResult,
@@ -75,7 +102,7 @@ pub(crate) fn eval_root_expr_validated(
 pub(crate) fn eval_expr_validated(
     expr: &Expr,
     origin: &CellId,
-    memoized_values: &IndexMap<CellId, CellValue>,
+    values: ValueLookup<'_>,
     symbol_table: &SymbolTable,
     registry: &FunctionRegistry,
 ) -> Result<CellValue, EvalError> {
@@ -87,7 +114,7 @@ pub(crate) fn eval_expr_validated(
             let Some(target) = slice.cells.first() else {
                 return Ok(CellValue::Error(ExcelError::Ref));
             };
-            let val = memoized_values
+            let val = values
                 .get(target)
                 .cloned()
                 .ok_or_else(|| EvalError::unevaluated_dependency(target.clone()))?;
@@ -98,8 +125,7 @@ pub(crate) fn eval_expr_validated(
             op,
             expr: inner_expr,
         } => {
-            let inner =
-                eval_expr_validated(inner_expr, origin, memoized_values, symbol_table, registry)?;
+            let inner = eval_expr_validated(inner_expr, origin, values, symbol_table, registry)?;
             if inner.is_empty() {
                 return Err(EvalError::Type {
                     cell: Box::new(origin.clone()),
@@ -121,10 +147,8 @@ pub(crate) fn eval_expr_validated(
         }
 
         Expr::Binary { op, left, right } => {
-            let left_val =
-                eval_expr_validated(left, origin, memoized_values, symbol_table, registry)?;
-            let right_val =
-                eval_expr_validated(right, origin, memoized_values, symbol_table, registry)?;
+            let left_val = eval_expr_validated(left, origin, values, symbol_table, registry)?;
+            let right_val = eval_expr_validated(right, origin, values, symbol_table, registry)?;
 
             eval_binary_op(*op, origin, &left_val, &right_val)
         }
@@ -134,7 +158,7 @@ pub(crate) fn eval_expr_validated(
                 EvalError::function(origin.clone(), FunctionError::UnknownFunction(name.clone()))
             })?;
 
-            let ctx = CellEvalContext::new(origin, memoized_values, symbol_table, registry);
+            let ctx = CellEvalContext::new(origin, values, symbol_table, registry);
             let bound_args = registry
                 .bind_arguments(func, args, &ctx)
                 .map_err(|source| EvalError::function(origin.clone(), source))?;

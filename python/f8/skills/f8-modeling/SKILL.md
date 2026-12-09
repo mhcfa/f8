@@ -19,7 +19,7 @@ Deterministic financial model compiler, in-memory evaluator, and Python DSL. Com
 
 1. Define: Build `Model` -> `add_sheet` -> `add_table` -> `add_column` / `add_row`; optionally set 2D bands/page breaks via `sheet.set_bands(...)`.
 2. Compile: Call `compiled = model.compile()` (or `f8.compile(manifest, tables)`).
-3. Inspect: Check runtime errors with `compiled.errors()`, overview via `compiled.to_markdown("values" | "index" | "layout")`, and drill in via `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspect_cell(...)`, or `compiled.precedents_of(...)` / `dependents_of(...)`.
+3. Inspect & sweep: Check runtime errors with `compiled.errors()`, overview via `compiled.to_markdown("values" | "index" | "layout")`, drill in via `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspect_cell(...)`, or `compiled.precedents_of(...)` / `dependents_of(...)`, and run fast what-if / sensitivity sweeps via `compiled.recompute(overrides)` (`RecomputedModel`).
 4. Diagnose: Catch `F8Error` subclasses (`CycleDetectedError`, `ReferenceResolutionError`, `FormulaParseError`, `SpecificationError`, `InspectionError`, `EmissionError`).
 5. Emit (optional): Write `.xlsx` via `compiled.save(path, options=...)` or bytes via `compiled.emit_workbook(options=...)`.
 
@@ -45,4 +45,4 @@ Read on demand — do not load all files up front:
 - `references/syntax-and-grid.md`: 2D coordinate grammar, `Model`/`Sheet`/`Table`/`Cell` builders, `add_column`/`add_row`/`set_cell`/`set_cells`, and 3-tier specificity lattice.
 - `references/layout-and-styling.md`: Section headers/gutters, `Band`/`Lane`/`set_bands`, `auto`/`grid` modes, `PrintSetup`/`HeaderFooter`, format presets, styles, shades, currencies, and themes.
 - `references/functions.md`: 37 built-in functions, type/empty/`_` omission rules, omitted-function composition patterns, lookup modes, `YEARFRAC` bases, and runtime errors.
-- `references/auditing-and-repair.md`: `CompiledModel` and `TableAuditor` APIs, Markdown/dict exports, `f8.types` pointers, and `F8Error` hierarchy.
+- `references/auditing-and-repair.md`: `CompiledModel`, `RecomputedModel`, and `TableAuditor` APIs, Markdown/dict exports, `f8.types` pointers, and `F8Error` hierarchy.

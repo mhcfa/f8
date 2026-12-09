@@ -74,6 +74,7 @@ name = "f8-python"
 version = "0.8.4"
 dependencies = [
  "f8-core",
+ "indexmap",
  "pyo3",
  "pythonize",
 ]
@@ -83,6 +84,7 @@ name = "f8-wasm"
 version = "0.8.4"
 dependencies = [
  "f8-core",
+ "indexmap",
  "rust_xlsxwriter",
  "serde",
  "serde_json",

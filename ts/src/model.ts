@@ -1,10 +1,16 @@
 import { TableAuditor } from "./audit.js"
-import { EmissionError, F8Error, toF8Error } from "./errors.js"
+import {
+  EmissionError,
+  F8Error,
+  SpecificationError,
+  toF8Error,
+} from "./errors.js"
 import { stringifyStrict } from "./json.js"
 import type {
   CellError,
   CellInspection,
   CellNeighborInspection,
+  CellOverrides,
   CellScalarValue,
   CellValueDict,
   ColumnInspection,
@@ -32,9 +38,19 @@ import type {
   TableSummary,
 } from "./types.js"
 
+export interface WasmRecomputedModelBinding {
+  free(): void
+  recompute(overridesJson: string): WasmRecomputedModelBinding
+  errors(): string
+  value(target: string, row?: string, col?: string): unknown
+  num(target: string, row?: string, col?: string): number
+  formatted(target: string, row?: string, col?: string, unit?: string): string
+}
+
 export interface WasmCompiledModelBinding {
   free(): void
   emitWorkbook(optionsJson?: string): Uint8Array
+  recompute(overridesJson: string): WasmRecomputedModelBinding
   summary(): string
   errors(): string
   toMarkdown(optionsJson?: string): string
@@ -440,6 +456,176 @@ declare global {
   }
 }
 
+function serializeOverrides(overrides: unknown): string {
+  if (
+    typeof overrides !== "object" ||
+    overrides === null ||
+    Array.isArray(overrides)
+  ) {
+    const kind =
+      overrides === null
+        ? "null"
+        : Array.isArray(overrides)
+          ? "array"
+          : typeof overrides
+    const msg = `Invalid overrides container of type '${kind}': expected a plain object mapping cell coordinates to literals`
+    throw new SpecificationError(msg, null, msg)
+  }
+
+  const proto: unknown = Object.getPrototypeOf(overrides)
+  if (proto !== Object.prototype && proto !== null) {
+    const msg =
+      "Invalid overrides container: expected a plain object with Object.prototype or null prototype"
+    throw new SpecificationError(msg, null, msg)
+  }
+
+  const toJsonDesc = Object.getOwnPropertyDescriptor(overrides, "toJSON")
+  if (
+    toJsonDesc !== undefined &&
+    (typeof toJsonDesc.value === "function" ||
+      (typeof toJsonDesc.get === "function" &&
+        typeof toJsonDesc.get.call(overrides) === "function"))
+  ) {
+    const msg =
+      "Invalid overrides container: objects with a toJSON method are not allowed"
+    throw new SpecificationError(msg, null, msg)
+  }
+
+  const enumerableSymbols = Object.getOwnPropertySymbols(overrides).filter(
+    (sym) => Object.prototype.propertyIsEnumerable.call(overrides, sym)
+  )
+  if (enumerableSymbols.length > 0) {
+    const msg =
+      "Invalid override key of type 'symbol': expected string coordinate keys"
+    throw new SpecificationError(msg, null, msg)
+  }
+
+  const parts: string[] = []
+  for (const [key, val] of Object.entries(overrides)) {
+    if (val === null || typeof val === "string" || typeof val === "boolean") {
+      parts.push(`${JSON.stringify(key)}:${JSON.stringify(val)}`)
+      continue
+    }
+    if (typeof val === "number") {
+      if (!Number.isFinite(val)) {
+        const msg = `Numeric override value '${String(val)}' for '${key}' must be finite`
+        throw new SpecificationError(msg, null, msg)
+      }
+      parts.push(`${JSON.stringify(key)}:${JSON.stringify(val)}`)
+      continue
+    }
+    const kind = Array.isArray(val) ? "array" : typeof val
+    const msg = `Invalid override value for '${key}' of type '${kind}': expected finite number, string, boolean, or null`
+    throw new SpecificationError(msg, null, msg)
+  }
+
+  return `{${parts.join(",")}}`
+}
+
+export class RecomputedModel {
+  readonly #wasm: WasmRecomputedModelBinding
+  #disposed = false
+
+  constructor(wasm: WasmRecomputedModelBinding) {
+    this.#wasm = wasm
+  }
+
+  dispose(): void {
+    if (this.#disposed) {
+      return
+    }
+    this.#disposed = true
+    this.#wasm.free()
+  }
+
+  [Symbol.dispose](): void {
+    this.dispose()
+  }
+
+  #ensureNotDisposed(): void {
+    if (this.#disposed) {
+      throw new F8Error("RecomputedModel has already been disposed")
+    }
+  }
+
+  recompute(overrides: CellOverrides): RecomputedModel {
+    this.#ensureNotDisposed()
+    try {
+      const overridesJson = serializeOverrides(overrides)
+      return new RecomputedModel(this.#wasm.recompute(overridesJson))
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  errors(): CellError[] {
+    this.#ensureNotDisposed()
+    try {
+      const raw = JSON.parse(this.#wasm.errors()) as readonly RawCellError[]
+      return (raw ?? []).map(mapCellError)
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  value(coordinate: string): CellScalarValue
+  value(table: string, row: string, col: string): CellScalarValue
+  value(target: string, row?: string, col?: string): CellScalarValue {
+    this.#ensureNotDisposed()
+    try {
+      const val = this.#wasm.value(target, row, col)
+      return val as CellScalarValue
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  num(coordinate: string): number
+  num(table: string, row: string, col: string): number
+  num(target: string, row?: string, col?: string): number {
+    this.#ensureNotDisposed()
+    try {
+      return this.#wasm.num(target, row, col)
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  formatted(coordinate: string, options?: FormattedOptions): string
+  formatted(
+    table: string,
+    row: string,
+    col: string,
+    options?: FormattedOptions
+  ): string
+  formatted(
+    target: string,
+    arg2?: string | FormattedOptions,
+    arg3?: string,
+    arg4?: FormattedOptions
+  ): string {
+    this.#ensureNotDisposed()
+    try {
+      let row: string | undefined
+      let col: string | undefined
+      let options: FormattedOptions | undefined
+
+      if (typeof arg2 === "string") {
+        row = arg2
+        col = arg3
+        options = arg4
+      } else {
+        options = arg2
+      }
+
+      const unit = options?.unit ?? ""
+      return this.#wasm.formatted(target, row, col, unit)
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+}
+
 export class CompiledModel {
   readonly #wasm: WasmCompiledModelBinding
   #disposed = false
@@ -512,6 +698,16 @@ export class CompiledModel {
       throw new EmissionError(`Failed to save workbook to '${path}': ${msg}`, {
         cause: err,
       })
+    }
+  }
+
+  recompute(overrides: CellOverrides): RecomputedModel {
+    this.#ensureNotDisposed()
+    try {
+      const overridesJson = serializeOverrides(overrides)
+      return new RecomputedModel(this.#wasm.recompute(overridesJson))
+    } catch (err) {
+      throw toF8Error(err)
     }
   }
 

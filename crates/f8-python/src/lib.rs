@@ -8,7 +8,7 @@ use f8_core::model::theme::Theme;
 use pyo3::prelude::*;
 
 use crate::error::{map_compiler_error, map_pythonize_error, register_exceptions};
-use crate::model::PyCompiledModel;
+use crate::model::{PyCompiledModel, PyRecomputedModel};
 
 /// Returns the built-in `corporate_navy` theme specification dictionary.
 #[pyfunction]
@@ -43,6 +43,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     register_exceptions(m)?;
     m.add_class::<PyCompiledModel>()?;
+    m.add_class::<PyRecomputedModel>()?;
     m.add_function(wrap_pyfunction!(compile, m)?)?;
     m.add_function(wrap_pyfunction!(default_theme, m)?)?;
     Ok(())

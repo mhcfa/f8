@@ -5,25 +5,44 @@ use indexmap::IndexMap;
 use crate::compiler::ir::id::CellId;
 use crate::compiler::ir::symbol::SymbolTable;
 use crate::model::id::{ColId, RowId, TableId};
-use crate::value::{CellValue, ExcelError};
+use crate::value::{CellValue, ExcelError, ValueType};
 
 use super::error::EvalError;
 
-/// Evaluated model containing computed cell values and symbol table metadata.
+/// Evaluated model containing computed cell values, synthesized static value types, and symbol table metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EvaluatedModel {
     values: IndexMap<CellId, CellValue>,
+    cell_types: IndexMap<CellId, Option<ValueType>>,
     symbol_table: SymbolTable,
 }
 
 impl EvaluatedModel {
-    /// Creates a new evaluated model wrapping calculated cell values and model symbol metadata.
+    /// Creates a new evaluated model wrapping calculated cell values, synthesized static cell types,
+    /// and model symbol metadata.
     #[must_use]
-    pub fn new(values: IndexMap<CellId, CellValue>, symbol_table: SymbolTable) -> Self {
+    pub fn new(
+        values: IndexMap<CellId, CellValue>,
+        cell_types: IndexMap<CellId, Option<ValueType>>,
+        symbol_table: SymbolTable,
+    ) -> Self {
         Self {
             values,
+            cell_types,
             symbol_table,
         }
+    }
+
+    /// Returns a reference to the map of Pass 4a synthesized static cell types.
+    #[must_use]
+    pub fn cell_types(&self) -> &IndexMap<CellId, Option<ValueType>> {
+        &self.cell_types
+    }
+
+    /// Retrieves the Pass 4a synthesized static value type for a cell coordinate.
+    #[must_use]
+    pub fn get_cell_type(&self, id: &CellId) -> Option<ValueType> {
+        self.cell_types.get(id).copied().flatten()
     }
 
     /// Retrieves an evaluated cell value by coordinate components `(table, row, col)`.
@@ -172,11 +191,20 @@ mod tests {
         values.insert(cell2.clone(), CellValue::Text("hello".into()));
         values.insert(cell3.clone(), CellValue::Error(ExcelError::Div0));
 
-        let model = EvaluatedModel::new(values, symbols);
+        let mut cell_types = IndexMap::new();
+        cell_types.insert(cell1.clone(), Some(ValueType::Number));
+        cell_types.insert(cell2.clone(), Some(ValueType::Text));
+        cell_types.insert(cell3.clone(), Some(ValueType::Number));
+
+        let model = EvaluatedModel::new(values, cell_types, symbols);
 
         assert_eq!(model.len(), 3);
         assert!(!model.is_empty());
         assert_eq!(model.get_cell(&cell1), Some(&CellValue::Number(100.0)));
+        assert_eq!(model.get_cell_type(&cell1), Some(ValueType::Number));
+        assert_eq!(model.get_cell_type(&cell2), Some(ValueType::Text));
+        assert_eq!(model.get_cell_type(&cell3), Some(ValueType::Number));
+        assert_eq!(model.cell_types().len(), 3);
         assert_eq!(
             model.get_value(&t, &r1, &c2),
             Some(&CellValue::Text("hello".into()))

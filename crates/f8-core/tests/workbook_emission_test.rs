@@ -810,6 +810,7 @@ fn test_scenario_10_missing_coordinate_or_entity_diagnostics() {
     let empty_lowered = f8_core::compiler::lowering::LoweredFormulaMap::new();
     let empty_eval = f8_core::compiler::eval::EvaluatedModel::new(
         indexmap::IndexMap::new(),
+        indexmap::IndexMap::new(),
         formula_sym.clone(),
     );
 
@@ -1771,8 +1772,11 @@ fn test_scenario_18_negative_zero_literal_and_evaluated_normalization() {
         CellId::new("NegZeroTable", "expr_neg_zero", "val"),
         f8_core::value::CellValue::Number(-0.0),
     );
-    let raw_eval =
-        f8_core::compiler::eval::EvaluatedModel::new(raw_values, compiled.symbol_table.clone());
+    let raw_eval = f8_core::compiler::eval::EvaluatedModel::new(
+        raw_values,
+        compiled.evaluated.cell_types().clone(),
+        compiled.symbol_table.clone(),
+    );
     let values_buf = WorkbookEmitter::emit_to_buffer(
         &manifest,
         &[table],
@@ -1874,8 +1878,11 @@ fn test_scenario_19_formula_cache_text_collisions_and_non_finite_guard() {
         CellId::new("NanTable", "r1", "val"),
         f8_core::value::CellValue::Number(f64::NAN),
     );
-    let bad_eval =
-        f8_core::compiler::eval::EvaluatedModel::new(bad_values, nan_compiled.symbol_table.clone());
+    let bad_eval = f8_core::compiler::eval::EvaluatedModel::new(
+        bad_values,
+        nan_compiled.evaluated.cell_types().clone(),
+        nan_compiled.symbol_table.clone(),
+    );
     for opts in [
         EmissionOptions::default(),
         EmissionOptions::default().with_values_only(true),
