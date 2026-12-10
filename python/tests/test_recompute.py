@@ -4,6 +4,7 @@ import gc
 import math
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from types import MappingProxyType
 from typing import cast
 
@@ -426,3 +427,182 @@ def test_typed_and_inferred_override_mappings() -> None:
     assert chained_typed_mixed.num("Income", "net_income", "y1") == 6300.0
     assert chained_inferred_mixed.num("Income", "net_income", "y1") == 6400.0
     assert chained_inferred_mixed.value("Drivers", "price", "item") == "Revised Price"
+
+
+def test_recomputed_model_errors_atomicity_accessors_and_gc_chaining() -> None:
+    m = Model("RecomputedEdges")
+    t = m.add_sheet("S1").add_table("T", "Edges")
+    t.add_column("c1", header="C1")
+    t.add_row("a", cells={"c1": 10.0})
+    t.add_row("b", expr='T["a", @col] * 2')
+    t.add_row("denom", cells={"c1": 0.0})
+    t.add_row("ratio", expr='T["a", @col] / T["denom", @col]')
+    t.add_row("label", cells={"c1": "ok"})
+    t.add_row("flag", cells={"c1": False})
+    t.add_row("blank", cells={"c1": None})
+    compiled = m.compile()
+
+    r1 = compiled.recompute({'T["b", "c1"]': 50.0})
+    recompute_dyn: Callable[[object], RecomputedModel] = cast(
+        Callable[[object], RecomputedModel],
+        r1.recompute,
+    )
+
+    # Chained RecomputedModel.recompute enforces all validation errors and preserves r1 intact
+    with pytest.raises(InspectionError):
+        r1.recompute({"not_a_coord": 1.0})
+    with pytest.raises(InspectionError):
+        r1.recompute({'T["missing", "c1"]': 1.0})
+    with pytest.raises(SpecificationError):
+        r1.recompute({'T["a", "c1"]': float("nan")})
+    with pytest.raises(SpecificationError):
+        recompute_dyn([("T[a, c1]", 1.0)])
+    with pytest.raises(SpecificationError):
+        r1.recompute(CustomMapping({'T["a", "c1"]': 1.0, ("T", "a", "c1"): 2.0}))
+    with pytest.raises(F8Error):
+        r1.recompute({'T["a", "c1"]': "bad"})
+
+    # r1 remains completely valid and unchanged after failed chained calls
+    assert r1.num("T", "b", "c1") == 50.0
+    assert r1.value('T["a", "c1"]') == 10.0
+    assert r1.value('T["label", "c1"]') == "ok"
+    assert r1.value('T["flag", "c1"]') is False
+    assert r1.value('T["blank", "c1"]') is None
+
+    # Accessor error paths on RecomputedModel
+    with pytest.raises(InspectionError):
+        r1.value("T", "missing", "c1")
+    with pytest.raises(InspectionError):
+        r1.value("bad_coord")
+    with pytest.raises(InspectionError):
+        r1.num("T", "missing", "c1")
+    with pytest.raises(InspectionError):
+        r1.formatted("T", "missing", "c1")
+    with pytest.raises(TypeError):
+        r1.num("T", "label", "c1")
+    with pytest.raises(TypeError):
+        r1.num("T", "blank", "c1")
+
+    # Verify full CellError payload fields on RecomputedModel.errors() & direct error-cell pinning
+    base_errs = compiled.errors()
+    errs = r1.errors()
+    assert len(errs) == 1
+    err = errs[0]
+    assert err["sheet"] == "S1"
+    assert err["error"] == "#DIV/0!"
+    assert err["physical_address"].startswith("'S1'!")
+    assert err["physical_address"] == base_errs[0]["physical_address"]
+    assert err["formula_expr"] == 'T["a", @col] / T["denom", @col]'
+    assert err["excel_formula"] is not None
+    assert err["excel_formula"].startswith("=")
+    assert err["excel_formula"] == base_errs[0]["excel_formula"]
+
+    r_pinned_err = r1.recompute({'T["ratio", "c1"]': 42.0})
+    assert r_pinned_err.errors() == []
+    assert r_pinned_err.num("T", "ratio", "c1") == 42.0
+
+    # Non-zero -> -0.0 normalizes to positive 0.0
+    r_neg0 = r1.recompute({'T["a", "c1"]': -0.0})
+    a_val = r_neg0.num("T", "a", "c1")
+    assert a_val == 0.0
+    assert math.copysign(1.0, a_val) == 1.0
+
+    # Chained empty override preserves prior pins
+    r_empty = r1.recompute({})
+    r_after_empty = r_empty.recompute({'T["a", "c1"]': 99.0})
+    assert r_after_empty.num("T", "b", "c1") == 50.0
+
+    # Parent GC independence extends to chained recompute() and errors()
+    def make_detached() -> RecomputedModel:
+        local = _build_multi_table_model(price=50.0, tax_rate=0.25)
+        return local.recompute({'Drivers["price", "val"]': 60.0})
+
+    detached = make_detached()
+    gc.collect()
+    chained = detached.recompute({'Drivers["tax_rate", "val"]': 0.10})
+    assert chained.num("Income", "net_income", "y1") == 5400.0
+    assert chained.errors() == []
+
+
+def test_special_character_coordinates_and_0d_formatting() -> None:
+    m = Model("SpecialCoords")
+    t = m.add_sheet("S1").add_table("T", "Special")
+    t.add_column("col 1", header="Col 1")
+    t.add_row(
+        'row", "y',
+        cells={
+            "col 1": Cell(value=100.0, format="currency", decimals=2, currency="eur"),
+        },
+    )
+    t.add_row("doubled", expr=r'T["row\", \"y", "col 1"] * 2')
+    compiled = m.compile()
+
+    ir_key = r'T["row\", \"y", "col 1"]'
+    tup_key = ('row", "y', "col 1")
+
+    r_str = compiled.recompute({ir_key: -1234.5})
+    r_tup = compiled.recompute({("T", tup_key[0], tup_key[1]): -1234.5})
+    assert r_str.formatted("T", 'row", "y', "col 1") == "(€1,234.50)"
+    assert r_tup.formatted(ir_key) == "(€1,234.50)"
+    assert r_str.num("T", "doubled", "col 1") == r_tup.num("T", "doubled", "col 1") == -2469.0
+
+    # Duplicate detection works across escaped canonical string and 3-tuple key
+    with pytest.raises(SpecificationError):
+        compiled.recompute({ir_key: 1.0, ("T", 'row", "y', "col 1"): 2.0})
+
+
+def test_lookup_iferror_and_persisted_error_type_parity() -> None:
+    m = Model("LookupAndErrorTypes")
+    s = m.add_sheet("S1")
+
+    cat = s.add_table("Cat", "Catalog")
+    cat.add_column("code", role="descriptor", header="Code")
+    cat.add_column("price", header="Price")
+    cat.add_row("r1", cells={"code": "A", "price": 10.0})
+    cat.add_row("r2", cells={"code": "B", "price": 20.0})
+    cat.add_row("r3", cells={"code": "C", "price": None})
+
+    q = s.add_table("Q", "Query")
+    q.add_column("v", header="Val")
+    q.add_row("key", cells={"v": "A"})
+    q.add_row(
+        "found",
+        expr='XLOOKUP(Q["key", @col], Cat["r1".."r3", "code"], Cat["r1".."r3", "price"], 0)',
+    )
+    q.add_row("d", cells={"v": 0.0})
+    q.add_row("ratio", expr='10 / Q["d", @col]')
+    q.add_row("safe", expr='IFERROR(Q["ratio", @col], 99)')
+    q.add_row("x", cells={"v": None})
+    q.add_row("pick", expr='IF(TRUE, Q["ratio", @col], Q["x", @col])')
+
+    compiled = m.compile()
+    assert compiled.num("Q", "safe", "v") == 99.0
+
+    # Descriptor override feeds XLOOKUP
+    r_desc = compiled.recompute({("Cat", "r2", "code"): "Z", ("Q", "key", "v"): "Z"})
+    assert r_desc.num("Q", "found", "v") == 20.0
+
+    # Selecting Null row via XLOOKUP fails Stage B with F8Error
+    with pytest.raises(F8Error):
+        compiled.recompute({("Q", "key", "v"): "C"})
+
+    # Persisted static Some(Number) on base Error(Div0) ratio rejects x="hello" in Stage A
+    with pytest.raises(F8Error):
+        compiled.recompute({("Q", "x", "v"): "hello"})
+
+
+def test_concurrent_recompute_thread_pool() -> None:
+    compiled = _build_multi_table_model(price=50.0, tax_rate=0.25)
+
+    def run_case(i: int) -> tuple[float, float]:
+        price = float(i * 10)
+        rec = compiled.recompute({'Drivers["price", "val"]': price})
+        return rec.num("Income", "revenue", "y1"), rec.num("Income", "net_income", "y1")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(run_case, range(1, 21)))
+
+    for i, (rev, net) in enumerate(results, start=1):
+        expected_rev = float(i * 10) * 100.0
+        assert rev == expected_rev
+        assert net == expected_rev * 0.75

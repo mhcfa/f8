@@ -395,4 +395,158 @@ describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
     r2[Symbol.dispose]()
     expect(() => r2.num("Income", "revenue", "y1")).toThrow(F8Error)
   })
+
+  it("Scenario 9: RecomputedModel errors, accessors, atomicity, getter toJSON, and chaining edge cases", () => {
+    const m = new Model({ name: "RecomputedEdges" })
+    const t = m.addSheet("S1").addTable("T", "Edges")
+    t.addColumn("c1", { header: "C1" })
+    t.addRow("a", { cells: { c1: 10.0 } })
+    t.addRow("b", { expr: 'T["a", @col] * 2' })
+    t.addRow("denom", { cells: { c1: 0.0 } })
+    t.addRow("ratio", { expr: 'T["a", @col] / T["denom", @col]' })
+    t.addRow("label", { cells: { c1: "ok" } })
+    t.addRow("flag", { cells: { c1: false } })
+    t.addRow("blank", { cells: { c1: null } })
+    const compiled = m.compile()
+
+    const r1 = compiled.recompute({ 'T["b", "c1"]': 50.0 })
+    const callChainedDyn = (overrides: unknown): RecomputedModel =>
+      r1.recompute(overrides as CellOverrides)
+
+    // Getter-based toJSON rejected with SpecificationError
+    const getterToJson: Record<string, number> = { 'T["a", "c1"]': 1.0 }
+    Object.defineProperty(getterToJson, "toJSON", {
+      get: () => () => ({ 'T["a", "c1"]': 2.0 }),
+      enumerable: false,
+    })
+
+    // Chained RecomputedModel.recompute validation errors leave r1 intact
+    expect(() => r1.recompute({ not_a_coord: 1.0 })).toThrow(InspectionError)
+    expect(() => r1.recompute({ 'T["missing", "c1"]': 1.0 })).toThrow(
+      InspectionError
+    )
+    expect(() => r1.recompute({ 'T["a", "c1"]': Number.NaN })).toThrow(
+      SpecificationError
+    )
+    expect(() => callChainedDyn(getterToJson)).toThrow(SpecificationError)
+    expect(() => r1.recompute({ 'T["a", "c1"]': "bad" })).toThrow(F8Error)
+
+    // r1 remains valid and returns all scalar types via 1-arg coordinate syntax
+    expect(r1.num("T", "b", "c1")).toBe(50.0)
+    expect(r1.value('T["a", "c1"]')).toBe(10.0)
+    expect(r1.value('T["label", "c1"]')).toBe("ok")
+    expect(r1.value('T["flag", "c1"]')).toBe(false)
+    expect(r1.value('T["blank", "c1"]')).toBeNull()
+
+    // Accessor error paths on RecomputedModel
+    expect(() => r1.value("T", "missing", "c1")).toThrow(InspectionError)
+    expect(() => r1.value("bad_coord")).toThrow(InspectionError)
+    expect(() => r1.num("T", "missing", "c1")).toThrow(InspectionError)
+    expect(() => r1.formatted("T", "missing", "c1")).toThrow(InspectionError)
+    expect(() => r1.num("T", "label", "c1")).toThrow(TypeError)
+    expect(() => r1.num("T", "flag", "c1")).toThrow(TypeError)
+    expect(() => r1.num("T", "blank", "c1")).toThrow(TypeError)
+
+    // Full CellError payload shape on RecomputedModel.errors() & direct error-cell pinning
+    const baseErrs = compiled.errors()
+    const errs = r1.errors()
+    expect(errs).toHaveLength(1)
+    const err = errs[0]
+    expect(err?.sheet).toBe("S1")
+    expect(err?.error).toBe("#DIV/0!")
+    expect(err?.physicalAddress.startsWith("'S1'!")).toBe(true)
+    expect(err?.physicalAddress).toBe(baseErrs[0]?.physicalAddress)
+    expect(err?.formulaExpr).toBe('T["a", @col] / T["denom", @col]')
+    expect(err?.excelFormula?.startsWith("=")).toBe(true)
+    expect(err?.excelFormula).toBe(baseErrs[0]?.excelFormula)
+
+    const rPinnedErr = r1.recompute({ 'T["ratio", "c1"]': 42.0 })
+    expect(rPinnedErr.errors()).toEqual([])
+    expect(rPinnedErr.num("T", "ratio", "c1")).toBe(42.0)
+
+    // Non-zero -> -0.0 normalizes to positive 0
+    const rNeg0 = r1.recompute({ 'T["a", "c1"]': -0.0 })
+    expect(Object.is(rNeg0.num("T", "a", "c1"), 0)).toBe(true)
+
+    // Chained empty override preserves prior pins
+    const rEmpty = r1.recompute({})
+    const rAfterEmpty = rEmpty.recompute({ 'T["a", "c1"]': 99.0 })
+    expect(rAfterEmpty.num("T", "b", "c1")).toBe(50.0)
+
+    rAfterEmpty.dispose()
+    rEmpty.dispose()
+    rNeg0.dispose()
+    rPinnedErr.dispose()
+    r1.dispose()
+    compiled.dispose()
+  })
+
+  it("Scenario 10: special-character coordinates, 0D formatting, lookup/IFERROR, and persisted error static types", () => {
+    // 10a. Escaped special-character coordinates & 0D per-cell formatting preservation
+    const m1 = new Model({ name: "SpecialCoords" })
+    const t1 = m1.addSheet("S1").addTable("T", "Special")
+    t1.addColumn("col 1", { header: "Col 1" })
+    t1.addRow('row", "y', {
+      cells: {
+        "col 1": new Cell({
+          value: 100.0,
+          format: "currency",
+          decimals: 2,
+          currency: "eur",
+        }),
+      },
+    })
+    t1.addRow("doubled", { expr: 'T["row\\", \\"y", "col 1"] * 2' })
+    const c1 = m1.compile()
+
+    const irKey = 'T["row\\", \\"y", "col 1"]'
+    const r1 = c1.recompute({ [irKey]: -1234.5 })
+    expect(r1.formatted("T", 'row", "y', "col 1")).toBe("(€1,234.50)")
+    expect(r1.formatted(irKey)).toBe("(€1,234.50)")
+    expect(r1.num("T", "doubled", "col 1")).toBe(-2469.0)
+    expect(() => c1.recompute({ [irKey]: 1.0, [` ${irKey} `]: 2.0 })).toThrow(
+      SpecificationError
+    )
+    r1.dispose()
+    c1.dispose()
+
+    // 10b. XLOOKUP descriptor override, IFERROR trapping, and persisted Error(Div0) static type check
+    const m2 = new Model({ name: "LookupAndErrorTypes" })
+    const s = m2.addSheet("S1")
+    const cat = s.addTable("Cat", "Catalog")
+    cat.addColumn("code", { role: "descriptor", header: "Code" })
+    cat.addColumn("price", { header: "Price" })
+    cat.addRow("r1", { cells: { code: "A", price: 10.0 } })
+    cat.addRow("r2", { cells: { code: "B", price: 20.0 } })
+    cat.addRow("r3", { cells: { code: "C", price: null } })
+
+    const q = s.addTable("Q", "Query")
+    q.addColumn("v", { header: "Val" })
+    q.addRow("key", { cells: { v: "A" } })
+    q.addRow("found", {
+      expr: 'XLOOKUP(Q["key", @col], Cat["r1".."r3", "code"], Cat["r1".."r3", "price"], 0)',
+    })
+    q.addRow("d", { cells: { v: 0.0 } })
+    q.addRow("ratio", { expr: '10 / Q["d", @col]' })
+    q.addRow("safe", { expr: 'IFERROR(Q["ratio", @col], 99)' })
+    q.addRow("x", { cells: { v: null } })
+    q.addRow("pick", { expr: 'IF(TRUE, Q["ratio", @col], Q["x", @col])' })
+
+    const c2 = m2.compile()
+    expect(c2.num("Q", "safe", "v")).toBe(99.0)
+
+    const rDesc = c2.recompute({
+      'Cat["r2", "code"]': "Z",
+      'Q["key", "v"]': "Z",
+    })
+    expect(rDesc.num("Q", "found", "v")).toBe(20.0)
+    rDesc.dispose()
+
+    // Selecting Null row via XLOOKUP fails Stage B with F8Error
+    expect(() => c2.recompute({ 'Q["key", "v"]': "C" })).toThrow(F8Error)
+
+    // Persisted static Some(Number) on base Error(Div0) ratio rejects x="hello" in Stage A
+    expect(() => c2.recompute({ 'Q["x", "v"]': "hello" })).toThrow(F8Error)
+    c2.dispose()
+  })
 })

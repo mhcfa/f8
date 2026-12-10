@@ -466,4 +466,58 @@ mod tests {
         // Empty seeds returns empty vec
         assert!(graph.dirty_dependents(&[], &pinned).is_empty());
     }
+
+    #[test]
+    fn test_dirty_dependents_multiple_seeds_ancestor_and_descendant() {
+        // Graph: a -> b -> c -> d, a -> e -> d, plus unrelated u
+        let graph = build_graph(vec![
+            ("d", Some("T[\"c\", @col] + T[\"e\", @col]"), None),
+            ("c", Some("T[\"b\", @col] + 1"), None),
+            ("b", Some("T[\"a\", @col] * 2"), None),
+            ("e", Some("T[\"a\", @col] * 3"), None),
+            ("a", None, Some(1.0)),
+            ("u", None, Some(99.0)),
+        ]);
+
+        let a = graph.node_index(&CellId::new("T", "a", "c1")).unwrap();
+        let b = graph.node_index(&CellId::new("T", "b", "c1")).unwrap();
+        let c = graph.node_index(&CellId::new("T", "c", "c1")).unwrap();
+        let d = graph.node_index(&CellId::new("T", "d", "c1")).unwrap();
+        let e = graph.node_index(&CellId::new("T", "e", "c1")).unwrap();
+
+        // Ancestor a and descendant c both changed & pinned:
+        // a reaches b and e (stopping before pinned c), c expands to d; d is deduplicated & topo-sorted
+        let pinned_ac: HashSet<NodeIndex> = [a, c].into_iter().collect();
+        let dirty_ac = graph.dirty_dependents(&[a, c], &pinned_ac);
+        assert_eq!(dirty_ac, vec![b, e, d]);
+        for pair in dirty_ac.windows(2) {
+            assert!(graph.topo_rank(pair[0]).unwrap() < graph.topo_rank(pair[1]).unwrap());
+        }
+
+        // Ancestor a and direct child b both changed & pinned:
+        // a stops at pinned b but reaches e -> d; b expands to c -> d; b excluded from dirty
+        let pinned_ab: HashSet<NodeIndex> = [a, b].into_iter().collect();
+        let dirty_ab = graph.dirty_dependents(&[a, b], &pinned_ab);
+        assert_eq!(dirty_ab, vec![c, e, d]);
+        for pair in dirty_ab.windows(2) {
+            assert!(graph.topo_rank(pair[0]).unwrap() < graph.topo_rank(pair[1]).unwrap());
+        }
+
+        // Pure chain a -> b -> c -> d with non-adjacent seeds [a, c] produces [b, d]
+        let chain = build_graph(vec![
+            ("d", Some("T[\"c\", @col] + 1"), None),
+            ("c", Some("T[\"b\", @col] + 1"), None),
+            ("b", Some("T[\"a\", @col] + 1"), None),
+            ("a", None, Some(1.0)),
+        ]);
+        let ca = chain.node_index(&CellId::new("T", "a", "c1")).unwrap();
+        let cb = chain.node_index(&CellId::new("T", "b", "c1")).unwrap();
+        let cc = chain.node_index(&CellId::new("T", "c", "c1")).unwrap();
+        let cd = chain.node_index(&CellId::new("T", "d", "c1")).unwrap();
+        let chain_pinned: HashSet<NodeIndex> = [ca, cc].into_iter().collect();
+        assert_eq!(
+            chain.dirty_dependents(&[ca, cc], &chain_pinned),
+            vec![cb, cd]
+        );
+    }
 }
