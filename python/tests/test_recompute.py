@@ -6,7 +6,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from types import MappingProxyType
-from typing import cast
+from typing import cast, get_type_hints
 
 import f8
 import pytest
@@ -14,14 +14,17 @@ from f8 import (
     Cell,
     CellCoordinateKey,
     CellOverrides,
+    CellScalarValue,
     CellValueLiteral,
     CompiledModel,
     F8Error,
     InspectionError,
     Model,
+    ModelView,
     RecomputedModel,
     SpecificationError,
 )
+from f8.types import ModelView as TypesModelView
 
 
 class CustomMapping(Mapping[CellCoordinateKey, float | int | str | bool | None]):
@@ -85,9 +88,12 @@ def _build_multi_table_model(price: float = 50.0, tax_rate: float = 0.25) -> Com
 
 def test_public_exports() -> None:
     assert "RecomputedModel" in f8.__all__
+    assert "ModelView" in f8.__all__
     assert "CellCoordinateKey" in f8.__all__
     assert "CellOverrides" in f8.__all__
     assert f8.RecomputedModel is RecomputedModel
+    assert f8.ModelView is ModelView
+    assert ModelView is TypesModelView
 
 
 def test_scenario_1_literal_override_and_compile_parity() -> None:
@@ -606,3 +612,27 @@ def test_concurrent_recompute_thread_pool() -> None:
         expected_rev = float(i * 10) * 100.0
         assert rev == expected_rev
         assert net == expected_rev * 0.75
+
+
+def test_model_view_protocol_accepts_compiled_and_recomputed() -> None:
+    def extract_snapshot(
+        view: ModelView,
+        shock_price: float,
+    ) -> tuple[CellScalarValue, float, str, int, float]:
+        val = view.value('Income["revenue", "y1"]')
+        net = view.num("Income", "net_income", "y1")
+        fmt = view.formatted("Income", "revenue", "y1", unit="M")
+        err_count = len(view.errors())
+        shocked = view.recompute({("Drivers", "price", "val"): shock_price})
+        return val, net, fmt, err_count, shocked.num("Income", "net_income", "y1")
+
+    compiled = _build_multi_table_model(price=50.0, tax_rate=0.25)
+    recomputed = compiled.recompute({'Drivers["tax_rate", "val"]': 0.20})
+
+    assert isinstance(compiled, ModelView)
+    assert isinstance(recomputed, ModelView)
+    assert not isinstance(object(), ModelView)
+    assert get_type_hints(ModelView.recompute)["return"] is RecomputedModel
+
+    assert extract_snapshot(compiled, 60.0) == (5000.0, 3750.0, "$5,000.0M", 0, 4500.0)
+    assert extract_snapshot(recomputed, 60.0) == (5000.0, 4000.0, "$5,000.0M", 0, 4800.0)

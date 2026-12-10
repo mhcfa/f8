@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict, runtime_checkable
+
+from f8._core import RecomputedModel
 
 if TYPE_CHECKING:
     from f8.builder import AxisSelector as AxisSelector
@@ -295,6 +297,50 @@ type CellOverrides = (
     | Mapping[tuple[str, str, str], CellValueLiteral]
     | Mapping[CellCoordinateKey, CellValueLiteral]
 )
+
+
+@runtime_checkable
+class ModelView(Protocol):
+    """Shared read and recompute protocol implemented by `CompiledModel` and `RecomputedModel`."""
+
+    def recompute(self, overrides: CellOverrides) -> RecomputedModel:
+        """Incrementally recomputes affected downstream cells after pinning `overrides`."""
+        ...
+
+    def errors(self) -> list[CellError]:
+        """Returns all active runtime Excel domain errors in deterministic canonical order."""
+        ...
+
+    def value(
+        self,
+        target: str,
+        row: str | None = None,
+        col: str | None = None,
+    ) -> CellScalarValue:
+        """Returns the unboxed scalar value (`float | str | bool | None`) for a cell coordinate."""
+        ...
+
+    def num(
+        self,
+        target: str,
+        row: str | None = None,
+        col: str | None = None,
+    ) -> float:
+        """Returns the evaluated numeric cell value as a `float` (raises `TypeError` otherwise)."""
+        ...
+
+    def formatted(
+        self,
+        target: str,
+        row: str | None = None,
+        col: str | None = None,
+        *,
+        unit: str = "",
+    ) -> str:
+        """Returns the formatted display string for a coordinate with an optional unit suffix."""
+        ...
+
+
 type TableOrient = Literal["records", "dict", "index", "split"]
 type TableViewMode = Literal["values", "formulas", "expr", "addresses"]
 

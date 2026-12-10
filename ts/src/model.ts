@@ -522,7 +522,23 @@ function serializeOverrides(overrides: unknown): string {
   return `{${parts.join(",")}}`
 }
 
-export class RecomputedModel {
+export interface ModelView {
+  recompute(overrides: CellOverrides): RecomputedModel
+  errors(): CellError[]
+  value(coordinate: string): CellScalarValue
+  value(table: string, row: string, col: string): CellScalarValue
+  num(coordinate: string): number
+  num(table: string, row: string, col: string): number
+  formatted(coordinate: string, options?: FormattedOptions): string
+  formatted(
+    table: string,
+    row: string,
+    col: string,
+    options?: FormattedOptions
+  ): string
+}
+
+export class RecomputedModel implements ModelView {
   readonly #wasm: WasmRecomputedModelBinding
   #disposed = false
 
@@ -626,7 +642,7 @@ export class RecomputedModel {
   }
 }
 
-export class CompiledModel {
+export class CompiledModel implements ModelView {
   readonly #wasm: WasmCompiledModelBinding
   #disposed = false
 
