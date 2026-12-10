@@ -1,30 +1,237 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::error::CompilerError;
+use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CompiledModel, ModelMarkdownDetail, ModelMarkdownOptions, apply_unit_suffix,
+    CompiledModel, ModelMarkdownDetail, ModelMarkdownOptions, RecomputedModel, apply_unit_suffix,
+    parse_coordinate_tokens,
 };
 use f8_core::model::id::{SheetId, TableId};
+use f8_core::model::table::ValueLiteral;
 use f8_core::value::CellValue;
+use indexmap::IndexMap;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyString, PyTuple};
 
 use crate::error::{
-    make_emission_error, map_compiler_error, map_inspection_error, map_pythonize_error,
+    make_emission_error, make_specification_error, map_compiler_error, map_inspection_error,
+    map_pythonize_error,
 };
 
 /// Compiled, verified, and evaluated financial model ready for auditing and `.xlsx` emission.
 #[pyclass(name = "CompiledModel")]
 pub struct PyCompiledModel {
-    pub(crate) inner: CompiledModel,
+    pub(crate) inner: Arc<CompiledModel>,
 }
 
 impl PyCompiledModel {
     pub fn new(inner: CompiledModel) -> Self {
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+}
+
+/// Immutable, value-only recomputed view over a compiled financial model.
+#[pyclass(name = "RecomputedModel")]
+pub struct PyRecomputedModel {
+    pub(crate) inner: RecomputedModel,
+}
+
+impl PyRecomputedModel {
+    pub fn new(inner: RecomputedModel) -> Self {
         Self { inner }
     }
+}
+
+fn cell_value_to_py<'py>(py: Python<'py>, val: CellValue) -> PyResult<Bound<'py, PyAny>> {
+    match val {
+        CellValue::Number(n) => Ok(n.into_pyobject(py)?.into_any()),
+        CellValue::Text(s) => Ok(s.into_pyobject(py)?.into_any()),
+        CellValue::Boolean(b) => Ok(b.into_pyobject(py)?.to_owned().into_any()),
+        CellValue::Empty => Ok(py.None().into_bound(py)),
+        CellValue::Error(e) => Ok(e.as_str().into_pyobject(py)?.into_any()),
+    }
+}
+
+fn cell_value_to_num(cell_id: &CellId, val: CellValue) -> PyResult<f64> {
+    match val {
+        CellValue::Number(n) => Ok(n),
+        other @ (CellValue::Text(_)
+        | CellValue::Boolean(_)
+        | CellValue::Empty
+        | CellValue::Error(_)) => Err(PyTypeError::new_err(format!(
+            "Cell {cell_id} did not evaluate to a float (got {other:?})"
+        ))),
+    }
+}
+
+fn parse_override_key(py: Python<'_>, key_obj: &Bound<'_, PyAny>) -> PyResult<CellId> {
+    if let Ok(s) = key_obj.downcast::<PyString>() {
+        let coord_str = s.to_str()?;
+        let (table_id, row_id, col_id) = parse_coordinate_tokens(coord_str, None, None)
+            .map_err(|e| map_inspection_error(py, &e))?;
+        return Ok(CellId::new(table_id, row_id, col_id));
+    }
+
+    if let Ok(tup) = key_obj.downcast::<PyTuple>() {
+        if tup.len() != 3 {
+            let msg = format!(
+                "Invalid coordinate tuple key of length {}: expected a 3-tuple (table, row, col) of str",
+                tup.len()
+            );
+            return Err(make_specification_error(py, msg.clone(), None, msg));
+        }
+        let t_obj = tup.get_item(0)?;
+        let r_obj = tup.get_item(1)?;
+        let c_obj = tup.get_item(2)?;
+        let (Ok(t_str), Ok(r_str), Ok(c_str)) = (
+            t_obj.downcast::<PyString>(),
+            r_obj.downcast::<PyString>(),
+            c_obj.downcast::<PyString>(),
+        ) else {
+            let msg = "Invalid coordinate tuple key: expected a 3-tuple (table, row, col) of str"
+                .to_string();
+            return Err(make_specification_error(py, msg.clone(), None, msg));
+        };
+        let (table_id, row_id, col_id) = parse_coordinate_tokens(
+            t_str.to_str()?,
+            Some(r_str.to_str()?),
+            Some(c_str.to_str()?),
+        )
+        .map_err(|e| map_inspection_error(py, &e))?;
+        return Ok(CellId::new(table_id, row_id, col_id));
+    }
+
+    let type_name = key_obj
+        .get_type()
+        .name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let msg =
+        format!("Invalid override key of type '{type_name}': expected str or tuple[str, str, str]");
+    Err(make_specification_error(py, msg.clone(), None, msg))
+}
+
+fn parse_override_value(
+    py: Python<'_>,
+    val_obj: &Bound<'_, PyAny>,
+    cell_id: &CellId,
+) -> PyResult<ValueLiteral> {
+    if val_obj.is_none() {
+        return Ok(ValueLiteral::Null);
+    }
+
+    // Must check PyBool strictly before PyInt because bool subclasses int in Python.
+    if val_obj.is_instance_of::<PyBool>() {
+        return Ok(ValueLiteral::Boolean(val_obj.extract::<bool>()?));
+    }
+
+    if let Ok(s) = val_obj.downcast::<PyString>() {
+        return Ok(ValueLiteral::String(s.to_str()?.to_string()));
+    }
+
+    if val_obj.is_instance_of::<PyInt>() || val_obj.is_instance_of::<PyFloat>() {
+        let n = val_obj.extract::<f64>().map_err(|err| {
+            let msg = format!(
+                "Table '{}': row '{}', column '{}' numeric override cannot be represented as finite f64: {err}",
+                cell_id.table, cell_id.row, cell_id.col
+            );
+            let py_err =
+                make_specification_error(py, msg.clone(), Some(cell_id.table.to_string()), msg);
+            py_err.set_cause(py, Some(err));
+            py_err
+        })?;
+        if !n.is_finite() {
+            let msg = format!(
+                "Table '{}': row '{}', column '{}' cell specifies non-finite numeric value ({n})",
+                cell_id.table, cell_id.row, cell_id.col
+            );
+            return Err(make_specification_error(
+                py,
+                msg.clone(),
+                Some(cell_id.table.to_string()),
+                msg,
+            ));
+        }
+        return Ok(ValueLiteral::Number(n));
+    }
+
+    let type_name = val_obj
+        .get_type()
+        .name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let msg = format!(
+        "Invalid override value for cell {cell_id} of type '{type_name}': expected float, int, str, bool, or None"
+    );
+    Err(make_specification_error(
+        py,
+        msg.clone(),
+        Some(cell_id.table.to_string()),
+        msg,
+    ))
+}
+
+fn insert_override_entry(
+    py: Python<'_>,
+    parsed: &mut IndexMap<CellId, ValueLiteral>,
+    key_obj: &Bound<'_, PyAny>,
+    val_obj: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let cell_id = parse_override_key(py, key_obj)?;
+    if parsed.contains_key(&cell_id) {
+        let msg =
+            format!("Duplicate override coordinate '{cell_id}': each cell may appear at most once");
+        return Err(make_specification_error(
+            py,
+            msg.clone(),
+            Some(cell_id.table.to_string()),
+            msg,
+        ));
+    }
+    let literal = parse_override_value(py, val_obj, &cell_id)?;
+    parsed.insert(cell_id, literal);
+    Ok(())
+}
+
+fn parse_overrides(
+    py: Python<'_>,
+    overrides: &Bound<'_, PyAny>,
+) -> PyResult<IndexMap<CellId, ValueLiteral>> {
+    if let Ok(dict) = overrides.downcast::<PyDict>() {
+        let mut parsed = IndexMap::with_capacity(dict.len());
+        for (key_obj, val_obj) in dict.iter() {
+            insert_override_entry(py, &mut parsed, &key_obj, &val_obj)?;
+        }
+        return Ok(parsed);
+    }
+
+    let mapping_abc = py.import("collections.abc")?.getattr("Mapping")?;
+    if !overrides.is_instance(&mapping_abc)? {
+        let type_name = overrides
+            .get_type()
+            .name()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
+        let msg = format!(
+            "Invalid overrides container of type '{type_name}': expected a dict or collections.abc.Mapping"
+        );
+        return Err(make_specification_error(py, msg.clone(), None, msg));
+    }
+
+    let mut parsed = IndexMap::new();
+    let items_iter = overrides.call_method0("items")?.try_iter()?;
+    for item in items_iter {
+        let pair = item?;
+        let (key_obj, val_obj): (Bound<'_, PyAny>, Bound<'_, PyAny>) = pair.extract()?;
+        insert_override_entry(py, &mut parsed, &key_obj, &val_obj)?;
+    }
+
+    Ok(parsed)
 }
 
 enum SaveError {
@@ -110,6 +317,20 @@ impl PyCompiledModel {
         Ok(PyBytes::new(py, &bytes))
     }
 
+    /// Incrementally recomputes affected downstream cells after pinning `overrides`.
+    #[pyo3(signature = (overrides,))]
+    pub fn recompute<'py>(
+        &self,
+        py: Python<'py>,
+        overrides: &Bound<'py, PyAny>,
+    ) -> PyResult<PyRecomputedModel> {
+        let parsed = parse_overrides(py, overrides)?;
+        let recomputed = py
+            .allow_threads(|| self.inner.recompute(&parsed))
+            .map_err(|e| map_compiler_error(py, &e))?;
+        Ok(PyRecomputedModel::new(recomputed))
+    }
+
     /// Returns high-level structural and cell classification statistics for the model.
     pub fn summary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let res = self.inner.summary();
@@ -173,13 +394,7 @@ impl PyCompiledModel {
             .cell_value(&cell_id.table, &cell_id.row, &cell_id.col)
             .map_err(|e| map_inspection_error(py, &e))?;
 
-        match val {
-            CellValue::Number(n) => Ok(n.into_pyobject(py)?.into_any()),
-            CellValue::Text(s) => Ok(s.into_pyobject(py)?.into_any()),
-            CellValue::Boolean(b) => Ok(b.into_pyobject(py)?.to_owned().into_any()),
-            CellValue::Empty => Ok(py.None().into_bound(py)),
-            CellValue::Error(e) => Ok(e.as_str().into_pyobject(py)?.into_any()),
-        }
+        cell_value_to_py(py, val)
     }
 
     /// Returns the evaluated numeric cell value as a `float` (raises `TypeError` otherwise).
@@ -201,15 +416,7 @@ impl PyCompiledModel {
             .cell_value(&cell_id.table, &cell_id.row, &cell_id.col)
             .map_err(|e| map_inspection_error(py, &e))?;
 
-        match val {
-            CellValue::Number(n) => Ok(n),
-            other @ (CellValue::Text(_)
-            | CellValue::Boolean(_)
-            | CellValue::Empty
-            | CellValue::Error(_)) => Err(PyTypeError::new_err(format!(
-                "Cell {cell_id} did not evaluate to a float (got {other:?})"
-            ))),
-        }
+        cell_value_to_num(&cell_id, val)
     }
 
     /// Returns the formatted display string for a coordinate with an optional unit suffix.
@@ -334,5 +541,95 @@ impl PyCompiledModel {
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &tree).map_err(|e| map_pythonize_error(py, e))
+    }
+}
+
+#[pymethods]
+impl PyRecomputedModel {
+    /// Chains another incremental recompute on top of this recomputed view.
+    #[pyo3(signature = (overrides,))]
+    pub fn recompute<'py>(
+        &self,
+        py: Python<'py>,
+        overrides: &Bound<'py, PyAny>,
+    ) -> PyResult<PyRecomputedModel> {
+        let parsed = parse_overrides(py, overrides)?;
+        let recomputed = py
+            .allow_threads(|| self.inner.recompute(&parsed))
+            .map_err(|e| map_compiler_error(py, &e))?;
+        Ok(PyRecomputedModel::new(recomputed))
+    }
+
+    /// Returns all active runtime Excel domain errors in canonical sheet -> band -> lane -> table -> row -> col order.
+    pub fn errors<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let res = py.allow_threads(|| self.inner.errors());
+        pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
+    }
+
+    /// Returns the unboxed scalar value (`float | str | bool | None`) for a cell coordinate.
+    #[pyo3(signature = (target, row = None, col = None))]
+    pub fn value<'py>(
+        &self,
+        py: Python<'py>,
+        target: &str,
+        row: Option<&str>,
+        col: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let cell_id = self
+            .inner
+            .parse_coordinate(target, row, col)
+            .map_err(|e| map_inspection_error(py, &e))?;
+
+        let val = self
+            .inner
+            .cell_value(&cell_id.table, &cell_id.row, &cell_id.col)
+            .map_err(|e| map_inspection_error(py, &e))?;
+
+        cell_value_to_py(py, val)
+    }
+
+    /// Returns the evaluated numeric cell value as a `float` (raises `TypeError` otherwise).
+    #[pyo3(signature = (target, row = None, col = None))]
+    pub fn num(
+        &self,
+        py: Python<'_>,
+        target: &str,
+        row: Option<&str>,
+        col: Option<&str>,
+    ) -> PyResult<f64> {
+        let cell_id = self
+            .inner
+            .parse_coordinate(target, row, col)
+            .map_err(|e| map_inspection_error(py, &e))?;
+
+        let val = self
+            .inner
+            .cell_value(&cell_id.table, &cell_id.row, &cell_id.col)
+            .map_err(|e| map_inspection_error(py, &e))?;
+
+        cell_value_to_num(&cell_id, val)
+    }
+
+    /// Returns the formatted display string for a coordinate with an optional unit suffix.
+    #[pyo3(signature = (target, row = None, col = None, *, unit = ""))]
+    pub fn formatted(
+        &self,
+        py: Python<'_>,
+        target: &str,
+        row: Option<&str>,
+        col: Option<&str>,
+        unit: &str,
+    ) -> PyResult<String> {
+        let cell_id = self
+            .inner
+            .parse_coordinate(target, row, col)
+            .map_err(|e| map_inspection_error(py, &e))?;
+
+        let formatted = self
+            .inner
+            .cell_formatted(&cell_id.table, &cell_id.row, &cell_id.col)
+            .map_err(|e| map_inspection_error(py, &e))?;
+
+        Ok(apply_unit_suffix(formatted, unit))
     }
 }

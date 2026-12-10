@@ -28,7 +28,7 @@ export {
   SpecificationError,
 } from "./errors.js"
 export * from "./types.js"
-export { CompiledModel } from "./model.js"
+export { CompiledModel, RecomputedModel } from "./model.js"
 
 let initialized = false
 

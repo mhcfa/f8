@@ -10,6 +10,7 @@ pub mod model;
 
 pub use error::EvalError;
 pub use expr::eval_expr;
+pub(crate) use expr::{ValueLookup, eval_root_expr_validated};
 pub use model::EvaluatedModel;
 
 use indexmap::IndexMap;
@@ -20,6 +21,37 @@ use crate::compiler::ir::id::CellId;
 use crate::compiler::ir::symbol::SymbolTable;
 use crate::functions::registry::{FunctionRegistry, StageAError, StaticRef};
 use crate::value::{CellValue, ValueType};
+
+/// Statically validates a single cell payload against upstream synthesized types resolved via `lookup_type`.
+pub(crate) fn validate_cell_payload<F>(
+    cell_id: &CellId,
+    payload: &CellPayload,
+    symbol_table: &SymbolTable,
+    registry: &FunctionRegistry,
+    lookup_type: F,
+) -> Result<Option<ValueType>, EvalError>
+where
+    F: Fn(&CellId) -> Option<ValueType>,
+{
+    match payload {
+        CellPayload::Literal(lit) => Ok(CellValue::from(lit).value_type()),
+        CellPayload::Formula(expr) => registry
+            .validate_and_synth_expr(expr, |table_ref| {
+                let slice = resolve_table_ref(cell_id, table_ref, symbol_table)?;
+                let elem_types = slice.cells.iter().map(&lookup_type).collect();
+                Ok(Some(StaticRef {
+                    rows: slice.rows,
+                    cols: slice.cols,
+                    axis_role: slice.axis_role,
+                    elem_types,
+                }))
+            })
+            .map_err(|err| match err {
+                StageAError::Function(source) => EvalError::function(cell_id.clone(), source),
+                StageAError::Resolve(source) => EvalError::Resolve(source),
+            }),
+    }
+}
 
 /// In-memory topological evaluator executing cells across compiled model DAGs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -38,7 +70,7 @@ impl Evaluator {
         graph: &DependencyGraph,
         symbol_table: &SymbolTable,
         registry: &FunctionRegistry,
-    ) -> Result<(), EvalError> {
+    ) -> Result<IndexMap<CellId, Option<ValueType>>, EvalError> {
         let mut cell_types: IndexMap<CellId, Option<ValueType>> =
             IndexMap::with_capacity(graph.node_count());
 
@@ -47,34 +79,17 @@ impl Evaluator {
                 .get(cell_id)
                 .ok_or_else(|| EvalError::cell_not_found(cell_id.clone()))?;
 
-            let synth_vt = match &cell_node.payload {
-                CellPayload::Literal(lit) => CellValue::from(lit).value_type(),
-                CellPayload::Formula(expr) => registry
-                    .validate_and_synth_expr(expr, |table_ref| {
-                        let slice = resolve_table_ref(cell_id, table_ref, symbol_table)?;
-                        let elem_types = slice
-                            .cells
-                            .iter()
-                            .map(|cid| cell_types.get(cid).copied().flatten())
-                            .collect();
-                        Ok(Some(StaticRef {
-                            rows: slice.rows,
-                            cols: slice.cols,
-                            axis_role: slice.axis_role,
-                            elem_types,
-                        }))
-                    })
-                    .map_err(|err| match err {
-                        StageAError::Function(source) => {
-                            EvalError::function(cell_id.clone(), source)
-                        }
-                        StageAError::Resolve(source) => EvalError::Resolve(source),
-                    })?,
-            };
+            let synth_vt = validate_cell_payload(
+                cell_id,
+                &cell_node.payload,
+                symbol_table,
+                registry,
+                |cid| cell_types.get(cid).copied().flatten(),
+            )?;
 
             cell_types.insert(cell_id.clone(), synth_vt);
         }
-        Ok(())
+        Ok(cell_types)
     }
 
     /// Evaluates all cells in the grid in topological dependency order.
@@ -92,7 +107,7 @@ impl Evaluator {
         symbol_table: &SymbolTable,
         registry: &FunctionRegistry,
     ) -> Result<EvaluatedModel, EvalError> {
-        Self::validate_grid(grid, graph, symbol_table, registry)?;
+        let cell_types = Self::validate_grid(grid, graph, symbol_table, registry)?;
 
         let mut values = IndexMap::with_capacity(graph.node_count());
 
@@ -103,14 +118,22 @@ impl Evaluator {
 
             let value = match &cell_node.payload {
                 CellPayload::Literal(lit) => CellValue::from(lit),
-                CellPayload::Formula(expr) => {
-                    expr::eval_root_expr_validated(expr, cell_id, &values, symbol_table, registry)?
-                }
+                CellPayload::Formula(expr) => expr::eval_root_expr_validated(
+                    expr,
+                    cell_id,
+                    ValueLookup::Full(&values),
+                    symbol_table,
+                    registry,
+                )?,
             };
 
             values.insert(cell_id.clone(), value);
         }
 
-        Ok(EvaluatedModel::new(values, symbol_table.clone()))
+        Ok(EvaluatedModel::new(
+            values,
+            cell_types,
+            symbol_table.clone(),
+        ))
     }
 }

@@ -20,9 +20,9 @@ Deterministic financial model compiler, in-memory WebAssembly evaluator, and Typ
 1. Initialize (browsers only): Server runtimes (Node.js, Bun, Deno) auto-init WASM synchronously on import; browsers call `await init()` once before compilation.
 2. Define: Build `new Model(...)` -> `addSheet` -> `addTable` -> `addColumn` / `addRow`; optionally set 2D bands/page breaks via `sheet.setBands(...)`.
 3. Compile: Call `const compiled = model.compile()` (or `compile(manifest, tables)`).
-4. Inspect: Check runtime errors with `compiled.errors()`, overview via `compiled.toMarkdown("values" | "index" | "layout")`, and drill in via `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspectCell(...)`, or `compiled.precedentsOf(...)` / `dependentsOf(...)`.
+4. Inspect & sweep: Check runtime errors with `compiled.errors()`, overview via `compiled.toMarkdown("values" | "index" | "layout")`, drill in via `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspectCell(...)`, or `compiled.precedentsOf(...)` / `dependentsOf(...)`, and run fast what-if / sensitivity sweeps via `compiled.recompute(overrides)` (`RecomputedModel`).
 5. Diagnose: Catch `F8Error` subclasses (`CycleDetectedError`, `ReferenceResolutionError`, `FormulaParseError`, `SpecificationError`, `InspectionError`, `EmissionError`).
-6. Emit (optional): Write `.xlsx` via `compiled.save(path, options)` or bytes (`Uint8Array`) via `compiled.emitWorkbook(options)`; free WASM memory via `compiled.dispose()` or `using`.
+6. Emit (optional): Write `.xlsx` via `compiled.save(path, options)` or bytes (`Uint8Array`) via `compiled.emitWorkbook(options)`; free WASM memory on `CompiledModel` and `RecomputedModel` handles via `dispose()` or `using`.
 
 CLI (`f8` or `npx f8`):
 
@@ -46,4 +46,4 @@ Read on demand — do not load all files up front:
 - `references/syntax-and-grid.md`: 2D coordinate grammar, `Model`/`Sheet`/`Table`/`Cell` builders, `addColumn`/`addRow`/`setCell`/`setCells`, and 3-tier specificity lattice.
 - `references/layout-and-styling.md`: Section headers/gutters, `BandInput`/`LaneInput`/`setBands`, `auto`/`grid` modes, `SheetPrintSpecInput`/`HeaderFooterInput`, format presets, styles, shades, currencies, and themes.
 - `references/functions.md`: 37 built-in functions, type/empty/`_` omission rules, omitted-function composition patterns, lookup modes, `YEARFRAC` bases, and runtime errors.
-- `references/auditing-and-repair.md`: `CompiledModel` and `TableAuditor` APIs, Markdown/dict exports, `f8-engine` types, and `F8Error` hierarchy.
+- `references/auditing-and-repair.md`: `CompiledModel`, `RecomputedModel`, and `TableAuditor` APIs, Markdown/dict exports, `f8-engine` types, and `F8Error` hierarchy.

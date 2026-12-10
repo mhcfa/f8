@@ -7,8 +7,8 @@ pub mod value;
 pub use compiler::{
     CellError, CellInspection, CellNeighborInspection, CompiledModel, Compiler, CompilerError,
     DependencyNode, DependencyTree, InspectionError, ModelMarkdownDetail, ModelMarkdownOptions,
-    ModelSummary, SheetCellInspection, SheetCellKind, SheetInspection, SheetRowInspection,
-    TableCellInfo, TableInspection, col_to_excel_col,
+    ModelSummary, RecomputedModel, SheetCellInspection, SheetCellKind, SheetInspection,
+    SheetRowInspection, TableCellInfo, TableInspection, col_to_excel_col,
 };
 pub use model::{
     BandSpec, HeaderFooterSpec, LaneSpec, PageOrientation, PaperSize, PrintFitMode,

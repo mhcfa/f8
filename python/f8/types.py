@@ -289,6 +289,12 @@ type CurrencyCode = Literal[
 
 type CellValueLiteral = float | int | str | bool | None
 type CellScalarValue = CellValueLiteral
+type CellCoordinateKey = str | tuple[str, str, str]
+type CellOverrides = (
+    Mapping[str, CellValueLiteral]
+    | Mapping[tuple[str, str, str], CellValueLiteral]
+    | Mapping[CellCoordinateKey, CellValueLiteral]
+)
 type TableOrient = Literal["records", "dict", "index", "split"]
 type TableViewMode = Literal["values", "formulas", "expr", "addresses"]
 

@@ -327,6 +327,8 @@ export interface TableMarkdownOptions {
 
 export type CellValueLiteral = number | string | boolean | null
 
+export type CellOverrides = Readonly<Record<string, CellValueLiteral>>
+
 export interface DetailedCellInput {
   readonly value?: CellValueLiteral
   readonly expr?: string

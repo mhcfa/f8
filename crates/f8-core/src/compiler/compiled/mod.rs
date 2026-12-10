@@ -3,6 +3,7 @@
 pub mod error;
 pub mod markdown;
 pub mod model;
+pub mod recompute;
 
 use std::collections::HashSet;
 
@@ -15,10 +16,11 @@ pub use model::{
     SheetCellInspection, SheetCellKind, SheetInspection, SheetRowInspection, SheetSummary,
     TableCellInfo, TableInspection, TableSummary,
 };
+pub use recompute::RecomputedModel;
 
 use crate::compiler::emission::{EmissionOptions, WorkbookEmitter};
 use crate::compiler::error::CompilerError;
-use crate::compiler::eval::EvaluatedModel;
+use crate::compiler::eval::{EvaluatedModel, ValueLookup};
 use crate::compiler::graph::DependencyGraph;
 use crate::compiler::ir::cell::{CellGrid, CellPayload};
 use crate::compiler::ir::id::CellId;
@@ -155,6 +157,10 @@ impl CompiledModel {
     /// canonical sheet -> band -> lane -> table -> row -> column order.
     #[must_use]
     pub fn errors(&self) -> Vec<CellError> {
+        self.errors_with(ValueLookup::Full(self.evaluated.values()))
+    }
+
+    pub(super) fn errors_with(&self, values: ValueLookup<'_>) -> Vec<CellError> {
         let mut results = Vec::new();
 
         for sheet_spec in &self.manifest.sheets {
@@ -178,7 +184,7 @@ impl CompiledModel {
                             data_row.id.clone(),
                             data_col.id.clone(),
                         );
-                        let error = match self.evaluated.get_cell(&cell_id) {
+                        let error = match values.get(&cell_id) {
                             Some(CellValue::Error(err)) => *err,
                             Some(
                                 CellValue::Number(_)
@@ -228,15 +234,21 @@ impl CompiledModel {
         row: &RowId,
         col: &ColId,
     ) -> Result<CellValue, InspectionError> {
+        self.cell_value_with(table, row, col, ValueLookup::Full(self.evaluated.values()))
+    }
+
+    pub(super) fn cell_value_with(
+        &self,
+        table: &TableId,
+        row: &RowId,
+        col: &ColId,
+        values: ValueLookup<'_>,
+    ) -> Result<CellValue, InspectionError> {
         let cell_id = CellId::new(table.clone(), row.clone(), col.clone());
         if !self.grid.contains(&cell_id) {
             return Err(InspectionError::CellNotFound(cell_id));
         }
-        Ok(self
-            .evaluated
-            .get_cell(&cell_id)
-            .cloned()
-            .unwrap_or(CellValue::Empty))
+        Ok(values.get(&cell_id).cloned().unwrap_or(CellValue::Empty))
     }
 
     /// Returns the pre-formatted display string for an individual cell.
@@ -249,15 +261,22 @@ impl CompiledModel {
         row: &RowId,
         col: &ColId,
     ) -> Result<String, InspectionError> {
+        self.cell_formatted_with(table, row, col, ValueLookup::Full(self.evaluated.values()))
+    }
+
+    pub(super) fn cell_formatted_with(
+        &self,
+        table: &TableId,
+        row: &RowId,
+        col: &ColId,
+        values: ValueLookup<'_>,
+    ) -> Result<String, InspectionError> {
         let cell_id = CellId::new(table.clone(), row.clone(), col.clone());
         let cell_node = self
             .grid
             .get(&cell_id)
             .ok_or_else(|| InspectionError::CellNotFound(cell_id.clone()))?;
-        let evaluated_value = self
-            .evaluated
-            .get_cell(&cell_id)
-            .unwrap_or(&CellValue::Empty);
+        let evaluated_value = values.get(&cell_id).unwrap_or(&CellValue::Empty);
         Ok(self.format_value(
             evaluated_value,
             cell_node.format,

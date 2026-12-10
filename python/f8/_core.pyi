@@ -7,6 +7,7 @@ from f8.audit import TableAuditor
 from f8.types import (
     CellError,
     CellInspection,
+    CellOverrides,
     CellScalarValue,
     DependencyTree,
     EmissionOptions,
@@ -37,6 +38,9 @@ class CompiledModel:
 
     def save(self, path: str | Path, options: EmissionOptions | None = None) -> None:
         """Emits and writes the compiled OpenXML (`.xlsx`) workbook to `path`."""
+
+    def recompute(self, overrides: CellOverrides) -> RecomputedModel:
+        """Incrementally recomputes affected downstream cells after pinning `overrides`."""
 
     def summary(self) -> ModelSummary:
         """Returns high-level structural and cell classification statistics for the model."""
@@ -114,6 +118,41 @@ class CompiledModel:
         recursive: bool = False,
     ) -> DependencyTree:
         """Traces direct or recursive downstream dependent cells for the target coordinate."""
+
+class RecomputedModel:
+    """Immutable, value-only recomputed view over a compiled financial model."""
+
+    def recompute(self, overrides: CellOverrides) -> RecomputedModel:
+        """Chains another incremental recompute on top of this recomputed view."""
+
+    def errors(self) -> list[CellError]:
+        """Returns all active runtime Excel domain errors discovered during recomputation."""
+
+    def value(
+        self,
+        target: str,
+        row: str | None = None,
+        col: str | None = None,
+    ) -> CellScalarValue:
+        """Returns the unboxed scalar value (`float | str | bool | None`) for a cell coordinate."""
+
+    def num(
+        self,
+        target: str,
+        row: str | None = None,
+        col: str | None = None,
+    ) -> float:
+        """Returns the evaluated numeric cell value as a `float` (raises `TypeError` otherwise)."""
+
+    def formatted(
+        self,
+        target: str,
+        row: str | None = None,
+        col: str | None = None,
+        *,
+        unit: str = "",
+    ) -> str:
+        """Returns the formatted display string for a coordinate with an optional unit suffix."""
 
 class F8Error(Exception):
     """Base exception for all f8 compiler, evaluation, inspection, and emission errors."""

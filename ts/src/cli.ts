@@ -39,7 +39,7 @@ export const GUIDE_TOPICS: Readonly<Record<string, readonly [string, string]>> =
     ],
     audit: [
       "references/auditing-and-repair.md",
-      "CompiledModel, TableAuditor, Markdown/dict export, F8Error hierarchy",
+      "CompiledModel, RecomputedModel, TableAuditor, Markdown/dict, F8Error",
     ],
     all: ["", "Complete concatenated guide"],
   }
