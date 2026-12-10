@@ -31,7 +31,7 @@ GUIDE_TOPICS: dict[str, tuple[str, str]] = {
     ),
     "audit": (
         "references/auditing-and-repair.md",
-        "CompiledModel, TableAuditor, Markdown/dict export, F8Error hierarchy",
+        "CompiledModel, RecomputedModel, TableAuditor, Markdown/dict, F8Error",
     ),
     "all": (
         "",

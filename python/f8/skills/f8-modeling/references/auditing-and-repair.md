@@ -1,6 +1,6 @@
 # Auditing and Diagnostics Reference
 
-Model inspection via `CompiledModel` and `TableAuditor`, Markdown/dict exports, `f8.types` pointers and quirks, and the structured `F8Error` hierarchy.
+Model inspection and incremental recompute via `CompiledModel`, `RecomputedModel`, and `TableAuditor`, Markdown/dict exports, `f8.types` pointers and quirks, and the structured `F8Error` hierarchy.
 
 ## 1. `CompiledModel` API
 
