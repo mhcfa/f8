@@ -7,7 +7,7 @@ import {
   RecomputedModel,
   SpecificationError,
 } from "../src/index.js"
-import type { CellOverrides, CompiledModel } from "../src/index.js"
+import type { CellOverrides, CompiledModel, ModelView } from "../src/index.js"
 
 function buildMultiTableModel(price = 50.0, taxRate = 0.25): CompiledModel {
   const m = new Model({ name: "RecomputeParity" })
@@ -548,5 +548,63 @@ describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
     // Persisted static Some(Number) on base Error(Div0) ratio rejects x="hello" in Stage A
     expect(() => c2.recompute({ 'Q["x", "v"]': "hello" })).toThrow(F8Error)
     c2.dispose()
+  })
+
+  it("Scenario 11: shared ModelView interface accepts both CompiledModel and RecomputedModel", () => {
+    const extractSnapshot = (view: ModelView, shockPrice: number) => {
+      const baseVal1 = view.value('Income["revenue", "y1"]')
+      const baseVal3 = view.value("Income", "revenue", "y1")
+      const baseNum1 = view.num('Income["net_income", "y1"]')
+      const baseNum3 = view.num("Income", "net_income", "y1")
+      const baseFmt1 = view.formatted('Income["revenue", "y1"]', { unit: "M" })
+      const baseFmt3 = view.formatted("Income", "revenue", "y1", { unit: "M" })
+      const errCount = view.errors().length
+
+      const shocked = view.recompute({ 'Drivers["price", "val"]': shockPrice })
+      try {
+        return {
+          baseVal1,
+          baseVal3,
+          baseNum1,
+          baseNum3,
+          baseFmt1,
+          baseFmt3,
+          errCount,
+          shockedNetIncome: shocked.num("Income", "net_income", "y1"),
+        }
+      } finally {
+        shocked.dispose()
+      }
+    }
+
+    const compiled = buildMultiTableModel(50.0, 0.25)
+    const recomputed = compiled.recompute({ 'Drivers["tax_rate", "val"]': 0.2 })
+
+    const baseSnap = extractSnapshot(compiled, 60.0)
+    expect(baseSnap).toEqual({
+      baseVal1: 5000.0,
+      baseVal3: 5000.0,
+      baseNum1: 3750.0,
+      baseNum3: 3750.0,
+      baseFmt1: "$5,000.0M",
+      baseFmt3: "$5,000.0M",
+      errCount: 0,
+      shockedNetIncome: 4500.0,
+    })
+
+    const recSnap = extractSnapshot(recomputed, 60.0)
+    expect(recSnap).toEqual({
+      baseVal1: 5000.0,
+      baseVal3: 5000.0,
+      baseNum1: 4000.0,
+      baseNum3: 4000.0,
+      baseFmt1: "$5,000.0M",
+      baseFmt3: "$5,000.0M",
+      errCount: 0,
+      shockedNetIncome: 4800.0,
+    })
+
+    recomputed.dispose()
+    compiled.dispose()
   })
 })

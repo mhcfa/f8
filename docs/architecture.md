@@ -138,7 +138,7 @@ Strict decoupling of semantic identity, visual presentation, and physical grid l
   - Agnostic to financial semantics (3-statement, LBO, Cap Table, Comps, Waterfall share identical IR primitives).
   - Enforces explicit JSON schema invariants with zero dynamic fallbacks.
 - Python adapter / tooling layer (`python/f8` + `crates/f8-python`):
-  - Bridge between human/agent workflows and the core compiler (`PyCompiledModel` and `PyRecomputedModel` sharing `Arc<CompiledModel>`).
+  - Bridge between human/agent workflows and the core compiler (`PyCompiledModel` and `PyRecomputedModel` sharing `Arc<CompiledModel>`, typed via the shared `ModelView` protocol in `python/f8/types.py`).
   - Handles operating system and filesystem I/O (`save()`).
   - Releases Python GIL (`py.allow_threads`) during compilation, emission, incremental `recompute`, and full-model error/Markdown scans; parses `CellOverrides` strictly from `dict` or `collections.abc.Mapping` (`str | tuple[str, str, str]` keys, `bool` before `int`, `OverflowError` / non-finite / duplicate rejection -> `SpecificationError`).
   - Fluent builder DSL (`Model`, `Sheet`, `Band`, `Lane`, `Table`, `Cell`, `PrintSetup`, `HeaderFooter`), resolving workbook-level `Model.print` defaults with shallow per-sheet overrides and `"none"` opt-outs into canonical `SheetSpec.print`.
@@ -148,7 +148,7 @@ Strict decoupling of semantic identity, visual presentation, and physical grid l
   - Synchronous WASM initialization in server/CLI runtimes (Node.js, Bun, Deno) and async `init()` for browser main threads.
   - Fluent builder DSL (`Model`, `Sheet`, `Table`, `Cell` with `Sheet.setBands` and `Model`->`Sheet` print cascade / `"none"` opt-out in `ts/src/builder.ts`).
   - Table auditor (`TableAuditor` in `ts/src/audit.ts`): dictionary conversions (`toDict("records" | "dict" | "index" | "split")`), rich GitHub-Flavored Markdown tables (`toMarkdown({ compact })`), and scalar/vector coordinate accessors.
-  - Idiomatic `camelCase` `CompiledModel` and `RecomputedModel` APIs (`summary()`, `errors()`, `toMarkdown()`, `recompute()`, cell/table/sheet inspection, dependency tracing), `Uint8Array` workbook emission (`emitWorkbook()`), `node:fs` disk persistence (`save()`), strict plain-object + finite-literal `CellOverrides` validation with single-pass WASM duplicate-key rejection, independent `dispose()` / `[Symbol.dispose]()` lifecycles via shared `Arc<CompiledModel>` (disposing a parent `CompiledModel` leaves derived `RecomputedModel` handles valid), and structured `F8Error` hierarchy (`ts/src/errors.ts`).
+  - Idiomatic `camelCase` `CompiledModel` and `RecomputedModel` APIs (sharing the `ModelView` read/recompute interface: `value()`, `num()`, `formatted()`, `errors()`, `recompute()`; plus `summary()`, `toMarkdown()`, cell/table/sheet inspection, dependency tracing on `CompiledModel`), `Uint8Array` workbook emission (`emitWorkbook()`), `node:fs` disk persistence (`save()`), strict plain-object + finite-literal `CellOverrides` validation with single-pass WASM duplicate-key rejection, independent `dispose()` / `[Symbol.dispose]()` lifecycles via shared `Arc<CompiledModel>` (disposing a parent `CompiledModel` leaves derived `RecomputedModel` handles valid), and structured `F8Error` hierarchy (`ts/src/errors.ts`).
   - CLI runner (`ts/src/cli.ts`) and bundled TypeScript modeling skill (`ts/skills/f8-modeling/`): `f8 guide`, `f8 agent init`, and `f8 theme init`.
 
 ## 5. Technology Stack

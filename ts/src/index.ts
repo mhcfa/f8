@@ -29,6 +29,7 @@ export {
 } from "./errors.js"
 export * from "./types.js"
 export { CompiledModel, RecomputedModel } from "./model.js"
+export type { ModelView } from "./model.js"
 
 let initialized = false
 
