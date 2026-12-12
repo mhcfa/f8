@@ -321,6 +321,10 @@ fn test_multi_tier_column_headers_serde() {
     );
     assert_eq!(ColumnSpec::gutter().header_depth(), 0);
     assert_eq!(ColumnSpec::gutter().max_header_chars(), 0);
+
+    // East Asian wide/fullwidth header characters count as display width 2
+    let cjk_col = ColumnSpec::new("c_cjk").with_headers(["2024E", "归母净利润"]);
+    assert_eq!(cjk_col.max_header_chars(), 10);
 }
 
 #[test]

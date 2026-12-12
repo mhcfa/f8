@@ -59,6 +59,7 @@ Selected on `model.addSheet(name, { layout: "auto" | "grid", colWidth })`:
   - Descriptor overflow spans: `descriptor` columns auto-span contiguous physical columns (`>= 1`) with zero merged cells. Anchor cells remain in the first column (preserving vertical `XLOOKUP`/`XMATCH`/`INDEX` slices and contiguous `measure` ranges), while blank runway cells carry continuous fills and horizontal summary borders (`subtotal`/`total`) and place right borders on the final column.
   - Leading descriptor alignment: Lanes finalize left-to-right; tables sharing `(laneIndex, startCol)` with at least one leading `descriptor` before their first `measure` column align their leading descriptor block (excluding trailing `addColumnGutter()` spacers). Descriptor-only tables skip alignment; span growth shifts subsequent lanes right automatically.
   - Hard `grid` constraints (`SpecificationError`): Text wrapping is disabled, `\n`/`\r` line breaks are forbidden in data cells, column `headers`, and `group` banners, and every non-empty `measure` column header must fit within static base `colWidth`.
+- Character width (UAX #11): Column sizing, wrapping, `grid` spans/header checks, and `toMarkdown({ detail: "layout" })` measure East Asian wide/fullwidth characters (CJK ideographs, fullwidth punctuation) as width `2` and narrow/ambiguous characters as `1`.
 
 ## 4. Print Setup and Page Breaks (`SheetPrintSpecInput`, `HeaderFooterInput`)
 

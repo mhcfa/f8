@@ -3838,3 +3838,217 @@ fn test_pass5_sheet_print_layout_auto_grid_and_empty_sheet() {
         })
     );
 }
+
+#[test]
+fn test_cjk_display_width_auto_layout_and_wrapping() {
+    use f8_core::SheetLayoutSpec;
+    use f8_core::compiler::ir::id::CellId;
+    use f8_core::model::format::{CurrencyCode, FormatPreset};
+
+    let mut t = TableSpec::new("CjkAuto", "核心指标");
+    t.columns = vec![
+        ColumnSpec::descriptor("item", "核心指标说明"), // 6 CJK = 12
+        ColumnSpec::new("rev")
+            .with_header("营业收入预测") // 6 CJK = 12 + 1 trailing pad = 13
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Cny)),
+        ColumnSpec::new("eur_col")
+            .with_header("2024年（预测）") // 4 ASCII + 5 CJK/fullwidth = 14 + 1 trailing pad = 15
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Eur)),
+        ColumnSpec::new("eur_val")
+            .with_header("EUR")
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Eur)),
+        ColumnSpec::descriptor("rationale", "逻辑说明"),
+    ];
+    t.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "茅台酒直营渠道收入占比") // 11 CJK = 22
+            .with_cell("rev", 1234.0) // ¥1,234 (narrow ¥ -> 6 + 1 = 7)
+            .with_cell("eur_col", 1234.0)
+            .with_cell("eur_val", 1_234_567_890.0) // €1,234,567,890 (ambiguous € stays width 1 -> 14 + 1 = 15)
+            .with_cell("rationale", "公".repeat(57)), // 57 CJK = 114 > max_col_width(75)
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "CjkAutoModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "核心指标".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: SheetLayoutSpec::Auto,
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("CjkAuto")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[t]).unwrap();
+    let sl = compiled
+        .layout_map
+        .get_sheet(&SheetId::from("核心指标"))
+        .unwrap();
+
+    assert_eq!(sl.col_widths.get(&1), Some(&22.0));
+    assert_eq!(sl.col_widths.get(&2), Some(&13.0));
+    assert_eq!(sl.col_widths.get(&3), Some(&15.0));
+    assert_eq!(sl.col_widths.get(&4), Some(&15.0));
+    assert_eq!(sl.col_widths.get(&5), Some(&75.0));
+
+    let item_coord = compiled
+        .layout_map
+        .get_cell(&CellId::new("CjkAuto", "r1", "item"))
+        .unwrap();
+    assert!(!item_coord.wrap_text);
+
+    let rationale_coord = compiled
+        .layout_map
+        .get_cell(&CellId::new("CjkAuto", "r1", "rationale"))
+        .unwrap();
+    assert!(rationale_coord.wrap_text);
+}
+
+#[test]
+fn test_cjk_display_width_grid_layout_spans_and_measure_header_validation() {
+    use f8_core::SheetLayoutSpec;
+    use f8_core::compiler::CompilerError;
+    use f8_core::model::format::{CurrencyCode, FormatPreset};
+    use f8_core::model::table::{CellInput, DetailedCellInput};
+
+    // 1. Grid (W=12): descriptor spans, descriptor headers, indented CJK text, and measure headers
+    let mut t = TableSpec::new("CjkGrid", "利润表摘要");
+    t.columns = vec![
+        ColumnSpec::descriptor("item", "科目"),
+        ColumnSpec::new("y2024")
+            .with_header("2024预测") // 4 + 4 + 1 = 9 <= 12
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Cny)),
+        ColumnSpec::descriptor("note", "备注"),
+        ColumnSpec::descriptor("hdr_driven", "归属于母公司股东"), // 8 CJK -> 16 + 1 = 17 -> 2 cols
+        ColumnSpec::descriptor("indented", "缩进"),
+    ];
+    t.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "归属于母公司股东的净利润") // 12 CJK -> 24 + 1 = 25 -> ceil(25/12) = 3 cols
+            .with_cell("y2024", 862.28)
+            .with_cell("note", "扣除少数股东损益后口径") // 11 CJK -> 22 + 1 = 23 -> ceil(23/12) = 2 cols
+            .with_cell("hdr_driven", "是")
+            .with_cell(
+                "indented",
+                CellInput::Detailed(DetailedCellInput {
+                    value: Some(ValueLiteral::String("净利润".to_string())), // 3 CJK = 6 + 1 + 3*2 = 13 -> 2 cols
+                    expr: None,
+                    format: None,
+                    decimals: None,
+                    currency: None,
+                    style: None,
+                    highlight: None,
+                    shade: None,
+                    indent: Some(3),
+                    note: None,
+                }),
+            ),
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "CjkGridModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "利润表".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: SheetLayoutSpec::grid_with_col_width(12.0),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("CjkGrid")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[t]).unwrap();
+    let placement = compiled
+        .layout_map
+        .get_table(&TableId::from("CjkGrid"))
+        .unwrap();
+    assert_eq!(
+        placement.col_spans,
+        vec![(1, 3), (4, 4), (5, 6), (7, 8), (9, 10)]
+    );
+    let sl = compiled
+        .layout_map
+        .get_sheet(&SheetId::from("利润表"))
+        .unwrap();
+    for col in 1..=10 {
+        assert_eq!(sl.col_widths.get(&col), Some(&12.0));
+    }
+
+    // 2. Grid measure text cell with CJK widens uniform W
+    let mut t_wide = TableSpec::new("CjkMeasureText", "评级");
+    t_wide.columns = vec![
+        ColumnSpec::descriptor("item", "项目"),
+        ColumnSpec::new("rating").with_header("评级"), // 2 CJK -> 4 + 1 = 5 <= 12
+    ];
+    t_wide.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "结论")
+            .with_cell("rating", "高增长预期预测"), // 7 CJK -> 14 + 1 = 15
+    ];
+    let m_wide = ProjectManifest {
+        model_name: "CjkMeasureTextModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Grid".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: SheetLayoutSpec::grid_with_col_width(12.0),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("CjkMeasureText")]),
+        }],
+    };
+    let compiled_wide = Compiler::compile(&m_wide, &[t_wide]).unwrap();
+    let sl_wide = compiled_wide
+        .layout_map
+        .get_sheet(&SheetId::from("Grid"))
+        .unwrap();
+    assert_eq!(sl_wide.col_widths.get(&1), Some(&15.0));
+    assert_eq!(sl_wide.col_widths.get(&2), Some(&15.0));
+
+    // 3. Grid measure header exceeding static base_w=12 fails with GridMeasureHeaderTooWide
+    let mut t_bad = TableSpec::new("CjkBadHdr", "表头超宽");
+    t_bad.columns = vec![
+        ColumnSpec::descriptor("item", "项目"),
+        ColumnSpec::new("yoy").with_header("归母净利润同比"), // 7 CJK -> 14 + 1 = 15 > 12
+    ];
+    t_bad.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "增长率")
+            .with_cell("yoy", 0.15),
+    ];
+    let m_bad = ProjectManifest {
+        model_name: "CjkBadHdrModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Grid".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: SheetLayoutSpec::grid_with_col_width(12.0),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("CjkBadHdr")]),
+        }],
+    };
+    let err = Compiler::compile(&m_bad, &[t_bad]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CompilerError::Layout(LayoutError::GridMeasureHeaderTooWide {
+                required_width,
+                grid_col_width,
+                ..
+            }) if (required_width - 15.0).abs() < 1e-9 && (grid_col_width - 12.0).abs() < 1e-9
+        ),
+        "Expected GridMeasureHeaderTooWide(15.0 > 12.0), got {err:?}"
+    );
+}

@@ -6,6 +6,8 @@ pub mod print;
 pub mod table;
 pub mod theme;
 
+use unicode_width::UnicodeWidthStr;
+
 pub use error::ModelError;
 pub use format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
 pub use id::{ColId, RowId, SheetId, TableId};
@@ -28,3 +30,13 @@ pub use theme::{
     BorderStyle, BordersConfig, FormatDefaults, MetricsConfig, NumberFormatsConfig, PaletteConfig,
     Theme, ThemeSpec, TypographyConfig,
 };
+
+/// Returns the Unicode display width of `s` in Excel character units (UAX #11),
+/// counting East Asian Wide/Fullwidth characters (e.g. CJK ideographs and fullwidth
+/// punctuation) as `2` and Narrow/Halfwidth/Ambiguous characters (e.g. ASCII, `$`, `€`, `£`, `¥`)
+/// as `1`.
+#[inline]
+#[must_use]
+pub(crate) fn display_width(s: &str) -> usize {
+    UnicodeWidthStr::width(s)
+}

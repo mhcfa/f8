@@ -18,6 +18,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 rust_xlsxwriter = "0.102"
 thiserror = "2.0"
+unicode-width = { version = "0.2", default-features = false }
 zip = { version = "9.6", default-features = false }
 pyo3 = { version = "0.24", default-features = false, features = ["macros"] }
 pythonize = "0.24"

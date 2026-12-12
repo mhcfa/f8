@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::compiler::eval::EvaluatedModel;
 use crate::compiler::ir::cell::{CellGrid, CellNode, CellPayload};
 use crate::compiler::ir::id::CellId;
+use crate::model::display_width;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
 use crate::model::id::{SheetId, TableId};
 use crate::model::manifest::{
@@ -35,18 +36,16 @@ fn round2(v: f64) -> f64 {
 }
 
 fn grid_descriptor_header_chars(header: &str) -> usize {
-    if header.is_empty() {
-        0
-    } else {
-        header.chars().count() + 1
-    }
+    let w = display_width(header);
+    if w == 0 { 0 } else { w + 1 }
 }
 
 fn grid_descriptor_text_chars(text: &str, indent: u8) -> usize {
-    if text.is_empty() {
+    let w = display_width(text);
+    if w == 0 {
         0
     } else {
-        text.chars().count() + 1 + usize::from(indent) * 2
+        w + 1 + usize::from(indent) * 2
     }
 }
 
@@ -986,11 +985,11 @@ impl<'a> SheetPlanContext<'a> {
             match data_col.role {
                 AxisRole::Measure => {
                     for h in &data_col.headers {
-                        if h.is_empty() {
+                        let w = display_width(h);
+                        if w == 0 {
                             continue;
                         }
-                        let required_width =
-                            round2((h.chars().count() + 1) as f64 * mult + col_padding);
+                        let required_width = round2((w + 1) as f64 * mult + col_padding);
                         if required_width > base_w + GRID_WIDTH_EPS {
                             return Err(LayoutError::GridMeasureHeaderTooWide {
                                 sheet: self.sheet_id.clone(),
@@ -1626,10 +1625,11 @@ fn measure_text_segments(
 
     for raw_segment in s.split('\n') {
         let segment = raw_segment.strip_suffix('\r').unwrap_or(raw_segment);
-        let seg_chars = if segment.is_empty() {
+        let seg_w = display_width(segment);
+        let seg_chars = if seg_w == 0 {
             indent_chars
         } else {
-            segment.chars().count() + trailing_pad + indent_chars
+            seg_w + trailing_pad + indent_chars
         };
         max_chars = max_chars.max(seg_chars);
         let seg_lines = if seg_chars == 0 {
@@ -1684,7 +1684,7 @@ fn measure_cell_value(
             1,
         ),
         CellValue::Boolean(b) => ((if *b { 4 } else { 5 }) + indent_chars, 1),
-        CellValue::Error(e) => (e.to_string().chars().count() + indent_chars, 1),
+        CellValue::Error(e) => (display_width(e.as_str()) + indent_chars, 1),
         CellValue::Empty => (indent_chars, 1),
     }
 }
@@ -1718,5 +1718,5 @@ fn formatted_number_estimate(
         },
     };
     let trailing_pad = usize::from(!formatted.ends_with(')') && has_trailing_space);
-    formatted.chars().count() + trailing_pad
+    display_width(&formatted) + trailing_pad
 }

@@ -3591,3 +3591,155 @@ fn test_layout_markdown_print_boundary_feedback_scenarios_1_5_and_6() {
         "Print: a4 landscape | Fit: fit_width (1 x auto) | Area: B2:B13 | Est. scale: ~100% | Pages: P1 12r (~0.36pg)"
     );
 }
+
+#[test]
+fn test_to_markdown_layout_cjk_req_subtitle_overflow_and_print_wrap() {
+    use f8_core::{PageOrientation, PaperSize, PrintFitMode, SheetLayoutSpec, SheetPrintSpec};
+
+    // 1. Grid sheet: CJK descriptor req widths + Chinese subtitle overflow (40ch > w:36)
+    let mut grid_tbl = TableSpec::new("GridCjk", "利润表摘要")
+        .with_subtitle("单位：人民币亿元（除每股数据及百分比外）"); // 20 CJK/fullwidth = 40ch
+    grid_tbl.columns = vec![
+        ColumnSpec::descriptor("item", "科目"),
+        ColumnSpec::new("y2024").with_header("2024A"),
+        ColumnSpec::descriptor("note", "备注"),
+    ];
+    grid_tbl.rows = vec![
+        RowSpec::new("ni")
+            .with_cell("item", "归属于母公司股东的净利润") // 12 CJK -> req:25, 3 cols
+            .with_cell("y2024", 862.28)
+            .with_cell("note", "扣除少数股东损益后口径"), // 11 CJK -> req:23, 2 cols
+    ];
+
+    let mut narrow_sub_tbl = TableSpec::new("SubOverCjk", "附注")
+        .with_subtitle("单位：人民币亿元（除每股数据及百分比外）"); // 40ch > 36
+    narrow_sub_tbl.columns = vec![
+        ColumnSpec::descriptor("item", "科目"),
+        ColumnSpec::new("c1").with_header("2024A"),
+        ColumnSpec::new("c2").with_header("2025E"),
+    ];
+    narrow_sub_tbl.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "收入")
+            .with_cell("c1", 100.0)
+            .with_cell("c2", 110.0),
+    ];
+
+    // 2. Wrapped CJK notes print estimation: 9 rows * 300 CJK chars (= 600 display width units)
+    //    matches the 600-ASCII-char reference (~1.47pg!, wrap:9 and v:~68%).
+    let make_cjk_notes = |id: &str| {
+        let mut t = TableSpec::new(id, "中文附注");
+        t.columns = vec![
+            ColumnSpec::descriptor("item", "项目"),
+            ColumnSpec::descriptor("note", "说明"),
+        ];
+        let long_cjk = "中".repeat(300);
+        for i in 0..9 {
+            t.rows.push(
+                RowSpec::new(format!("r{i}"))
+                    .with_cell("item", format!("第{i}项"))
+                    .with_cell("note", long_cjk.clone()),
+            );
+        }
+        t
+    };
+
+    let cjk_fw = make_cjk_notes("CjkNotesFW");
+    let cjk_fp = make_cjk_notes("CjkNotesFP");
+
+    let manifest = ProjectManifest {
+        model_name: "CjkLayoutMd".to_string(),
+        theme: Default::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "GridSheet".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout: SheetLayoutSpec::grid_with_col_width(12.0),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("GridCjk")]),
+            },
+            SheetSpec {
+                name: "SubSheet".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("SubOverCjk")]),
+            },
+            SheetSpec {
+                name: "CjkPrintFW".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout: SheetLayoutSpec::Auto,
+                print: Some(SheetPrintSpec {
+                    paper_size: PaperSize::Letter,
+                    orientation: PageOrientation::Portrait,
+                    fit: PrintFitMode::FitWidth,
+                    center_horizontally: true,
+                    header: None,
+                    footer: None,
+                }),
+                bands: SheetSpec::stacked_bands([TableId::from("CjkNotesFW")]),
+            },
+            SheetSpec {
+                name: "CjkPrintFP".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout: SheetLayoutSpec::Auto,
+                print: Some(SheetPrintSpec {
+                    paper_size: PaperSize::Letter,
+                    orientation: PageOrientation::Portrait,
+                    fit: PrintFitMode::FitPage,
+                    center_horizontally: true,
+                    header: None,
+                    footer: None,
+                }),
+                bands: SheetSpec::stacked_bands([TableId::from("CjkNotesFP")]),
+            },
+        ],
+    };
+
+    let compiled =
+        Compiler::compile(&manifest, &[grid_tbl, narrow_sub_tbl, cjk_fw, cjk_fp]).unwrap();
+    let md = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Layout,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let grid_line = md.lines().find(|l| l.contains("`GridCjk`")).unwrap();
+    assert!(
+        grid_line.contains("desc B..D(3c, req:25), measure E(1c), desc F..G(2c, req:23)"),
+        "Unexpected GridCjk layout line: {grid_line}"
+    );
+
+    let sub_line = md.lines().find(|l| l.contains("`SubOverCjk`")).unwrap();
+    assert!(
+        sub_line.contains("| sub:1(40ch>w) hdr:"),
+        "Expected Chinese subtitle overflow (40ch>w), got: {sub_line}"
+    );
+
+    let fw_print = md
+        .lines()
+        .find(|l| l.starts_with("Print: letter portrait | Fit: fit_width"))
+        .unwrap();
+    assert_eq!(
+        fw_print,
+        "Print: letter portrait | Fit: fit_width (1 x auto) | Area: B2:C13 | Est. scale: ~100% | Pages: P1 12r (~1.47pg!, wrap:9)"
+    );
+
+    let fp_print = md
+        .lines()
+        .find(|l| l.starts_with("Print: letter portrait | Fit: fit_page"))
+        .unwrap();
+    assert_eq!(
+        fp_print,
+        "Print: letter portrait | Fit: fit_page (1 x 1) | Area: B2:C13 | Est. scale: ~68% (h:~100%, v:~68%) | wrap:9"
+    );
+}
