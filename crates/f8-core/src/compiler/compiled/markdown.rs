@@ -10,6 +10,7 @@ use crate::compiler::layout::{
     PrintArea, SheetLayout, SheetPrintLayout, TablePlacement, col_to_excel_col, coordinate_to_a1,
     grid_table_descriptor_req_widths,
 };
+use crate::model::display_width;
 use crate::model::format::SemanticStyle;
 use crate::model::id::{SheetId, TableId};
 use crate::model::manifest::{DEFAULT_VERTICAL_TABLE_GAP, FreezePanes, SheetLayoutSpec, SheetSpec};
@@ -49,7 +50,7 @@ fn estimate_wrapped_cell_lines(text: &str, col_width: f64, indent: u8, data_size
     let mut total_lines = 0usize;
     for raw_segment in text.split('\n') {
         let segment = raw_segment.strip_suffix('\r').unwrap_or(raw_segment);
-        let seg_chars = segment.chars().count();
+        let seg_chars = display_width(segment);
         let seg_lines = if seg_chars == 0 {
             1
         } else {
@@ -165,7 +166,7 @@ enum ColRun {
 fn max_subtitle_chars(subtitles: &[String]) -> usize {
     subtitles
         .iter()
-        .map(|s| normalize_inline_text(s).chars().count())
+        .map(|s| display_width(&normalize_inline_text(s)))
         .max()
         .unwrap_or(0)
 }

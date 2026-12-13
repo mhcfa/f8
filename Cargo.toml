@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/f8-core", "crates/f8-python", "crates/f8-wasm"]
 
 [workspace.package]
-version = "0.8.6"
+version = "0.8.7"
 edition = "2024"
 description = "Financial modeling engine with compiler verification and live Excel formulas"
 authors = ["Michael (Chencheng) Hu, CFA"]
@@ -18,6 +18,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 rust_xlsxwriter = "0.102"
 thiserror = "2.0"
+unicode-width = { version = "0.2", default-features = false }
 zip = { version = "9.6", default-features = false }
 pyo3 = { version = "0.24", default-features = false, features = ["macros"] }
 pythonize = "0.24"
