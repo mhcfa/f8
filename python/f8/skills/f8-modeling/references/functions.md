@@ -39,12 +39,13 @@ All parameters require `Number`; aggregations follow Section 1 `descriptor` and 
 
 ### Composition Patterns for Omitted Conditional Aggregations
 
-`COUNTA`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `MINIFS`, and `MAXIFS` are omitted (`F8Error`). Patterns:
+`COUNTA`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `MINIFS`, and `MAXIFS` are omitted (`F8Error`). Use direct inclusion when the subset is fixed at compile time, and flag/helper formulas only when inclusion must react live to edited inputs in `.xlsx`:
 
-- Conditional sum: Helper `IF(cond, value, 0)` + `SUM(...)`, or `0`/`1` flag `IF(cond, 1, 0)` + `SUMPRODUCT(values, flags)`.
-- Conditional count: `0`/`1` flag `IF(cond, 1, 0)` (combine via `AND`/`OR`) + `SUM(flags)`.
-- Conditional average: `SUMPRODUCT(values, flags) / SUM(flags)` for finite values, or `SUM(zeroed_helper) / SUM(flags)` when excluded cells may be `NA()` (`SUMPRODUCT` propagates `#N/A` even against `0`; `SUM(flags) = 0` -> `#DIV/0!`).
-- Static subset `MIN`/`MAX`/`AVERAGE`/`MEDIAN`: Use 0D `None` overrides on excluded cells in a helper `start..end` slice (skipped automatically).
+- Compile-time subset (`SUM`/`AVERAGE`/`MEDIAN`/`MIN`/`MAX`, including excluded formula cells): Reference only included cells via contiguous group slices (`T["r1".."r2", @col]`) or variadic refs (`MEDIAN(T["p1", "ev"], T["p3", "ev"])`) so Excel range highlights match the exact included set. For excluded display cells without a meaningful numeric value (e.g. negative-denominator multiples), use a static 0D text label (such as `"NM"`, valid in formatted `measure` columns when unreferenced by numeric slices) rather than `None` inside a wider `start..end` slice, where blanks read like `0` or missing links in Excel.
+- Live conditional sum: Helper `IF(cond, value, 0)` + `SUM(...)`, or `0`/`1` flag `IF(cond, 1, 0)` + `SUMPRODUCT(values, flags)`.
+- Live conditional count: `0`/`1` flag `IF(cond, 1, 0)` (combine via `AND`/`OR`) + `SUM(flags)`.
+- Live conditional average: `SUMPRODUCT(values, flags) / SUM(flags)` for finite values, or `SUM(zeroed_helper) / SUM(flags)` when excluded cells may be `NA()` (`SUMPRODUCT` propagates `#N/A` even against `0`; `SUM(flags) = 0` -> `#DIV/0!`).
+- Live conditional `MIN`/`MAX`/`MEDIAN`: Prefer compile-time inclusion or scenario recompilation. If `MIN`/`MAX` must adapt live in Excel, pair a sentinel helper (`IF(flag = 1, value, sentinel)` above/below the metric's range) with an empty-match guard (`IF(SUM(flag) > 0, MIN(helper), NA())`); dynamic conditional `MEDIAN` has no non-array Excel equivalent.
 
 ## 3. Logical and Branching (6)
 
