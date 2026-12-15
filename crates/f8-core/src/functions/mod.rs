@@ -13,6 +13,7 @@ pub mod logical;
 pub mod lookup;
 pub mod math;
 pub mod registry;
+pub mod statistical;
 pub mod traits;
 pub mod typecheck;
 

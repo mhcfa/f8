@@ -72,7 +72,10 @@ fn test_models_emit_in_memory() {
     let ts_sheet_xml = read_zip_entry(&ts_buffer, "xl/worksheets/sheet1.xml");
     // Verify lowered formulas, cached evaluation results, and explicit row gutters
     assert!(ts_sheet_xml.contains("<f>"));
-    assert!(ts_sheet_xml.contains("<v>100</v>") || ts_sheet_xml.contains("<v>115</v>"));
+    assert!(
+        ts_sheet_xml.contains("<v>100.0</v>")
+            && (ts_sheet_xml.contains("<v>114.99") || ts_sheet_xml.contains("<v>115</v>"))
+    );
     // Explicit row gutters leave unstyled rows unpopulated in sheetData
     assert!(
         ts_sheet_xml.contains("r=\"3\"") && !ts_sheet_xml.contains("r=\"4\""),
@@ -216,7 +219,7 @@ fn test_models_emit_in_memory() {
         "Expected thin border in styles.xml"
     );
 
-    // 5. Excel Parity Verification Suite (All 37 Standard Functions + Edge & Error Cases)
+    // 5. Excel Parity Verification Suite (All 45 Standard Functions + Edge & Error Cases)
     let (parity_manifest, parity_tables) = fixtures::parity_suite::build_parity_model();
     assert_eq!(parity_manifest.sheets.len(), 2);
     assert_eq!(parity_manifest.sheets[0].name, "ParityVerification");
@@ -357,6 +360,54 @@ fn test_models_emit_in_memory() {
             && !cached_sheet_xml.contains("_xlfn.MOD"),
         "Native Excel 97+ math functions must not emit _xlfn. prefix"
     );
+    assert!(
+        cached_sheet_xml.contains("<f>_xlfn.STDEV.S(")
+            && cached_sheet_xml.contains("<f>_xlfn.PERCENTILE.INC(")
+            && cached_sheet_xml.contains("<f>_xlfn.NORM.S.DIST(")
+            && cached_sheet_xml.contains("<f>_xlfn.NORM.S.INV("),
+        "Cached parity sheet must emit _xlfn.-prefixed Excel 2010+ statistical functions"
+    );
+    for stat_prefix in [
+        "<f>_xlfn.STDEV.S(",
+        "<f>_xlfn.PERCENTILE.INC(",
+        "<f>_xlfn.NORM.S.DIST(",
+        "<f>_xlfn.NORM.S.INV(",
+    ] {
+        let pos = cached_sheet_xml
+            .find(stat_prefix)
+            .expect("statistical formula must be present");
+        let cell_start = cached_sheet_xml[..pos]
+            .rfind("<c ")
+            .expect("enclosing <c> tag");
+        let cell_open = &cached_sheet_xml[cell_start..pos];
+        assert!(
+            !cell_open.contains("cm=\""),
+            "Type-0 statistical function {stat_prefix} must not emit dynamic-array cm attribute: {cell_open}"
+        );
+    }
+    assert!(
+        cached_sheet_xml.contains("MEDIAN(") && !cached_sheet_xml.contains("_xlfn.MEDIAN"),
+        "MEDIAN must remain unprefixed in OpenXML worksheet XML"
+    );
+    for tvm_fn in ["PMT", "PV", "FV", "NPER", "RATE"] {
+        let open_tag = format!("<f>{tvm_fn}(");
+        let pos = cached_sheet_xml
+            .find(&open_tag)
+            .unwrap_or_else(|| panic!("TVM formula {open_tag} must be present in parity sheet"));
+        let cell_start = cached_sheet_xml[..pos]
+            .rfind("<c ")
+            .expect("enclosing <c> tag");
+        let cell_open = &cached_sheet_xml[cell_start..pos];
+        assert!(
+            !cell_open.contains("cm=\""),
+            "Native TVM function {tvm_fn} must not emit dynamic-array cm attribute: {cell_open}"
+        );
+        let xlfn_name = format!("_xlfn.{tvm_fn}");
+        assert!(
+            !cached_sheet_xml.contains(&xlfn_name),
+            "Native Excel 97+ TVM function {tvm_fn} must not emit _xlfn. prefix"
+        );
+    }
 
     // 6. Institutional Public Trading Comparables Model
     let (tc_manifest, tc_tables) = fixtures::trading_comps::build_trading_comps_model();
@@ -433,9 +484,11 @@ fn test_migrated_parity_cases_rejected_with_f8_error() {
         "NPV(0.1, SeedData[\"r1\"..\"r4\", \"sparse\"])",
         "IRR(SeedData[\"r1\"..\"r4\", \"sparse\"])",
         "ISERROR(\"5\" + 1)",
-        // Retired IPMT and PPMT
+        // Retired IPMT, PPMT, and ERROR.TYPE; strict Boolean on NORM.S.DIST
         "IPMT(0.06 / 12, 1, 36, -10000)",
         "PPMT(0.06 / 12, 1, 36, -10000)",
+        "ERROR.TYPE(1 / 0)",
+        "NORM.S.DIST(0, 1)",
     ];
 
     for formula in migrated_compile_errors {
@@ -671,7 +724,7 @@ fn test_export_xlsx_to_disk() {
 
     let (parity_manifest, parity_tables) = fixtures::parity_suite::build_parity_model();
     let parity_options = EmissionOptions {
-        title: Some("Excel Parity Verification Suite (All 37 Functions)".to_string()),
+        title: Some("Excel Parity Verification Suite (All 45 Functions)".to_string()),
         author: Some("f8 Parity Engine".to_string()),
         values_only: false,
         omit_formula_cache: true,

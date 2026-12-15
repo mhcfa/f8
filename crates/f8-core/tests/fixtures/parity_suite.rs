@@ -1,18 +1,19 @@
-//! Canonical Excel calculation parity test fixture covering all 37 registered standard functions,
+//! Canonical Excel calculation parity test fixture covering all 45 registered standard functions,
 //! domain error semantics (`#DIV/0!`, `#VALUE!`, `#NUM!`, `#N/A`, `#REF!`), and calculation edge cases.
 //!
 //! Organizes tests across two worksheets:
-//! - Sheet 1 (`ParityVerification`): 7 vertical tables where live Excel matches mathematical ground truth:
+//! - Sheet 1 (`ParityVerification`): 8 vertical tables where live Excel matches mathematical ground truth:
 //!   1. `SeedData`: Independent inputs (numbers, categories, dates, cash flows, sparse cells) for ranges and lookups.
-//!   2. `MathParity`: 14 standard math and aggregation functions + edge and error cases.
-//!   3. `LogicalParity`: 6 logical, branching, and error-handling functions + edge and error cases.
-//!   4. `FinancialParity`: 5 discounting, return, and annuity functions + edge and error cases.
-//!   5. `LookupParity`: 3 modern lookup and index functions + edge and error cases.
-//!   6. `DateParity`: 7 serial date construction and decomposition functions + edge and error cases.
-//!   7. `InformationParity`: 2 error introspection and `#N/A` generation functions + edge and error cases.
+//!   2. `MathParity`: 13 standard math and aggregation functions + edge and error cases.
+//!   3. `StatisticalParity`: 5 statistical dispersion, quantile, and standard-normal distribution functions + edge and error cases.
+//!   4. `LogicalParity`: 6 logical, branching, and error-handling functions + edge and error cases.
+//!   5. `FinancialParity`: 9 discounting, return, and TVM annuity functions + edge and error cases.
+//!   6. `LookupParity`: 3 modern lookup and index functions + edge and error cases.
+//!   7. `DateParity`: 7 serial date construction and decomposition functions + edge and error cases.
+//!   8. `InformationParity`: 2 error introspection and `#N/A` generation functions + edge and error cases.
 //! - Sheet 2 (`ExcelDivergences`): `RuntimeDivergences` documenting live Pass 4b formulas where `f8`
 //!   enforces strict calendar dates, date serials `>= 1`, exact discrete integers, binary-search
-//!   monotonicity, and mathematical `IRR`/`XIRR` ground truth over legacy Excel quirks.
+//!   monotonicity, compensated `STDEV.S` variance, and mathematical `IRR`/`XIRR`/TVM ground truth over legacy Excel quirks.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test fixture")]
 
@@ -94,7 +95,7 @@ struct DivergenceCase {
 }
 
 const MATH_CASES: &[ParityCase] = &[
-    // Core 14 functions
+    // Core 13 functions
     ParityCase {
         id: "abs",
         label: "ABS(-42.5)",
@@ -150,12 +151,6 @@ const MATH_CASES: &[ParityCase] = &[
         expected: ParityExpected::ExactNum(10.0),
     },
     ParityCase {
-        id: "median",
-        label: "MEDIAN(num_a) [even count]",
-        formula: "MEDIAN(SeedData[\"r1\"..\"r4\", \"num_a\"])",
-        expected: ParityExpected::ApproxNum(25.0),
-    },
-    ParityCase {
         id: "round",
         label: "ROUND(123.456, 2)",
         formula: "ROUND(123.456, 2)",
@@ -180,12 +175,6 @@ const MATH_CASES: &[ParityCase] = &[
         expected: ParityExpected::ExactNum(400.0),
     },
     // Edge cases
-    ParityCase {
-        id: "median_odd_edge",
-        label: "MEDIAN(r1..r3) [odd count]",
-        formula: "MEDIAN(SeedData[\"r1\"..\"r3\", \"num_a\"])",
-        expected: ParityExpected::ExactNum(20.0),
-    },
     ParityCase {
         id: "sum_all_null",
         label: "SUM(all_null) [sparse all-null slice -> 0]",
@@ -506,12 +495,6 @@ const MATH_CASES: &[ParityCase] = &[
         expected: ParityExpected::Error(ExcelError::Num),
     },
     ParityCase {
-        id: "median_empty_err",
-        label: "MEDIAN(all_null) [no numeric cells -> #NUM!]",
-        formula: "MEDIAN(SeedData[\"r1\"..\"r4\", \"all_null\"])",
-        expected: ParityExpected::Error(ExcelError::Num),
-    },
-    ParityCase {
         id: "roundup_overflow_neg309_err",
         label: "ROUNDUP(1, -309) [10^309 overflow -> #NUM!]",
         formula: "ROUNDUP(1, -309)",
@@ -557,6 +540,228 @@ const MATH_CASES: &[ParityCase] = &[
         id: "mod_huge_quotient_err",
         label: "MOD(1e20, 3) [huge quotient -> #NUM!]",
         formula: "MOD(1e20, 3)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+];
+
+const STATISTICAL_CASES: &[ParityCase] = &[
+    // Core 5 functions
+    ParityCase {
+        id: "median",
+        label: "MEDIAN(num_a) [even count]",
+        formula: "MEDIAN(SeedData[\"r1\"..\"r4\", \"num_a\"])",
+        expected: ParityExpected::ApproxNum(25.0),
+    },
+    ParityCase {
+        id: "stdev_s",
+        label: "STDEV.S(num_a)",
+        formula: "STDEV.S(SeedData[\"r1\"..\"r4\", \"num_a\"])",
+        expected: ParityExpected::ApproxNum(12.909_944_487_358_056),
+    },
+    ParityCase {
+        id: "percentile_inc",
+        label: "PERCENTILE.INC(num_a, 0.25)",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 0.25)",
+        expected: ParityExpected::ExactNum(17.5),
+    },
+    ParityCase {
+        id: "norm_s_dist",
+        label: "NORM.S.DIST(1.95996398454005, TRUE)",
+        formula: "NORM.S.DIST(1.95996398454005, TRUE)",
+        expected: ParityExpected::ApproxNum(0.974_999_999_999_999_8),
+    },
+    ParityCase {
+        id: "norm_s_inv",
+        label: "NORM.S.INV(0.975)",
+        formula: "NORM.S.INV(0.975)",
+        expected: ParityExpected::ApproxNum(1.959_963_984_540_053_6),
+    },
+    // Edge cases
+    ParityCase {
+        id: "median_odd_edge",
+        label: "MEDIAN(r1..r3) [odd count]",
+        formula: "MEDIAN(SeedData[\"r1\"..\"r3\", \"num_a\"])",
+        expected: ParityExpected::ExactNum(20.0),
+    },
+    ParityCase {
+        id: "stdev_s_constant",
+        label: "STDEV.S(5, 5, 5) [constant series -> 0]",
+        formula: "STDEV.S(5, 5, 5)",
+        expected: ParityExpected::ExactNum(0.0),
+    },
+    ParityCase {
+        id: "stdev_s_shifted",
+        label: "STDEV.S(1e12+{1,2,3}) [shifted cancellation immunity -> 1]",
+        formula: "STDEV.S(1000000000001, 1000000000002, 1000000000003)",
+        expected: ParityExpected::ExactNum(1.0),
+    },
+    ParityCase {
+        id: "stdev_s_sparse",
+        label: "STDEV.S(sparse) [skips nulls -> sqrt(200)]",
+        formula: "STDEV.S(SeedData[\"r1\"..\"r4\", \"sparse\"])",
+        expected: ParityExpected::ApproxNum(14.142_135_623_730_951),
+    },
+    ParityCase {
+        id: "percentile_inc_k0",
+        label: "PERCENTILE.INC(num_a, 0) [exact min -> 10]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 0)",
+        expected: ParityExpected::ExactNum(10.0),
+    },
+    ParityCase {
+        id: "percentile_inc_k1",
+        label: "PERCENTILE.INC(num_a, 1) [exact max -> 40]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 1)",
+        expected: ParityExpected::ExactNum(40.0),
+    },
+    ParityCase {
+        id: "percentile_inc_k75",
+        label: "PERCENTILE.INC(num_a, 0.75) [upper quartile -> 32.5]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 0.75)",
+        expected: ParityExpected::ExactNum(32.5),
+    },
+    ParityCase {
+        id: "percentile_inc_sparse",
+        label: "PERCENTILE.INC(sparse, 0.25) [skips nulls -> 5]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"sparse\"], 0.25)",
+        expected: ParityExpected::ExactNum(5.0),
+    },
+    ParityCase {
+        id: "norm_s_dist_zero_cdf",
+        label: "NORM.S.DIST(0, TRUE) [exact midpoint -> 0.5]",
+        formula: "NORM.S.DIST(0, TRUE)",
+        expected: ParityExpected::ExactNum(0.5),
+    },
+    ParityCase {
+        id: "norm_s_dist_neg5_cdf",
+        label: "NORM.S.DIST(-5, TRUE) [5-sigma lower tail]",
+        formula: "NORM.S.DIST(-5, TRUE)",
+        expected: ParityExpected::ApproxNum(2.866_515_718_791_933_3e-7),
+    },
+    ParityCase {
+        id: "norm_s_dist_neg20_cdf",
+        label: "NORM.S.DIST(-20, TRUE) [20-sigma lower tail]",
+        formula: "NORM.S.DIST(-20, TRUE)",
+        expected: ParityExpected::ApproxNum(2.753_624_118_606_156e-89),
+    },
+    ParityCase {
+        id: "norm_s_dist_pos8_cdf",
+        label: "NORM.S.DIST(8, TRUE) [upper tail near 1]",
+        formula: "NORM.S.DIST(8, TRUE)",
+        expected: ParityExpected::ApproxNum(0.999_999_999_999_999_3),
+    },
+    ParityCase {
+        id: "norm_s_dist_pos10_cdf",
+        label: "NORM.S.DIST(10, TRUE) [upper saturation -> 1]",
+        formula: "NORM.S.DIST(10, TRUE)",
+        expected: ParityExpected::ExactNum(1.0),
+    },
+    ParityCase {
+        id: "norm_s_dist_zero_pdf",
+        label: "NORM.S.DIST(0, FALSE) [standard normal peak PDF]",
+        formula: "NORM.S.DIST(0, FALSE)",
+        expected: ParityExpected::ApproxNum(0.398_942_280_401_432_7),
+    },
+    ParityCase {
+        id: "norm_s_dist_one_pdf",
+        label: "NORM.S.DIST(1, FALSE) [1-sigma PDF]",
+        formula: "NORM.S.DIST(1, FALSE)",
+        expected: ParityExpected::ApproxNum(0.241_970_724_519_143_37),
+    },
+    ParityCase {
+        id: "norm_s_dist_neg10_pdf",
+        label: "NORM.S.DIST(-10, FALSE) [10-sigma tail PDF]",
+        formula: "NORM.S.DIST(-10, FALSE)",
+        expected: ParityExpected::ApproxNum(7.694_598_626_706_42e-23),
+    },
+    ParityCase {
+        id: "norm_s_inv_half",
+        label: "NORM.S.INV(0.5) [exact midpoint -> 0]",
+        formula: "NORM.S.INV(0.5)",
+        expected: ParityExpected::ExactNum(0.0),
+    },
+    ParityCase {
+        id: "norm_s_inv_025",
+        label: "NORM.S.INV(0.025) [lower 2.5% quantile]",
+        formula: "NORM.S.INV(0.025)",
+        expected: ParityExpected::ApproxNum(-1.959_963_984_540_053_8),
+    },
+    ParityCase {
+        id: "norm_s_inv_tail_1e10",
+        label: "NORM.S.INV(1e-10) [intermediate tail]",
+        formula: "NORM.S.INV(1e-10)",
+        expected: ParityExpected::ApproxNum(-6.361_340_902_404_056),
+    },
+    ParityCase {
+        id: "norm_s_inv_tail_1e100",
+        label: "NORM.S.INV(1e-100) [extreme tail]",
+        formula: "NORM.S.INV(1e-100)",
+        expected: ParityExpected::ApproxNum(-21.273_453_560_965_32),
+    },
+    // Error cases
+    ParityCase {
+        id: "median_empty_err",
+        label: "MEDIAN(all_null) [no numeric cells -> #NUM!]",
+        formula: "MEDIAN(SeedData[\"r1\"..\"r4\", \"all_null\"])",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "stdev_s_single_err",
+        label: "STDEV.S(5) [fewer than 2 values -> #DIV/0!]",
+        formula: "STDEV.S(5)",
+        expected: ParityExpected::Error(ExcelError::Div0),
+    },
+    ParityCase {
+        id: "stdev_s_empty_err",
+        label: "STDEV.S(all_null) [no numeric cells -> #DIV/0!]",
+        formula: "STDEV.S(SeedData[\"r1\"..\"r4\", \"all_null\"])",
+        expected: ParityExpected::Error(ExcelError::Div0),
+    },
+    ParityCase {
+        id: "percentile_inc_empty_err",
+        label: "PERCENTILE.INC(all_null, 0.5) [no numeric cells -> #NUM!]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"all_null\"], 0.5)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "percentile_inc_k_neg_err",
+        label: "PERCENTILE.INC(num_a, -0.1) [k < 0 -> #NUM!]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], -0.1)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "percentile_inc_k_gt1_err",
+        label: "PERCENTILE.INC(num_a, 1.1) [k > 1 -> #NUM!]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 1.1)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "percentile_inc_empty_div0_err",
+        label: "PERCENTILE.INC(all_null, 1 / 0) [error beats #NUM! -> #DIV/0!]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"all_null\"], 1 / 0)",
+        expected: ParityExpected::Error(ExcelError::Div0),
+    },
+    ParityCase {
+        id: "norm_s_dist_pdf_overflow_err",
+        label: "NORM.S.DIST(1e200, FALSE) [z^2 overflow -> #NUM!]",
+        formula: "NORM.S.DIST(1e200, FALSE)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "norm_s_inv_zero_err",
+        label: "NORM.S.INV(0) [p <= 0 -> #NUM!]",
+        formula: "NORM.S.INV(0)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "norm_s_inv_one_err",
+        label: "NORM.S.INV(1) [p >= 1 -> #NUM!]",
+        formula: "NORM.S.INV(1)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "norm_s_inv_neg_err",
+        label: "NORM.S.INV(-0.5) [p <= 0 -> #NUM!]",
+        formula: "NORM.S.INV(-0.5)",
         expected: ParityExpected::Error(ExcelError::Num),
     },
 ];
@@ -658,7 +863,7 @@ const LOGICAL_CASES: &[ParityCase] = &[
 ];
 
 const FINANCIAL_CASES: &[ParityCase] = &[
-    // Core 5 functions
+    // Core 9 functions
     ParityCase {
         id: "npv",
         label: "NPV(0.1, cash_flows)",
@@ -687,7 +892,31 @@ const FINANCIAL_CASES: &[ParityCase] = &[
         id: "pmt",
         label: "PMT(0.06/12, 36, -10000)",
         formula: "PMT(0.06 / 12, 36, -10000)",
-        expected: ParityExpected::ApproxNum(304.219_374_515_557_15),
+        expected: ParityExpected::ApproxNum(304.219_374_515_551_2),
+    },
+    ParityCase {
+        id: "pv",
+        label: "PV(0.05, 10, -100)",
+        formula: "PV(0.05, 10, -100)",
+        expected: ParityExpected::ApproxNum(772.173_492_918_481_8),
+    },
+    ParityCase {
+        id: "fv",
+        label: "FV(0.05, 10, -100)",
+        formula: "FV(0.05, 10, -100)",
+        expected: ParityExpected::ApproxNum(1_257.789_253_554_884),
+    },
+    ParityCase {
+        id: "nper",
+        label: "NPER(0.06/12, -304.2193745155512, 10000)",
+        formula: "NPER(0.06 / 12, -304.2193745155512, 10000)",
+        expected: ParityExpected::ApproxNum(36.0),
+    },
+    ParityCase {
+        id: "rate",
+        label: "RATE(36, -304.2193745155512, 10000)",
+        formula: "RATE(36, -304.2193745155512, 10000)",
+        expected: ParityExpected::ApproxNum(0.005),
     },
     // Edge cases
     ParityCase {
@@ -731,6 +960,96 @@ const FINANCIAL_CASES: &[ParityCase] = &[
         label: "PMT(0.06/12, 36, -10000, 2000, 1) [fv + type=1]",
         formula: "PMT(0.06 / 12, 36, -10000, 2000, 1)",
         expected: ParityExpected::ApproxNum(252.114_924_987_508_2),
+    },
+    ParityCase {
+        id: "pmt_large_nper_pos_u",
+        label: "PMT(0.1, 10000, -1000) [perpetuity limit -> 100]",
+        formula: "PMT(0.1, 10000, -1000)",
+        expected: ParityExpected::ApproxNum(100.0),
+    },
+    ParityCase {
+        id: "pmt_tiny_rate",
+        label: "PMT(1e-12, 360, -10000) [tiny rate conditioning]",
+        formula: "PMT(1e-12, 360, -10000)",
+        expected: ParityExpected::ApproxNum(27.777_777_782_791_667),
+    },
+    ParityCase {
+        id: "pv_zero_rate",
+        label: "PV(0, 10, -100, -500) [zero interest rate]",
+        formula: "PV(0, 10, -100, -500)",
+        expected: ParityExpected::ExactNum(1_500.0),
+    },
+    ParityCase {
+        id: "pv_annuity_due_skip",
+        label: "PV(0.05, 10, -100, _, 1) [intermediate omission + type=1]",
+        formula: "PV(0.05, 10, -100, _, 1)",
+        expected: ParityExpected::ApproxNum(810.782_167_564_405_9),
+    },
+    ParityCase {
+        id: "pv_zero_nper",
+        label: "PV(0.05, 0, -100, -500) [nper = 0 -> -fv]",
+        formula: "PV(0.05, 0, -100, -500)",
+        expected: ParityExpected::ExactNum(500.0),
+    },
+    ParityCase {
+        id: "fv_zero_rate",
+        label: "FV(0, 10, -100, -500) [zero interest rate]",
+        formula: "FV(0, 10, -100, -500)",
+        expected: ParityExpected::ExactNum(1_500.0),
+    },
+    ParityCase {
+        id: "fv_annuity_due_skip",
+        label: "FV(0.05, 10, -100, _, 1) [intermediate omission + type=1]",
+        formula: "FV(0.05, 10, -100, _, 1)",
+        expected: ParityExpected::ApproxNum(1_320.678_716_232_628_2),
+    },
+    ParityCase {
+        id: "nper_zero_rate",
+        label: "NPER(0, -100, 1000, 500) [zero interest rate]",
+        formula: "NPER(0, -100, 1000, 500)",
+        expected: ParityExpected::ExactNum(15.0),
+    },
+    ParityCase {
+        id: "nper_annuity_due_skip",
+        label: "NPER(0.05, -100, 810.7821675644059, _, 1) [omission + type=1]",
+        formula: "NPER(0.05, -100, 810.7821675644059, _, 1)",
+        expected: ParityExpected::ApproxNum(10.0),
+    },
+    ParityCase {
+        id: "nper_unique_zero",
+        label: "NPER(0.1, -200, 1000, -1000) [unique nper = 0]",
+        formula: "NPER(0.1, -200, 1000, -1000)",
+        expected: ParityExpected::ExactNum(0.0),
+    },
+    ParityCase {
+        id: "rate_lump_sum",
+        label: "RATE(10, 0, -1000, 2000) [lump-sum fast path]",
+        formula: "RATE(10, 0, -1000, 2000)",
+        expected: ParityExpected::ApproxNum(0.071_773_462_536_293_16),
+    },
+    ParityCase {
+        id: "rate_annuity_due_skip",
+        label: "RATE(10, -100, 810.7821675644059, _, 1) [omission + type=1]",
+        formula: "RATE(10, -100, 810.7821675644059, _, 1)",
+        expected: ParityExpected::ApproxNum(0.05),
+    },
+    ParityCase {
+        id: "rate_multi_root_low",
+        label: "RATE(2, 2300, -1000, -3620, 0, 0.05) [multi-root low -> 0.10]",
+        formula: "RATE(2, 2300, -1000, -3620, 0, 0.05)",
+        expected: ParityExpected::ApproxNum(0.10),
+    },
+    ParityCase {
+        id: "rate_multi_root_high",
+        label: "RATE(2, 2300, -1000, -3620, 0, 0.25) [multi-root high -> 0.20]",
+        formula: "RATE(2, 2300, -1000, -3620, 0, 0.25)",
+        expected: ParityExpected::ApproxNum(0.20),
+    },
+    ParityCase {
+        id: "rate_skip_guess",
+        label: "RATE(10, -129.5045749654566, 1000, _, _, 0.05) [double skip + guess]",
+        formula: "RATE(10, -129.5045749654566, 1000, _, _, 0.05)",
+        expected: ParityExpected::ApproxNum(0.05),
     },
     // Error cases
     ParityCase {
@@ -800,6 +1119,42 @@ const FINANCIAL_CASES: &[ParityCase] = &[
         expected: ParityExpected::Error(ExcelError::Num),
     },
     ParityCase {
+        id: "nper_zero_rate_zero_pmt_err",
+        label: "NPER(0, 0, 1000) [rate = 0 and pmt = 0 -> #DIV/0!]",
+        formula: "NPER(0, 0, 1000)",
+        expected: ParityExpected::Error(ExcelError::Div0),
+    },
+    ParityCase {
+        id: "nper_perpetuity_err",
+        label: "NPER(0.1, -100, 1000) [perpetuity den = 0 -> #NUM!]",
+        formula: "NPER(0.1, -100, 1000)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "nper_rate_neg_one_err",
+        label: "NPER(-1, -100, 1000) [rate <= -1 -> #NUM!]",
+        formula: "NPER(-1, -100, 1000)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "rate_zero_nper_err",
+        label: "RATE(0, -100, 1000) [nper <= 0 -> #NUM!]",
+        formula: "RATE(0, -100, 1000)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "rate_neg_nper_err",
+        label: "RATE(-5, -100, 1000) [nper <= 0 -> #NUM!]",
+        formula: "RATE(-5, -100, 1000)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "rate_no_root_err",
+        label: "RATE(10, -100, 0, 50, 0) [no real root in (-1, +inf) -> #NUM!]",
+        formula: "RATE(10, -100, 0, 50, 0)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
         id: "xnpv_neg_date_serial_err",
         label: "XNPV(0.1, dates, cash_flows) [negative date serial -1000 -> #NUM!]",
         formula: "XNPV(0.1, SeedData[\"r1\"..\"r4\", \"date\"], SeedData[\"r1\"..\"r4\", \"cash_flow\"])",
@@ -808,6 +1163,15 @@ const FINANCIAL_CASES: &[ParityCase] = &[
 ];
 
 const DIVERGENCE_CASES: &[DivergenceCase] = &[
+    // Statistical compensated variance conditioning
+    DivergenceCase {
+        id: "stdev_s_non_dyadic_constant",
+        label: "STDEV.S(0.1, 0.1, 0.1) [non-dyadic constant -> 0]",
+        formula: "STDEV.S(0.1, 0.1, 0.1)",
+        expected: ParityExpected::ExactNum(0.0),
+        excel_quirk: "1.69967E-17",
+        rationale: "Uses compensated two-pass centered variance so 1-ULP rounding in (0.1+0.1+0.1)/3 cancels exactly to 0 (Excel uncompensated two-pass leaks sqrt(1.5)*2^-56)",
+    },
     // IRR & XIRR solver and domain symmetry
     DivergenceCase {
         id: "xirr_leading_zero",
@@ -1027,6 +1391,151 @@ const DIVERGENCE_CASES: &[DivergenceCase] = &[
         expected: ParityExpected::Error(ExcelError::Num),
         excel_quirk: "123.33769",
         rationale: "Annuity payment timing flag type must be 0 (end) or 1 (beginning); rejects Excel quirk treating any non-zero number as 1",
+    },
+    // TVM quintet strict annuity type, rate <= -1, conditioning, and RATE solver ground truth
+    DivergenceCase {
+        id: "pv_invalid_type_err",
+        label: "PV(0.05, 10, -100, 0, 2) [annuity type outside {0, 1} -> #NUM!]",
+        formula: "PV(0.05, 10, -100, 0, 2)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "810.78217",
+        rationale: "Annuity payment timing flag type must be 0 (end) or 1 (beginning); rejects Excel quirk treating any non-zero number as 1",
+    },
+    DivergenceCase {
+        id: "fv_invalid_type_err",
+        label: "FV(0.05, 10, -100, 0, 2) [annuity type outside {0, 1} -> #NUM!]",
+        formula: "FV(0.05, 10, -100, 0, 2)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "1320.67872",
+        rationale: "Annuity payment timing flag type must be 0 (end) or 1 (beginning); rejects Excel quirk treating any non-zero number as 1",
+    },
+    DivergenceCase {
+        id: "nper_invalid_type_err",
+        label: "NPER(0.05, -100, 1000, 0, 2) [annuity type outside {0, 1} -> #NUM!]",
+        formula: "NPER(0.05, -100, 1000, 0, 2)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "13.30754",
+        rationale: "Annuity payment timing flag type must be 0 (end) or 1 (beginning); rejects Excel quirk treating any non-zero number as 1",
+    },
+    DivergenceCase {
+        id: "rate_invalid_type_err",
+        label: "RATE(10, -100, 800, 0, 2) [annuity type outside {0, 1} -> #NUM!]",
+        formula: "RATE(10, -100, 800, 0, 2)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "0.05344",
+        rationale: "Annuity payment timing flag type must be 0 (end) or 1 (beginning); rejects Excel quirk treating any non-zero number as 1",
+    },
+    DivergenceCase {
+        id: "pv_rate_neg_one_err",
+        label: "PV(-1, 5, -100) [rate <= -1 -> #NUM!]",
+        formula: "PV(-1, 5, -100)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "#DIV/0!",
+        rationale: "Enforces uniform rate > -1.0 TVM domain guard (#NUM!) across all 5 annuity functions",
+    },
+    DivergenceCase {
+        id: "pv_rate_lt_neg_one_err",
+        label: "PV(-1.5, 2, -100) [rate <= -1 -> #NUM!]",
+        formula: "PV(-1.5, 2, -100)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "200",
+        rationale: "Enforces uniform rate > -1.0 TVM domain guard (#NUM!); rejects non-positive compounding base 1 + rate <= 0",
+    },
+    DivergenceCase {
+        id: "fv_rate_neg_one_err",
+        label: "FV(-1, 5, -100) [rate <= -1 -> #NUM!]",
+        formula: "FV(-1, 5, -100)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "100",
+        rationale: "Enforces uniform rate > -1.0 TVM domain guard (#NUM!); rejects non-positive compounding base 1 + rate <= 0",
+    },
+    DivergenceCase {
+        id: "fv_rate_lt_neg_one_err",
+        label: "FV(-1.5, 2, -100) [rate <= -1 -> #NUM!]",
+        formula: "FV(-1.5, 2, -100)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "50",
+        rationale: "Enforces uniform rate > -1.0 TVM domain guard (#NUM!); rejects non-positive compounding base 1 + rate <= 0",
+    },
+    DivergenceCase {
+        id: "pv_perpetuity_large_nper",
+        label: "PV(0.1, 10000, -100) [large nper perpetuity limit -> 1000]",
+        formula: "PV(0.1, 10000, -100)",
+        expected: ParityExpected::ApproxNum(1_000.0),
+        excel_quirk: "#NUM!",
+        rationale: "Evaluates via inv_term = exp(-nper * ln1p(rate)) without (1 + rate)^nper overflow (Excel overflows #NUM!)",
+    },
+    DivergenceCase {
+        id: "pv_tiny_rate",
+        label: "PV(1e-12, 360, -100) [tiny rate exp_m1 precision]",
+        formula: "PV(1e-12, 360, -100)",
+        expected: ParityExpected::ApproxNum(35_999.999_993_502),
+        excel_quirk: "36003.20",
+        rationale: "Uses exp_m1/ln_1p to avoid catastrophic cancellation in 1 - (1 + r)^(-n) at tiny rates (Excel loses 5 digits)",
+    },
+    DivergenceCase {
+        id: "nper_tiny_rate",
+        label: "NPER(1e-12, -100, 1000) [tiny rate ln_1p precision]",
+        formula: "NPER(1e-12, -100, 1000)",
+        expected: ParityExpected::ApproxNum(10.000_000_000_055_001),
+        excel_quirk: "9.99911",
+        rationale: "Uses ln_1p ratio conditioning to avoid catastrophic cancellation near rate = 0 (Excel loses 5 digits)",
+    },
+    DivergenceCase {
+        id: "rate_indeterminate_n1_end_err",
+        label: "RATE(1, -100, 0, 100, 0) [indeterminate nper=1 end -> #NUM!]",
+        formula: "RATE(1, -100, 0, 100, 0)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "0.10155",
+        rationale: "When nper = 1 and pv = 0 (type = 0), equation 0*(1+r) - 100 + 100 = 0 is indeterminate; rejects arbitrary guess-dependent drift",
+    },
+    DivergenceCase {
+        id: "rate_indeterminate_n1_beg_err",
+        label: "RATE(1, -100, 100, 0, 1) [indeterminate nper=1 beginning -> #NUM!]",
+        formula: "RATE(1, -100, 100, 0, 1)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "0.10193",
+        rationale: "When nper = 1 and pv + pmt = 0 (type = 1), equation 0*(1+r) + 0 = 0 is indeterminate; rejects arbitrary guess-dependent drift",
+    },
+    DivergenceCase {
+        id: "rate_same_sign_zero_fv_err",
+        label: "RATE(2, 0, -1000, 0) [no sign opposition -> #NUM!]",
+        formula: "RATE(2, 0, -1000, 0)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "-0.99999988",
+        rationale: "Requires at least one positive and one negative cash flow across (pv, pmt, fv); -1000*(1+r)^2 = 0 has no root in (-1, +inf)",
+    },
+    DivergenceCase {
+        id: "rate_guess_neg_one_err",
+        label: "RATE(10, -100, 1000, 0, 0, -1) [guess <= -1 -> #NUM!]",
+        formula: "RATE(10, -100, 1000, 0, 0, -1)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "#VALUE!",
+        rationale: "Discount factor 1 + guess <= 0 is a numeric domain pole (#NUM!), matching IRR and XIRR (Excel RATE returns #VALUE!)",
+    },
+    DivergenceCase {
+        id: "rate_guess_lt_neg_one_err",
+        label: "RATE(10, -100, 1000, 0, 0, -1.5) [guess <= -1 -> #NUM!]",
+        formula: "RATE(10, -100, 1000, 0, 0, -1.5)",
+        expected: ParityExpected::Error(ExcelError::Num),
+        excel_quirk: "#VALUE!",
+        rationale: "Discount factor 1 + guess <= 0 is a numeric domain pole (#NUM!), matching IRR and XIRR (Excel RATE returns #VALUE!)",
+    },
+    DivergenceCase {
+        id: "rate_difficult_guess_zero",
+        label: "RATE(10, -100, 1000, 0, 0, -0.999) [difficult guess -> 0.0]",
+        formula: "RATE(10, -100, 1000, 0, 0, -0.999)",
+        expected: ParityExpected::ExactNum(0.0),
+        excel_quirk: "#NUM!",
+        rationale: "Safeguarded log-space bracket expansion + Brent converges to exact root 0.0 even from guess = -0.999 (Excel Newton diverges #NUM!)",
+    },
+    DivergenceCase {
+        id: "rate_huge_nper_perpetuity",
+        label: "RATE(10000, -100, 1000) [huge nper perpetuity -> 0.10]",
+        formula: "RATE(10000, -100, 1000)",
+        expected: ParityExpected::ApproxNum(0.10),
+        excel_quirk: "#NUM!",
+        rationale: "Gauge-normalized PV objective converges cleanly at nper = 10000 without (1 + r)^n overflow (Excel overflows #NUM!)",
     },
     // Lookup wildcard exclusion, binary-search monotonicity/blank checks, and 1-based INDEX
     DivergenceCase {
@@ -1507,9 +2016,15 @@ const INFORMATION_CASES: &[ParityCase] = &[
 const PARITY_GROUPS: &[ParityGroup] = &[
     ParityGroup {
         table_id: "MathParity",
-        title: "Math & Aggregation Functions (14 Functions + Edge & Error Cases)",
-        subtitle: "ABS, LN, EXP, MOD, SUM, AVERAGE, COUNT, MAX, MIN, MEDIAN, ROUND, ROUNDUP, ROUNDDOWN, SUMPRODUCT",
+        title: "Math & Aggregation Functions (13 Functions + Edge & Error Cases)",
+        subtitle: "ABS, LN, EXP, MOD, SUM, AVERAGE, COUNT, MAX, MIN, ROUND, ROUNDUP, ROUNDDOWN, SUMPRODUCT",
         cases: MATH_CASES,
+    },
+    ParityGroup {
+        table_id: "StatisticalParity",
+        title: "Statistical & Distribution Functions (5 Functions + Edge & Error Cases)",
+        subtitle: "MEDIAN, STDEV.S, PERCENTILE.INC, NORM.S.DIST, NORM.S.INV",
+        cases: STATISTICAL_CASES,
     },
     ParityGroup {
         table_id: "LogicalParity",
@@ -1519,8 +2034,8 @@ const PARITY_GROUPS: &[ParityGroup] = &[
     },
     ParityGroup {
         table_id: "FinancialParity",
-        title: "Financial & Return Functions (5 Functions + Edge & Error Cases)",
-        subtitle: "NPV, XNPV, IRR, XIRR, PMT",
+        title: "Financial & Return Functions (9 Functions + Edge & Error Cases)",
+        subtitle: "NPV, XNPV, IRR, XIRR, PMT, PV, FV, NPER, RATE",
         cases: FINANCIAL_CASES,
     },
     ParityGroup {
@@ -1600,7 +2115,7 @@ fn build_divergence_table() -> TableSpec {
         id: TableId::from("RuntimeDivergences"),
         title: "Pass 4b Runtime Domain & Solver Divergences (Live Formulas)".to_string(),
         subtitles: vec![
-            "Live formulas where f8 enforces strict calendar dates, serial >= 1, discrete integers, sorted binary search, and exact IRR/XIRR roots over legacy Excel quirks"
+            "Live formulas where f8 enforces strict calendar dates, serial >= 1, discrete integers, sorted binary search, compensated STDEV.S variance, and exact IRR/XIRR/TVM roots over legacy Excel quirks"
                 .to_string(),
         ],
         currency: None,
@@ -1610,7 +2125,7 @@ fn build_divergence_table() -> TableSpec {
     }
 }
 
-/// Constructs the complete 37-function Excel parity verification model with pinned ground-truth constants.
+/// Constructs the complete 45-function Excel parity verification model with pinned ground-truth constants.
 #[must_use]
 pub fn build_parity_model() -> (ProjectManifest, Vec<TableSpec>) {
     let mut sheet_tables = Vec::with_capacity(1 + PARITY_GROUPS.len());

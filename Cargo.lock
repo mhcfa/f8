@@ -384,6 +384,7 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
  "zip",
+ "zmij",
 ]
 
 [[package]]

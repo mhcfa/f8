@@ -11,6 +11,8 @@ use crate::value::{CellValue, TypeError, ValueType};
 pub enum FunctionCategory {
     /// Mathematical and trigonometric calculations (e.g. `ABS`, `SUM`, `ROUND`).
     Math,
+    /// Statistical dispersion, quantiles, and probability distributions (e.g. `MEDIAN`, `STDEV.S`, `NORM.S.DIST`).
+    Statistical,
     /// Logical branching and boolean operators (e.g. `IF`, `AND`, `OR`).
     Logical,
     /// Financial and investment algorithms (e.g. `XIRR`, `NPV`, `PMT`).
@@ -28,6 +30,7 @@ impl FunctionCategory {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Math => "Math",
+            Self::Statistical => "Statistical",
             Self::Logical => "Logical",
             Self::Financial => "Financial",
             Self::Lookup => "Lookup",

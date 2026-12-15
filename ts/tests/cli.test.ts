@@ -140,7 +140,7 @@ describe("TypeScript CLI and module runner entrypoints", () => {
       "Available topics:",
       "  syntax     2D coordinates, builders, vector expansion, 3-tier specificity lattice",
       "  layout     Bands/lanes, auto/grid modes, print setup, formats, styles, themes",
-      "  functions  37 built-in Excel functions, type/empty rules, omission syntax, errors",
+      "  functions  45 built-in Excel functions, type/empty rules, omission syntax, errors",
       "  audit      CompiledModel, RecomputedModel, TableAuditor, Markdown/dict, F8Error",
       "  all        Complete concatenated guide",
     ]

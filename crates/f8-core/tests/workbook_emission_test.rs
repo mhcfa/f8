@@ -482,9 +482,9 @@ fn test_scenario_6_values_only_freezing_mode() {
     // In values-only mode, NO formula definitions (<f>) should exist in the sheet
     assert!(!sheet_xml.contains("<f>"));
 
-    // Concrete frozen numbers (250 and 500) are emitted directly as <v>
-    assert!(sheet_xml.contains("<v>250</v>"));
-    assert!(sheet_xml.contains("<v>500</v>"));
+    // Concrete frozen numbers (250 and 500) are emitted directly as <v> via zmij
+    assert!(sheet_xml.contains("<v>250.0</v>"));
+    assert!(sheet_xml.contains("<v>500.0</v>"));
 
     // 2. Test via CompiledModel::emit_workbook
     let compiled = Compiler::compile(&manifest, std::slice::from_ref(&table)).unwrap();
@@ -493,7 +493,7 @@ fn test_scenario_6_values_only_freezing_mode() {
 
     let sheet2_xml = read_zip_entry(&buffer2, "xl/worksheets/sheet1.xml");
     assert!(!sheet2_xml.contains("<f>"));
-    assert!(sheet2_xml.contains("<v>500</v>"));
+    assert!(sheet2_xml.contains("<v>500.0</v>"));
 }
 
 // ----------------------------------------------------------------------------
@@ -1715,8 +1715,10 @@ fn test_scenario_17_empty_formula_rejected_and_sparse_slice_emission() {
         "null literal cell A must remain blank in values_only mode: {frozen_a}"
     );
     assert!(
-        !frozen_b.contains("<f>") && !frozen_b.contains("t=\"s\"") && frozen_b.contains("<v>0</v>"),
-        "formula cell B must emit numeric <v>0</v> in values_only mode: {frozen_b}"
+        !frozen_b.contains("<f>")
+            && !frozen_b.contains("t=\"s\"")
+            && frozen_b.contains("<v>0.0</v>"),
+        "formula cell B must emit numeric <v>0.0</v> in values_only mode: {frozen_b}"
     );
 }
 
@@ -1753,16 +1755,17 @@ fn test_scenario_18_negative_zero_literal_and_evaluated_normalization() {
 
     let compiled = Compiler::compile(&manifest, std::slice::from_ref(&table)).unwrap();
 
-    // 1. Live formula mode normalizes -0.0 literal to <v>0</v>
+    // 1. Live formula mode normalizes -0.0 literal (<v>0.0</v>) and formula cache (<v>0</v>)
     let live_buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
     let live_xml = read_zip_entry(&live_buf, "xl/worksheets/sheet1.xml");
     assert!(
-        !live_xml.contains("<v>-0</v>"),
-        "live worksheet XML must normalize -0.0 to 0: {live_xml}"
+        !live_xml.contains("<v>-0</v>") && !live_xml.contains("<v>-0.0</v>"),
+        "live worksheet XML must normalize -0.0 to positive zero: {live_xml}"
     );
+    assert!(live_xml.contains("<v>0.0</v>"));
     assert!(live_xml.contains("<v>0</v>"));
 
-    // 2. Values-only mode normalizes -0.0 CellValue/ValueLiteral to <v>0</v>
+    // 2. Values-only mode normalizes -0.0 CellValue/ValueLiteral to <v>0.0</v>
     let mut raw_values = indexmap::IndexMap::new();
     raw_values.insert(
         CellId::new("NegZeroTable", "lit_neg_zero", "val"),
@@ -1790,10 +1793,10 @@ fn test_scenario_18_negative_zero_literal_and_evaluated_normalization() {
     .unwrap();
     let values_xml = read_zip_entry(&values_buf, "xl/worksheets/sheet1.xml");
     assert!(
-        !values_xml.contains("<v>-0</v>"),
-        "values_only worksheet XML must normalize -0.0 to 0: {values_xml}"
+        !values_xml.contains("<v>-0</v>") && !values_xml.contains("<v>-0.0</v>"),
+        "values_only worksheet XML must normalize -0.0 to positive zero: {values_xml}"
     );
-    assert!(values_xml.contains("<v>0</v>"));
+    assert!(values_xml.contains("<v>0.0</v>"));
 }
 
 #[test]
@@ -3775,4 +3778,158 @@ fn test_excel_2023_office_theme_defaults_emitted() {
         sheet_xml.contains(r#"<sheetFormatPr defaultRowHeight="15"/>"#),
         "Excel 2023 theme must preserve 15pt defaultRowHeight: {sheet_xml}"
     );
+}
+
+#[test]
+fn test_zmij_extreme_magnitude_compact_v_tags() {
+    let mut table = TableSpec::new("Extremes", "Extreme Magnitudes");
+    table
+        .columns
+        .push(ColumnSpec::new("val").with_header("Value"));
+    table
+        .rows
+        .push(RowSpec::new("lit_huge").with_cell("val", 1e308));
+    table
+        .rows
+        .push(RowSpec::new("lit_tiny").with_cell("val", 5.725_571_222_523_926_6e-300));
+    table.rows.push(
+        RowSpec::new("expr_tail").with_cell("val", CellInput::formula("NORM.S.DIST(-37, TRUE)")),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "ExtremeMagModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("Extremes")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+
+    for (mode, options) in [
+        ("live", EmissionOptions::default()),
+        (
+            "values_only",
+            EmissionOptions::default().with_values_only(true),
+        ),
+    ] {
+        let buf = compiled.emit_workbook(&options).unwrap();
+        let xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+
+        // Every <v>...</v> payload must stay compact (<= 32 chars, never >255-char expanded decimals)
+        let mut cursor = xml.as_str();
+        let mut sci_count = 0usize;
+        while let Some(open) = cursor.find("<v>") {
+            let after_open = &cursor[open + 3..];
+            let close = after_open.find("</v>").expect("closing </v>");
+            let payload = &after_open[..close];
+            assert!(
+                payload.len() <= 32,
+                "{mode} mode emitted oversized <v> tag ({} chars): {payload}",
+                payload.len()
+            );
+            if payload.contains('e') || payload.contains('E') {
+                sci_count += 1;
+            }
+            cursor = &after_open[close + 4..];
+        }
+        assert_eq!(
+            sci_count, 3,
+            "{mode} mode must emit compact scientific <v> tags for all 3 extreme numbers: {xml}"
+        );
+    }
+}
+
+#[test]
+fn test_tvm_quintet_native_unprefixed_openxml_emission() {
+    let mut table = TableSpec::new("Tvm", "TVM Quintet");
+    table
+        .columns
+        .push(ColumnSpec::new("val").with_header("Value"));
+    table
+        .rows
+        .push(RowSpec::new("nper_in").with_cell("val", 10.0));
+    table
+        .rows
+        .push(RowSpec::new("pmt_in").with_cell("val", -100.0));
+    table
+        .rows
+        .push(RowSpec::new("pv_in").with_cell("val", 810.782_167_564_405_9));
+    table.rows.push(RowSpec::new("pmt_out").with_cell(
+        "val",
+        CellInput::formula("PMT(0.05, @table[\"nper_in\", @col], @table[\"pv_in\", @col], _, 1)"),
+    ));
+    table.rows.push(RowSpec::new("pv_out").with_cell(
+        "val",
+        CellInput::formula("PV(0.05, @table[\"nper_in\", @col], @table[\"pmt_in\", @col], _, 1)"),
+    ));
+    table.rows.push(RowSpec::new("fv_out").with_cell(
+        "val",
+        CellInput::formula("FV(0.05, @table[\"nper_in\", @col], @table[\"pmt_in\", @col], _, 1)"),
+    ));
+    table.rows.push(RowSpec::new("nper_out").with_cell(
+        "val",
+        CellInput::formula("NPER(0.05, @table[\"pmt_in\", @col], @table[\"pv_in\", @col], _, 1)"),
+    ));
+    table.rows.push(
+        RowSpec::new("rate_out").with_cell(
+            "val",
+            CellInput::formula(
+                "RATE(@table[\"nper_in\", @col], @table[\"pmt_in\", @col], @table[\"pv_in\", @col], _, 1)",
+            ),
+        ),
+    );
+    table.rows.push(RowSpec::new("rate_skip_guess").with_cell(
+        "val",
+        CellInput::formula("RATE(@table[\"nper_in\", @col], -129.5045749654566, 1000, _, _, 0.05)"),
+    ));
+
+    let manifest = ProjectManifest {
+        model_name: "TvmNativeEmission".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("Tvm")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    assert!(compiled.errors().is_empty());
+
+    let buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(&buf)).unwrap();
+    assert!(
+        archive.index_for_name("xl/metadata.xml").is_none(),
+        "Native Excel 97+ TVM functions must not create xl/metadata.xml"
+    );
+
+    let xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    assert!(
+        !xml.contains("_xlfn.") && !xml.contains("cm=\""),
+        "TVM quintet worksheet XML must contain zero _xlfn. prefixes and zero cm attributes: {xml}"
+    );
+    for expected in [
+        "<f>PMT(0.05,B5,B7,,1)</f>",
+        "<f>PV(0.05,B5,B6,,1)</f>",
+        "<f>FV(0.05,B5,B6,,1)</f>",
+        "<f>NPER(0.05,B6,B7,,1)</f>",
+        "<f>RATE(B5,B6,B7,,1)</f>",
+        "<f>RATE(B5,-129.5045749654566,1000,,,0.05)</f>",
+    ] {
+        assert!(
+            xml.contains(expected),
+            "expected native formula tag `{expected}` in worksheet XML: {xml}"
+        );
+    }
 }
