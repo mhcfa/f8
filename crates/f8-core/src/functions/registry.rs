@@ -10,6 +10,7 @@ pub use crate::functions::typecheck::{StageAError, StaticRef};
 static STANDARD_REGISTRY: LazyLock<FunctionRegistry> = LazyLock::new(|| {
     let mut registry = FunctionRegistry::new();
     crate::functions::math::register(&mut registry);
+    crate::functions::statistical::register(&mut registry);
     crate::functions::logical::register(&mut registry);
     crate::functions::financial::register(&mut registry);
     crate::functions::lookup::register(&mut registry);
@@ -33,13 +34,13 @@ impl FunctionRegistry {
         }
     }
 
-    /// Returns a shared reference to the standard function registry populated with the 37 built-in Excel functions.
+    /// Returns a shared reference to the standard function registry populated with the 45 built-in Excel functions.
     #[must_use]
     pub fn standard_ref() -> &'static Self {
         &STANDARD_REGISTRY
     }
 
-    /// Constructs a standard function registry populated with the 37 built-in Excel functions.
+    /// Constructs a standard function registry populated with the 45 built-in Excel functions.
     #[must_use]
     pub fn standard() -> Self {
         STANDARD_REGISTRY.clone()

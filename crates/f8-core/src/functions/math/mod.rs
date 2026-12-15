@@ -5,9 +5,7 @@ pub mod rounding;
 
 use std::sync::Arc;
 
-pub use aggregation::{
-    AverageFunction, CountFunction, MaxFunction, MedianFunction, MinFunction, SumFunction,
-};
+pub use aggregation::{AverageFunction, CountFunction, MaxFunction, MinFunction, SumFunction};
 pub use basic::{AbsFunction, ExpFunction, LnFunction, ModFunction};
 pub use product::SumproductFunction;
 pub use rounding::{RoundFunction, RounddownFunction, RoundupFunction};
@@ -25,7 +23,6 @@ pub fn register(registry: &mut FunctionRegistry) {
     registry.register(Arc::new(CountFunction));
     registry.register(Arc::new(MaxFunction));
     registry.register(Arc::new(MinFunction));
-    registry.register(Arc::new(MedianFunction));
     registry.register(Arc::new(RoundFunction));
     registry.register(Arc::new(RoundupFunction));
     registry.register(Arc::new(RounddownFunction));

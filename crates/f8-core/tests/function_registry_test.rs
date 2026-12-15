@@ -713,7 +713,7 @@ fn test_bind_arguments_integration() {
 #[test]
 fn test_registry_metadata_and_iteration() {
     let registry = FunctionRegistry::standard();
-    assert_eq!(registry.len(), 37);
+    assert_eq!(registry.len(), 45);
     assert!(!registry.is_empty());
 
     let names: Vec<&str> = registry.iter().map(|(name, _)| name).collect();
@@ -729,11 +729,15 @@ fn test_registry_metadata_and_iteration() {
             "COUNT",
             "MAX",
             "MIN",
-            "MEDIAN",
             "ROUND",
             "ROUNDUP",
             "ROUNDDOWN",
             "SUMPRODUCT",
+            "MEDIAN",
+            "STDEV.S",
+            "PERCENTILE.INC",
+            "NORM.S.DIST",
+            "NORM.S.INV",
             "IF",
             "IFERROR",
             "AND",
@@ -745,6 +749,10 @@ fn test_registry_metadata_and_iteration() {
             "IRR",
             "XIRR",
             "PMT",
+            "PV",
+            "FV",
+            "NPER",
+            "RATE",
             "XLOOKUP",
             "XMATCH",
             "INDEX",
@@ -821,6 +829,14 @@ fn test_registry_metadata_and_iteration() {
         "ipmt",
         "PPMT",
         "ppmt",
+        "CUMIPMT",
+        "cumipmt",
+        "CUMPRINC",
+        "cumprinc",
+        "EFFECT",
+        "effect",
+        "NOMINAL",
+        "nominal",
         "UNKNOWN_FN",
         "unknown_fn",
     ] {
@@ -836,7 +852,7 @@ fn test_registry_metadata_and_iteration() {
     assert!(registry.get("SUM").is_some());
     assert!(registry.get("sum").is_some());
 
-    // Exhaustive ValidationPolicy matrix across all 37 standard functions
+    // Exhaustive ValidationPolicy matrix across all 45 standard functions
     let mut non_standard_count = 0usize;
     for (name, func) in registry.iter() {
         let expected_policy = match name {
