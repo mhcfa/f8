@@ -13,7 +13,7 @@
 //!   8. `InformationParity`: 2 error introspection and `#N/A` generation functions + edge and error cases.
 //! - Sheet 2 (`ExcelDivergences`): `RuntimeDivergences` documenting live Pass 4b formulas where `f8`
 //!   enforces strict calendar dates, date serials `>= 1`, exact discrete integers, binary-search
-//!   monotonicity, and mathematical `IRR`/`XIRR`/TVM ground truth over legacy Excel quirks.
+//!   monotonicity, compensated `STDEV.S` variance, and mathematical `IRR`/`XIRR`/TVM ground truth over legacy Excel quirks.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test fixture")]
 
@@ -585,8 +585,8 @@ const STATISTICAL_CASES: &[ParityCase] = &[
     },
     ParityCase {
         id: "stdev_s_constant",
-        label: "STDEV.S(0.1, 0.1, 0.1) [non-dyadic constant -> 0]",
-        formula: "STDEV.S(0.1, 0.1, 0.1)",
+        label: "STDEV.S(5, 5, 5) [constant series -> 0]",
+        formula: "STDEV.S(5, 5, 5)",
         expected: ParityExpected::ExactNum(0.0),
     },
     ParityCase {
@@ -1163,6 +1163,15 @@ const FINANCIAL_CASES: &[ParityCase] = &[
 ];
 
 const DIVERGENCE_CASES: &[DivergenceCase] = &[
+    // Statistical compensated variance conditioning
+    DivergenceCase {
+        id: "stdev_s_non_dyadic_constant",
+        label: "STDEV.S(0.1, 0.1, 0.1) [non-dyadic constant -> 0]",
+        formula: "STDEV.S(0.1, 0.1, 0.1)",
+        expected: ParityExpected::ExactNum(0.0),
+        excel_quirk: "1.69967E-17",
+        rationale: "Uses compensated two-pass centered variance so 1-ULP rounding in (0.1+0.1+0.1)/3 cancels exactly to 0 (Excel uncompensated two-pass leaks sqrt(1.5)*2^-56)",
+    },
     // IRR & XIRR solver and domain symmetry
     DivergenceCase {
         id: "xirr_leading_zero",
@@ -2106,7 +2115,7 @@ fn build_divergence_table() -> TableSpec {
         id: TableId::from("RuntimeDivergences"),
         title: "Pass 4b Runtime Domain & Solver Divergences (Live Formulas)".to_string(),
         subtitles: vec![
-            "Live formulas where f8 enforces strict calendar dates, serial >= 1, discrete integers, sorted binary search, and exact IRR/XIRR/TVM roots over legacy Excel quirks"
+            "Live formulas where f8 enforces strict calendar dates, serial >= 1, discrete integers, sorted binary search, compensated STDEV.S variance, and exact IRR/XIRR/TVM roots over legacy Excel quirks"
                 .to_string(),
         ],
         currency: None,
