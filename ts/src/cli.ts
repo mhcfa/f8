@@ -35,7 +35,7 @@ export const GUIDE_TOPICS: Readonly<Record<string, readonly [string, string]>> =
     ],
     functions: [
       "references/functions.md",
-      "37 built-in Excel functions, type/empty rules, omission syntax, errors",
+      "41 built-in Excel functions, type/empty rules, omission syntax, errors",
     ],
     audit: [
       "references/auditing-and-repair.md",

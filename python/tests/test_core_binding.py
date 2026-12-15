@@ -1,4 +1,6 @@
+import io
 import math
+import zipfile
 from pathlib import Path
 
 import f8
@@ -2027,9 +2029,8 @@ def test_scenario_21_cluster_b_aggregation_roles_sparse_slices_and_date_domains(
 
 
 def test_scenario_22_error_introspection() -> None:
-    # 1. Dotted function grammar rejected with FormulaParseError
+    # 1. Malformed dotted grammar -> FormulaParseError; retired ERROR.TYPE -> Stage A F8Error
     for bad_parse in (
-        "ERROR.TYPE(1 / 0)",
         "ERROR . TYPE(1 / 0)",
         "error.type(1 / 0)",
     ):
@@ -2039,6 +2040,14 @@ def test_scenario_22_error_introspection() -> None:
         t.add_row("bad", expr=bad_parse)
         with pytest.raises(FormulaParseError):
             m.compile()
+
+    m_retired = f8.Model(name="RetiredDottedCheck")
+    t_retired = m_retired.add_sheet("Main").add_table("T", title="Retired")
+    t_retired.add_column("c1", role="measure", header="Val")
+    t_retired.add_row("bad", expr="ERROR.TYPE(1 / 0)")
+    with pytest.raises(F8Error) as retired_exc:
+        m_retired.compile()
+    assert type(retired_exc.value) is F8Error
 
     # 2. Compile-time type error and Empty argument inside ISERROR raise F8Error
     for bad_iserror in ('ISERROR("5" + 1)', 'ISERROR(@table["n", "c1"])'):
@@ -2225,6 +2234,137 @@ def test_scenario_23_ln_exp_mod_functions() -> None:
         err_tbl.add_row("r2", cells={"c1": 2.0})
         err_tbl.add_row("empty", cells={"c1": None})
         err_tbl.add_row("target", expr=formula)
+        with pytest.raises(F8Error) as exc_info:
+            err_model.compile()
+        assert type(exc_info.value) is F8Error
+
+
+def test_scenario_24_statistical_functions_and_dotted_grammar() -> None:
+    # 1. Nominal evaluation, tails, runtime errors, canonical lowering, and OpenXML _xlfn. emission
+    ok_model = f8.Model(name="StatisticalSuiteOk")
+    ok_tbl = ok_model.add_sheet("Main").add_table("T", title="Statistical Suite")
+    ok_tbl.add_column("label", role="descriptor", header="Item")
+    ok_tbl.add_column("val", role="measure", header="Val")
+    ok_tbl.add_column("sparse", role="measure", header="Sparse")
+
+    ok_tbl.add_row("r1", cells={"label": "A", "val": 10.0, "sparse": None})
+    ok_tbl.add_row("r2", cells={"label": "B", "val": 20.0, "sparse": 42.0})
+    ok_tbl.add_row("r3", cells={"label": "C", "val": 30.0, "sparse": None})
+    ok_tbl.add_row("r4", cells={"label": "D", "val": 40.0, "sparse": None})
+
+    def add_case(row_id: str, formula: str) -> None:
+        ok_tbl.add_row(
+            row_id,
+            cells={"label": row_id, "val": f8.Cell(expr=formula), "sparse": None},
+        )
+
+    add_case("med", 'MEDIAN(@table["r1".."r4", "val"])')
+    add_case("stdev", 'STDEV.S(@table["r1".."r4", "val"])')
+    add_case("stdev_const", "STDEV.S(0.1, 0.1, 0.1)")
+    add_case("stdev_shift", "STDEV.S(1000000000001, 1000000000002, 1000000000003)")
+    add_case("pct_25", 'PERCENTILE.INC(@table["r1".."r4", "val"], 0.25)')
+    add_case("pct_sparse", 'PERCENTILE.INC(@table["r1".."r4", "sparse"], 0.5)')
+    add_case("cdf_0", "NORM.S.DIST(0, TRUE)")
+    add_case("cdf_tail", "NORM.S.DIST(-37, TRUE)")
+    add_case("cdf_flush", "NORM.S.DIST(-38, TRUE)")
+    add_case("pdf_0", "NORM.S.DIST(0, FALSE)")
+    add_case("inv_975", "NORM.S.INV(0.975)")
+    add_case("inv_half", "NORM.S.INV(0.5)")
+    add_case("inv_tail", "NORM.S.INV(1e-100)")
+    add_case("roundtrip", "NORM.S.DIST(NORM.S.INV(0.95), TRUE)")
+    add_case("stdev_single_err", "STDEV.S(5)")
+    add_case("pct_oob_err", 'PERCENTILE.INC(@table["r1".."r4", "val"], 1.5)')
+    add_case("inv_zero_err", "NORM.S.INV(0)")
+    add_case("pdf_ovf_err", "NORM.S.DIST(1e200, FALSE)")
+
+    compiled = ok_model.compile()
+
+    assert compiled.num("T", "med", "val") == 25.0
+    assert compiled.num("T", "stdev", "val") == pytest.approx(12.909944487358056, rel=1e-12)
+    assert compiled.num("T", "stdev_const", "val") == 0.0
+    assert compiled.num("T", "stdev_shift", "val") == 1.0
+    assert compiled.num("T", "pct_25", "val") == 17.5
+    assert compiled.num("T", "pct_sparse", "val") == 42.0
+    assert compiled.num("T", "cdf_0", "val") == 0.5
+    assert compiled.num("T", "cdf_tail", "val") == pytest.approx(5.7255712225239266e-300, rel=1e-12)
+    assert compiled.num("T", "cdf_flush", "val") == 0.0
+    assert compiled.num("T", "pdf_0", "val") == pytest.approx(0.3989422804014327, rel=1e-12)
+    assert compiled.num("T", "inv_975", "val") == pytest.approx(1.9599639845400536, rel=1e-14)
+    assert compiled.num("T", "inv_half", "val") == 0.0
+    assert compiled.num("T", "inv_tail", "val") == pytest.approx(-21.27345356096532, rel=1e-14)
+    assert compiled.num("T", "roundtrip", "val") == pytest.approx(0.95, rel=1e-12)
+
+    assert compiled.value("T", "stdev_single_err", "val") == "#DIV/0!"
+    assert compiled.value("T", "pct_oob_err", "val") == "#NUM!"
+    assert compiled.value("T", "inv_zero_err", "val") == "#NUM!"
+    assert compiled.value("T", "pdf_ovf_err", "val") == "#NUM!"
+
+    # Pass 6a lowered formulas in inspect_cell have NO _xlfn.
+    for row_id, prefix in (
+        ("med", "=MEDIAN("),
+        ("stdev", "=STDEV.S("),
+        ("pct_25", "=PERCENTILE.INC("),
+        ("cdf_0", "=NORM.S.DIST("),
+        ("inv_975", "=NORM.S.INV("),
+    ):
+        formula = compiled.inspect_cell("T", row_id, "val")["excel_formula"] or ""
+        assert formula.startswith(prefix), f"unexpected formula {formula}"
+        assert "_xlfn." not in formula
+
+    # Pass 6b OpenXML emission prefixes Excel 2010+ future functions and keeps MEDIAN unprefixed
+    xlsx_bytes = compiled.emit_workbook()
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
+        assert "xl/metadata.xml" not in zf.namelist()
+        sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+    for prefixed in (
+        "_xlfn.STDEV.S(",
+        "_xlfn.PERCENTILE.INC(",
+        "_xlfn.NORM.S.DIST(",
+        "_xlfn.NORM.S.INV(",
+    ):
+        assert prefixed in sheet_xml
+    assert "MEDIAN(" in sheet_xml
+    assert "_xlfn.MEDIAN" not in sheet_xml
+
+    # 2. Malformed dotted names raise FormulaParseError
+    for bad_parse in (
+        "STDEV . S(1, 2)",
+        "STDEV. S(1, 2)",
+        "STDEV .S(1, 2)",
+        "NORM..DIST(0, TRUE)",
+        "STDEV.(1)",
+        "NORM.1(0)",
+        "NORM.1A(0)",
+        "norm.s.dist(0, TRUE)",
+        "NORM.s.DIST(0, TRUE)",
+    ):
+        parse_model = f8.Model(name="BadDottedParse")
+        parse_tbl = parse_model.add_sheet("Main").add_table("T", title="Parse")
+        parse_tbl.add_column("val", role="measure", header="Val")
+        parse_tbl.add_row("bad", expr=bad_parse)
+        with pytest.raises(FormulaParseError):
+            parse_model.compile()
+
+    # 3. Strict F8Error rejections (retired ERROR.TYPE, non-Boolean, descriptors, empty, scalar)
+    for bad_formula in (
+        "ERROR.TYPE(1 / 0)",
+        "NORM.S.DIST(0, 1)",
+        'STDEV.S(@table["r1".."r2", "label"])',
+        'PERCENTILE.INC(@table["r1".."r2", "label"], 0.5)',
+        "PERCENTILE.INC(10, 0.5)",
+        'STDEV.S(@table["empty", "val"], 10)',
+        'PERCENTILE.INC(@table["empty", "val"], 0.5)',
+        'NORM.S.DIST(@table["empty", "val"], TRUE)',
+        'NORM.S.INV(@table["empty", "val"])',
+    ):
+        err_model = f8.Model(name="StatStrictErr")
+        err_tbl = err_model.add_sheet("Main").add_table("T", title="Err")
+        err_tbl.add_column("label", role="descriptor", header="Item")
+        err_tbl.add_column("val", role="measure", header="Val")
+        err_tbl.add_row("r1", cells={"label": "A", "val": 1.0})
+        err_tbl.add_row("r2", cells={"label": "B", "val": 2.0})
+        err_tbl.add_row("empty", cells={"label": "E", "val": None})
+        err_tbl.add_row("target", cells={"label": "T", "val": f8.Cell(expr=bad_formula)})
         with pytest.raises(F8Error) as exc_info:
             err_model.compile()
         assert type(exc_info.value) is F8Error

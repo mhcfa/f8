@@ -25,7 +25,7 @@ impl EvalContext for MockEvalContext {
 #[test]
 fn test_scenario_1_category_folder_modularization_and_registration() {
     let registry = FunctionRegistry::standard();
-    assert_eq!(registry.len(), 37);
+    assert_eq!(registry.len(), 41);
     for retired in [
         "SWITCH",
         "SUMIFS",
@@ -59,11 +59,15 @@ fn test_scenario_1_category_folder_modularization_and_registration() {
         ("COUNT", FunctionCategory::Math),
         ("MAX", FunctionCategory::Math),
         ("MIN", FunctionCategory::Math),
-        ("MEDIAN", FunctionCategory::Math),
         ("ROUND", FunctionCategory::Math),
         ("ROUNDUP", FunctionCategory::Math),
         ("ROUNDDOWN", FunctionCategory::Math),
         ("SUMPRODUCT", FunctionCategory::Math),
+        ("MEDIAN", FunctionCategory::Statistical),
+        ("STDEV.S", FunctionCategory::Statistical),
+        ("PERCENTILE.INC", FunctionCategory::Statistical),
+        ("NORM.S.DIST", FunctionCategory::Statistical),
+        ("NORM.S.INV", FunctionCategory::Statistical),
         ("IF", FunctionCategory::Logical),
         ("IFERROR", FunctionCategory::Logical),
         ("AND", FunctionCategory::Logical),
@@ -90,10 +94,12 @@ fn test_scenario_1_category_folder_modularization_and_registration() {
         assert_eq!(func.category(), category);
     }
 
-    // Invariant: Every FunctionCategory::Math function enforces ParamType::Number, return_type Some(Number),
+    // Invariant: Every FunctionCategory::Math function (13 total) enforces ParamType::Number, return_type Some(Number),
     // ValidationPolicy::Standard (except SUMPRODUCT), and RolePolicy::MeasureOnly on range-accepting parameters
+    let mut math_count = 0usize;
     for (name, func) in registry.iter() {
         if func.category() == FunctionCategory::Math {
+            math_count += 1;
             assert_eq!(
                 func.return_type(),
                 Some(ValueType::Number),
@@ -128,6 +134,7 @@ fn test_scenario_1_category_folder_modularization_and_registration() {
             }
         }
     }
+    assert_eq!(math_count, 13);
 }
 
 #[test]
@@ -853,102 +860,6 @@ fn test_scenario_6_sumproduct_dimension_checking_and_calculation() {
         ),
         Ok(CellValue::Error(ExcelError::Value))
     );
-}
-
-#[test]
-fn test_scenario_11_median_odd_even_ranges_and_errors() {
-    let registry = FunctionRegistry::standard();
-    let median = registry.lookup("MEDIAN").unwrap();
-    let ctx = MockEvalContext;
-
-    // 1. Odd count of numbers: [10, 50, 20] -> sorted [10, 20, 50] -> median is 20
-    let odd_range = FunctionArg::range(
-        3,
-        1,
-        vec![
-            CellValue::Number(10.0),
-            CellValue::Number(50.0),
-            CellValue::Number(20.0),
-        ],
-        ReferenceKind::Slice,
-    );
-    let res = median.evaluate(&[odd_range], &ctx).unwrap();
-    assert_eq!(res, CellValue::Number(20.0));
-
-    // 2. Even count of numbers: [10, 40, 20, 30] -> sorted [10, 20, 30, 40] -> median is (20 + 30) / 2 = 25
-    let even_range = FunctionArg::range(
-        4,
-        1,
-        vec![
-            CellValue::Number(10.0),
-            CellValue::Number(40.0),
-            CellValue::Number(20.0),
-            CellValue::Number(30.0),
-        ],
-        ReferenceKind::Slice,
-    );
-    let res = median.evaluate(&[even_range], &ctx).unwrap();
-    assert_eq!(res, CellValue::Number(25.0));
-
-    // 3. Sparse numeric slice skips Empty cells
-    let sparse_range = FunctionArg::range(
-        5,
-        1,
-        vec![
-            CellValue::Number(100.0),
-            CellValue::Empty,
-            CellValue::Number(300.0),
-            CellValue::Empty,
-            CellValue::Number(200.0),
-        ],
-        ReferenceKind::Slice,
-    );
-    let res = median.evaluate(&[sparse_range], &ctx).unwrap();
-    assert_eq!(res, CellValue::Number(200.0));
-
-    // 4. All-empty numeric slice returns #NUM! in Excel
-    let empty_range = FunctionArg::range(
-        2,
-        1,
-        vec![CellValue::Empty, CellValue::Empty],
-        ReferenceKind::Slice,
-    );
-    let res = median.evaluate(&[empty_range], &ctx).unwrap();
-    assert_eq!(res, CellValue::Error(ExcelError::Num));
-
-    // 5. Direct scalar boolean or text fails in Pass 4a with InvalidArgumentType
-    for (formula, pos, found) in [
-        ("MEDIAN(10, TRUE)", 2, ValueType::Boolean),
-        ("MEDIAN(10, \"invalid\")", 2, ValueType::Text),
-    ] {
-        assert_eq!(
-            registry.validate_expr(&Expr::parse(formula).unwrap()),
-            Err(FunctionError::Type(TypeError::InvalidArgumentType {
-                function: "MEDIAN",
-                param: "number1",
-                position: pos,
-                expected: ValueType::Number,
-                found,
-            }))
-        );
-    }
-
-    // 6. Error in range bubbles immediately
-    let error_range = FunctionArg::range(
-        2,
-        1,
-        vec![CellValue::Number(10.0), CellValue::Error(ExcelError::Ref)],
-        ReferenceKind::Slice,
-    );
-    let res = median.evaluate(&[error_range], &ctx).unwrap();
-    assert_eq!(res, CellValue::Error(ExcelError::Ref));
-
-    // 7. Too few arguments (0 args) fails in Pass 4a
-    let res_empty = registry.validate_expr(&Expr::parse("MEDIAN()").unwrap());
-    assert!(matches!(
-        res_empty,
-        Err(FunctionError::TooFewArguments { .. })
-    ));
 }
 
 #[test]

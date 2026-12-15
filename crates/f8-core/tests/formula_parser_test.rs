@@ -488,26 +488,96 @@ fn test_cluster_a1_scenario_1_grammar_strictness() {
 }
 
 #[test]
-fn test_dotted_function_name_and_criteria_syntax_rejected() {
-    // Dotted function names such as ERROR.TYPE fail in Pass 2 with UnexpectedToken('.')
-    let err_dot = Expr::parse("ERROR.TYPE(1 / 0)").unwrap_err();
+fn test_dotted_function_name_roundtrip_and_malformed_rejection() {
+    use f8_core::functions::{FunctionError, FunctionRegistry};
+
+    // Scenario 1: Contiguous dotted function names parse and round-trip losslessly
+    let valid_dotted = [
+        ("STDEV.S(T[\"r1\"..\"r4\", @col])", "STDEV.S"),
+        (
+            "PERCENTILE.INC(T[\"r1\"..\"r4\", @col], 0.25)",
+            "PERCENTILE.INC",
+        ),
+        ("NORM.S.DIST(0, TRUE)", "NORM.S.DIST"),
+        ("NORM.S.INV(0.95)", "NORM.S.INV"),
+        ("ERROR.TYPE(1 / 0)", "ERROR.TYPE"),
+    ];
+    for (formula, expected_name) in valid_dotted {
+        let parsed = Expr::parse(formula).unwrap_or_else(|e| panic!("'{formula}' must parse: {e}"));
+        let Expr::FunctionCall { ref name, .. } = parsed else {
+            panic!("expected FunctionCall for '{formula}', got {parsed:?}");
+        };
+        assert_eq!(name, expected_name);
+        let displayed = parsed.to_string();
+        assert_eq!(displayed, formula, "Display mismatch for '{formula}'");
+        assert_eq!(
+            Expr::parse(&displayed).unwrap(),
+            parsed,
+            "Round-trip AST mismatch for '{formula}'"
+        );
+    }
+
+    // Whitespace before '(' preserves symmetry with `SUM (1)`
     assert_eq!(
-        err_dot,
-        ParseError::UnexpectedToken {
-            expected: "function call '(' or table reference '['",
-            found: ".".to_string(),
-            offset: 5,
-        }
+        Expr::parse("STDEV.S (1, 2)").unwrap(),
+        Expr::parse("STDEV.S(1, 2)").unwrap()
     );
 
-    // Malformed dotted function names, bare identifiers, and retired criteria call-arg syntax fail parsing
+    // Retired ERROR.TYPE parses validly in Pass 2 and fails Stage A as UnknownFunction
+    let registry = FunctionRegistry::standard();
+    let retired_expr = Expr::parse("ERROR.TYPE(1 / 0)").unwrap();
+    assert_eq!(
+        registry.validate_expr(&retired_expr),
+        Err(FunctionError::UnknownFunction("ERROR.TYPE".into()))
+    );
+
+    // Scenario 2: Malformed dotted names with invalid segments fail with InvalidFunctionName
+    for (bad, expected_name) in [
+        ("NORM.1A(0)", "NORM.1A"),
+        ("norm.s.dist(0, TRUE)", "norm.s.dist"),
+        ("NORM.s.DIST(0, TRUE)", "NORM.s.DIST"),
+        ("error.type(1)", "error.type"),
+        ("ERROR.type(1)", "ERROR.type"),
+    ] {
+        let err = Expr::parse(bad).unwrap_err();
+        assert_eq!(
+            err,
+            ParseError::InvalidFunctionName {
+                name: expected_name.to_string(),
+                offset: 0,
+            },
+            "expected InvalidFunctionName for '{bad}'"
+        );
+        assert!(
+            err.to_string()
+                .contains("[A-Z][A-Z0-9_]*(\\.[A-Z][A-Z0-9_]*)*"),
+            "diagnostic must document dotted pattern: {err}"
+        );
+    }
+
+    // Scenario 2: Whitespace around '.', double dots, trailing dots, numeric segments, and dot-access fail with UnexpectedToken
     for bad in [
+        "STDEV . S(1)",
+        "STDEV. S(1)",
+        "STDEV .S(1)",
+        "NORM..DIST(0, TRUE)",
+        "STDEV.(1)",
+        "NORM.1(0)",
         "ERROR . TYPE(1)",
         "ERROR. TYPE(1)",
         "ERROR .TYPE(1)",
         "ERROR..TYPE(1)",
-        "error.type(1)",
-        "ERROR.type(1)",
+        "Table.row",
+    ] {
+        let err = Expr::parse(bad).unwrap_err();
+        assert!(
+            matches!(err, ParseError::UnexpectedToken { .. }),
+            "expected UnexpectedToken for '{bad}', got {err:?}"
+        );
+    }
+
+    // Bare identifiers, retired criteria call-arg syntax, and invalid string escapes fail parsing
+    for bad in [
         "> 5",
         "BLANK",
         "NOT_BLANK",

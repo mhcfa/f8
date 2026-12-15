@@ -1,15 +1,16 @@
-//! Canonical Excel calculation parity test fixture covering all 37 registered standard functions,
+//! Canonical Excel calculation parity test fixture covering all 41 registered standard functions,
 //! domain error semantics (`#DIV/0!`, `#VALUE!`, `#NUM!`, `#N/A`, `#REF!`), and calculation edge cases.
 //!
 //! Organizes tests across two worksheets:
-//! - Sheet 1 (`ParityVerification`): 7 vertical tables where live Excel matches mathematical ground truth:
+//! - Sheet 1 (`ParityVerification`): 8 vertical tables where live Excel matches mathematical ground truth:
 //!   1. `SeedData`: Independent inputs (numbers, categories, dates, cash flows, sparse cells) for ranges and lookups.
-//!   2. `MathParity`: 14 standard math and aggregation functions + edge and error cases.
-//!   3. `LogicalParity`: 6 logical, branching, and error-handling functions + edge and error cases.
-//!   4. `FinancialParity`: 5 discounting, return, and annuity functions + edge and error cases.
-//!   5. `LookupParity`: 3 modern lookup and index functions + edge and error cases.
-//!   6. `DateParity`: 7 serial date construction and decomposition functions + edge and error cases.
-//!   7. `InformationParity`: 2 error introspection and `#N/A` generation functions + edge and error cases.
+//!   2. `MathParity`: 13 standard math and aggregation functions + edge and error cases.
+//!   3. `StatisticalParity`: 5 statistical dispersion, quantile, and standard-normal distribution functions + edge and error cases.
+//!   4. `LogicalParity`: 6 logical, branching, and error-handling functions + edge and error cases.
+//!   5. `FinancialParity`: 5 discounting, return, and annuity functions + edge and error cases.
+//!   6. `LookupParity`: 3 modern lookup and index functions + edge and error cases.
+//!   7. `DateParity`: 7 serial date construction and decomposition functions + edge and error cases.
+//!   8. `InformationParity`: 2 error introspection and `#N/A` generation functions + edge and error cases.
 //! - Sheet 2 (`ExcelDivergences`): `RuntimeDivergences` documenting live Pass 4b formulas where `f8`
 //!   enforces strict calendar dates, date serials `>= 1`, exact discrete integers, binary-search
 //!   monotonicity, and mathematical `IRR`/`XIRR` ground truth over legacy Excel quirks.
@@ -94,7 +95,7 @@ struct DivergenceCase {
 }
 
 const MATH_CASES: &[ParityCase] = &[
-    // Core 14 functions
+    // Core 13 functions
     ParityCase {
         id: "abs",
         label: "ABS(-42.5)",
@@ -150,12 +151,6 @@ const MATH_CASES: &[ParityCase] = &[
         expected: ParityExpected::ExactNum(10.0),
     },
     ParityCase {
-        id: "median",
-        label: "MEDIAN(num_a) [even count]",
-        formula: "MEDIAN(SeedData[\"r1\"..\"r4\", \"num_a\"])",
-        expected: ParityExpected::ApproxNum(25.0),
-    },
-    ParityCase {
         id: "round",
         label: "ROUND(123.456, 2)",
         formula: "ROUND(123.456, 2)",
@@ -180,12 +175,6 @@ const MATH_CASES: &[ParityCase] = &[
         expected: ParityExpected::ExactNum(400.0),
     },
     // Edge cases
-    ParityCase {
-        id: "median_odd_edge",
-        label: "MEDIAN(r1..r3) [odd count]",
-        formula: "MEDIAN(SeedData[\"r1\"..\"r3\", \"num_a\"])",
-        expected: ParityExpected::ExactNum(20.0),
-    },
     ParityCase {
         id: "sum_all_null",
         label: "SUM(all_null) [sparse all-null slice -> 0]",
@@ -506,12 +495,6 @@ const MATH_CASES: &[ParityCase] = &[
         expected: ParityExpected::Error(ExcelError::Num),
     },
     ParityCase {
-        id: "median_empty_err",
-        label: "MEDIAN(all_null) [no numeric cells -> #NUM!]",
-        formula: "MEDIAN(SeedData[\"r1\"..\"r4\", \"all_null\"])",
-        expected: ParityExpected::Error(ExcelError::Num),
-    },
-    ParityCase {
         id: "roundup_overflow_neg309_err",
         label: "ROUNDUP(1, -309) [10^309 overflow -> #NUM!]",
         formula: "ROUNDUP(1, -309)",
@@ -557,6 +540,228 @@ const MATH_CASES: &[ParityCase] = &[
         id: "mod_huge_quotient_err",
         label: "MOD(1e20, 3) [huge quotient -> #NUM!]",
         formula: "MOD(1e20, 3)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+];
+
+const STATISTICAL_CASES: &[ParityCase] = &[
+    // Core 5 functions
+    ParityCase {
+        id: "median",
+        label: "MEDIAN(num_a) [even count]",
+        formula: "MEDIAN(SeedData[\"r1\"..\"r4\", \"num_a\"])",
+        expected: ParityExpected::ApproxNum(25.0),
+    },
+    ParityCase {
+        id: "stdev_s",
+        label: "STDEV.S(num_a)",
+        formula: "STDEV.S(SeedData[\"r1\"..\"r4\", \"num_a\"])",
+        expected: ParityExpected::ApproxNum(12.909_944_487_358_056),
+    },
+    ParityCase {
+        id: "percentile_inc",
+        label: "PERCENTILE.INC(num_a, 0.25)",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 0.25)",
+        expected: ParityExpected::ExactNum(17.5),
+    },
+    ParityCase {
+        id: "norm_s_dist",
+        label: "NORM.S.DIST(1.95996398454005, TRUE)",
+        formula: "NORM.S.DIST(1.95996398454005, TRUE)",
+        expected: ParityExpected::ApproxNum(0.974_999_999_999_999_8),
+    },
+    ParityCase {
+        id: "norm_s_inv",
+        label: "NORM.S.INV(0.975)",
+        formula: "NORM.S.INV(0.975)",
+        expected: ParityExpected::ApproxNum(1.959_963_984_540_053_6),
+    },
+    // Edge cases
+    ParityCase {
+        id: "median_odd_edge",
+        label: "MEDIAN(r1..r3) [odd count]",
+        formula: "MEDIAN(SeedData[\"r1\"..\"r3\", \"num_a\"])",
+        expected: ParityExpected::ExactNum(20.0),
+    },
+    ParityCase {
+        id: "stdev_s_constant",
+        label: "STDEV.S(0.1, 0.1, 0.1) [non-dyadic constant -> 0]",
+        formula: "STDEV.S(0.1, 0.1, 0.1)",
+        expected: ParityExpected::ExactNum(0.0),
+    },
+    ParityCase {
+        id: "stdev_s_shifted",
+        label: "STDEV.S(1e12+{1,2,3}) [shifted cancellation immunity -> 1]",
+        formula: "STDEV.S(1000000000001, 1000000000002, 1000000000003)",
+        expected: ParityExpected::ExactNum(1.0),
+    },
+    ParityCase {
+        id: "stdev_s_sparse",
+        label: "STDEV.S(sparse) [skips nulls -> sqrt(200)]",
+        formula: "STDEV.S(SeedData[\"r1\"..\"r4\", \"sparse\"])",
+        expected: ParityExpected::ApproxNum(14.142_135_623_730_951),
+    },
+    ParityCase {
+        id: "percentile_inc_k0",
+        label: "PERCENTILE.INC(num_a, 0) [exact min -> 10]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 0)",
+        expected: ParityExpected::ExactNum(10.0),
+    },
+    ParityCase {
+        id: "percentile_inc_k1",
+        label: "PERCENTILE.INC(num_a, 1) [exact max -> 40]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 1)",
+        expected: ParityExpected::ExactNum(40.0),
+    },
+    ParityCase {
+        id: "percentile_inc_k75",
+        label: "PERCENTILE.INC(num_a, 0.75) [upper quartile -> 32.5]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 0.75)",
+        expected: ParityExpected::ExactNum(32.5),
+    },
+    ParityCase {
+        id: "percentile_inc_sparse",
+        label: "PERCENTILE.INC(sparse, 0.25) [skips nulls -> 5]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"sparse\"], 0.25)",
+        expected: ParityExpected::ExactNum(5.0),
+    },
+    ParityCase {
+        id: "norm_s_dist_zero_cdf",
+        label: "NORM.S.DIST(0, TRUE) [exact midpoint -> 0.5]",
+        formula: "NORM.S.DIST(0, TRUE)",
+        expected: ParityExpected::ExactNum(0.5),
+    },
+    ParityCase {
+        id: "norm_s_dist_neg5_cdf",
+        label: "NORM.S.DIST(-5, TRUE) [5-sigma lower tail]",
+        formula: "NORM.S.DIST(-5, TRUE)",
+        expected: ParityExpected::ApproxNum(2.866_515_718_791_933_3e-7),
+    },
+    ParityCase {
+        id: "norm_s_dist_neg20_cdf",
+        label: "NORM.S.DIST(-20, TRUE) [20-sigma lower tail]",
+        formula: "NORM.S.DIST(-20, TRUE)",
+        expected: ParityExpected::ApproxNum(2.753_624_118_606_156e-89),
+    },
+    ParityCase {
+        id: "norm_s_dist_pos8_cdf",
+        label: "NORM.S.DIST(8, TRUE) [upper tail near 1]",
+        formula: "NORM.S.DIST(8, TRUE)",
+        expected: ParityExpected::ApproxNum(0.999_999_999_999_999_3),
+    },
+    ParityCase {
+        id: "norm_s_dist_pos10_cdf",
+        label: "NORM.S.DIST(10, TRUE) [upper saturation -> 1]",
+        formula: "NORM.S.DIST(10, TRUE)",
+        expected: ParityExpected::ExactNum(1.0),
+    },
+    ParityCase {
+        id: "norm_s_dist_zero_pdf",
+        label: "NORM.S.DIST(0, FALSE) [standard normal peak PDF]",
+        formula: "NORM.S.DIST(0, FALSE)",
+        expected: ParityExpected::ApproxNum(0.398_942_280_401_432_7),
+    },
+    ParityCase {
+        id: "norm_s_dist_one_pdf",
+        label: "NORM.S.DIST(1, FALSE) [1-sigma PDF]",
+        formula: "NORM.S.DIST(1, FALSE)",
+        expected: ParityExpected::ApproxNum(0.241_970_724_519_143_37),
+    },
+    ParityCase {
+        id: "norm_s_dist_neg10_pdf",
+        label: "NORM.S.DIST(-10, FALSE) [10-sigma tail PDF]",
+        formula: "NORM.S.DIST(-10, FALSE)",
+        expected: ParityExpected::ApproxNum(7.694_598_626_706_42e-23),
+    },
+    ParityCase {
+        id: "norm_s_inv_half",
+        label: "NORM.S.INV(0.5) [exact midpoint -> 0]",
+        formula: "NORM.S.INV(0.5)",
+        expected: ParityExpected::ExactNum(0.0),
+    },
+    ParityCase {
+        id: "norm_s_inv_025",
+        label: "NORM.S.INV(0.025) [lower 2.5% quantile]",
+        formula: "NORM.S.INV(0.025)",
+        expected: ParityExpected::ApproxNum(-1.959_963_984_540_053_8),
+    },
+    ParityCase {
+        id: "norm_s_inv_tail_1e10",
+        label: "NORM.S.INV(1e-10) [intermediate tail]",
+        formula: "NORM.S.INV(1e-10)",
+        expected: ParityExpected::ApproxNum(-6.361_340_902_404_056),
+    },
+    ParityCase {
+        id: "norm_s_inv_tail_1e100",
+        label: "NORM.S.INV(1e-100) [extreme tail]",
+        formula: "NORM.S.INV(1e-100)",
+        expected: ParityExpected::ApproxNum(-21.273_453_560_965_32),
+    },
+    // Error cases
+    ParityCase {
+        id: "median_empty_err",
+        label: "MEDIAN(all_null) [no numeric cells -> #NUM!]",
+        formula: "MEDIAN(SeedData[\"r1\"..\"r4\", \"all_null\"])",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "stdev_s_single_err",
+        label: "STDEV.S(5) [fewer than 2 values -> #DIV/0!]",
+        formula: "STDEV.S(5)",
+        expected: ParityExpected::Error(ExcelError::Div0),
+    },
+    ParityCase {
+        id: "stdev_s_empty_err",
+        label: "STDEV.S(all_null) [no numeric cells -> #DIV/0!]",
+        formula: "STDEV.S(SeedData[\"r1\"..\"r4\", \"all_null\"])",
+        expected: ParityExpected::Error(ExcelError::Div0),
+    },
+    ParityCase {
+        id: "percentile_inc_empty_err",
+        label: "PERCENTILE.INC(all_null, 0.5) [no numeric cells -> #NUM!]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"all_null\"], 0.5)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "percentile_inc_k_neg_err",
+        label: "PERCENTILE.INC(num_a, -0.1) [k < 0 -> #NUM!]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], -0.1)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "percentile_inc_k_gt1_err",
+        label: "PERCENTILE.INC(num_a, 1.1) [k > 1 -> #NUM!]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"num_a\"], 1.1)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "percentile_inc_empty_div0_err",
+        label: "PERCENTILE.INC(all_null, 1 / 0) [error beats #NUM! -> #DIV/0!]",
+        formula: "PERCENTILE.INC(SeedData[\"r1\"..\"r4\", \"all_null\"], 1 / 0)",
+        expected: ParityExpected::Error(ExcelError::Div0),
+    },
+    ParityCase {
+        id: "norm_s_dist_pdf_overflow_err",
+        label: "NORM.S.DIST(1e200, FALSE) [z^2 overflow -> #NUM!]",
+        formula: "NORM.S.DIST(1e200, FALSE)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "norm_s_inv_zero_err",
+        label: "NORM.S.INV(0) [p <= 0 -> #NUM!]",
+        formula: "NORM.S.INV(0)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "norm_s_inv_one_err",
+        label: "NORM.S.INV(1) [p >= 1 -> #NUM!]",
+        formula: "NORM.S.INV(1)",
+        expected: ParityExpected::Error(ExcelError::Num),
+    },
+    ParityCase {
+        id: "norm_s_inv_neg_err",
+        label: "NORM.S.INV(-0.5) [p <= 0 -> #NUM!]",
+        formula: "NORM.S.INV(-0.5)",
         expected: ParityExpected::Error(ExcelError::Num),
     },
 ];
@@ -1507,9 +1712,15 @@ const INFORMATION_CASES: &[ParityCase] = &[
 const PARITY_GROUPS: &[ParityGroup] = &[
     ParityGroup {
         table_id: "MathParity",
-        title: "Math & Aggregation Functions (14 Functions + Edge & Error Cases)",
-        subtitle: "ABS, LN, EXP, MOD, SUM, AVERAGE, COUNT, MAX, MIN, MEDIAN, ROUND, ROUNDUP, ROUNDDOWN, SUMPRODUCT",
+        title: "Math & Aggregation Functions (13 Functions + Edge & Error Cases)",
+        subtitle: "ABS, LN, EXP, MOD, SUM, AVERAGE, COUNT, MAX, MIN, ROUND, ROUNDUP, ROUNDDOWN, SUMPRODUCT",
         cases: MATH_CASES,
+    },
+    ParityGroup {
+        table_id: "StatisticalParity",
+        title: "Statistical & Distribution Functions (5 Functions + Edge & Error Cases)",
+        subtitle: "MEDIAN, STDEV.S, PERCENTILE.INC, NORM.S.DIST, NORM.S.INV",
+        cases: STATISTICAL_CASES,
     },
     ParityGroup {
         table_id: "LogicalParity",
@@ -1610,7 +1821,7 @@ fn build_divergence_table() -> TableSpec {
     }
 }
 
-/// Constructs the complete 37-function Excel parity verification model with pinned ground-truth constants.
+/// Constructs the complete 41-function Excel parity verification model with pinned ground-truth constants.
 #[must_use]
 pub fn build_parity_model() -> (ProjectManifest, Vec<TableSpec>) {
     let mut sheet_tables = Vec::with_capacity(1 + PARITY_GROUPS.len());

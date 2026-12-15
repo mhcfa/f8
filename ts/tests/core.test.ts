@@ -2607,17 +2607,30 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
       expect(compiled.value("T", "xmatch_bad_mode", "c1")).toBe("#VALUE!")
     })
 
-    it("(n) rejects dotted function names and evaluates ISERROR error introspection", () => {
-      for (const badParse of [
-        "ERROR.TYPE(1 / 0)",
-        "ERROR . TYPE(1 / 0)",
-        "error.type(1 / 0)",
-      ]) {
+    it("(n) rejects malformed dotted names, retired ERROR.TYPE, and evaluates ISERROR error introspection", () => {
+      for (const badParse of ["ERROR . TYPE(1 / 0)", "error.type(1 / 0)"]) {
         const m = new Model({ name: "ParseCheck" })
         const t = m.addSheet("Main").addTable("T", "Parse")
         t.addColumn("c1", { role: "measure", header: "Val" })
         t.addRow("bad", { expr: badParse })
         expect(() => m.compile()).toThrow(FormulaParseError)
+      }
+
+      {
+        const mRetired = new Model({ name: "RetiredDottedCheck" })
+        const tRetired = mRetired.addSheet("Main").addTable("T", "Retired")
+        tRetired.addColumn("c1", { role: "measure", header: "Val" })
+        tRetired.addRow("bad", { expr: "ERROR.TYPE(1 / 0)" })
+        let caught: unknown
+        try {
+          mRetired.compile()
+        } catch (err: unknown) {
+          caught = err
+        }
+        expect(caught).toBeInstanceOf(F8Error)
+        expect(
+          caught instanceof F8Error && caught.constructor === F8Error
+        ).toBe(true)
       }
 
       for (const badIserror of [
@@ -2838,6 +2851,158 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
         errTbl.addRow("r2", { cells: { c1: 2 } })
         errTbl.addRow("empty", { cells: { c1: null } })
         errTbl.addRow("target", { expr: formula })
+        let caught: unknown
+        try {
+          errModel.compile()
+        } catch (err: unknown) {
+          caught = err
+        }
+        expect(caught).toBeInstanceOf(F8Error)
+        expect(
+          caught instanceof F8Error && caught.constructor === F8Error
+        ).toBe(true)
+      }
+    })
+
+    it("(s) evaluates statistical functions (MEDIAN, STDEV.S, PERCENTILE.INC, NORM.S.DIST, NORM.S.INV), dotted grammar, and strict errors", () => {
+      const okModel = new Model({ name: "StatisticalSuiteOk" })
+      const okTbl = okModel.addSheet("Main").addTable("T", "Statistical Suite")
+      okTbl.addColumn("label", { role: "descriptor", header: "Item" })
+      okTbl.addColumn("val", { role: "measure", header: "Val" })
+      okTbl.addColumn("sparse", { role: "measure", header: "Sparse" })
+
+      okTbl.addRow("r1", { cells: { label: "A", val: 10, sparse: null } })
+      okTbl.addRow("r2", { cells: { label: "B", val: 20, sparse: 42 } })
+      okTbl.addRow("r3", { cells: { label: "C", val: 30, sparse: null } })
+      okTbl.addRow("r4", { cells: { label: "D", val: 40, sparse: null } })
+
+      const addCase = (rowId: string, formula: string): void => {
+        okTbl.addRow(rowId, {
+          cells: {
+            label: rowId,
+            val: new Cell({ expr: formula }),
+            sparse: null,
+          },
+        })
+      }
+
+      addCase("med", 'MEDIAN(@table["r1".."r4", "val"])')
+      addCase("stdev", 'STDEV.S(@table["r1".."r4", "val"])')
+      addCase("stdev_const", "STDEV.S(0.1, 0.1, 0.1)")
+      addCase(
+        "stdev_shift",
+        "STDEV.S(1000000000001, 1000000000002, 1000000000003)"
+      )
+      addCase("pct_25", 'PERCENTILE.INC(@table["r1".."r4", "val"], 0.25)')
+      addCase("pct_sparse", 'PERCENTILE.INC(@table["r1".."r4", "sparse"], 0.5)')
+      addCase("cdf_0", "NORM.S.DIST(0, TRUE)")
+      addCase("cdf_tail", "NORM.S.DIST(-37, TRUE)")
+      addCase("cdf_flush", "NORM.S.DIST(-38, TRUE)")
+      addCase("pdf_0", "NORM.S.DIST(0, FALSE)")
+      addCase("inv_975", "NORM.S.INV(0.975)")
+      addCase("inv_half", "NORM.S.INV(0.5)")
+      addCase("inv_tail", "NORM.S.INV(1e-100)")
+      addCase("roundtrip", "NORM.S.DIST(NORM.S.INV(0.95), TRUE)")
+      addCase("stdev_single_err", "STDEV.S(5)")
+      addCase("pct_oob_err", 'PERCENTILE.INC(@table["r1".."r4", "val"], 1.5)')
+      addCase("inv_zero_err", "NORM.S.INV(0)")
+      addCase("pdf_ovf_err", "NORM.S.DIST(1e200, FALSE)")
+
+      const compiled = okModel.compile()
+
+      expect(compiled.num("T", "med", "val")).toBe(25)
+      expect(compiled.num("T", "stdev", "val")).toBeCloseTo(
+        12.909944487358056,
+        12
+      )
+      expect(compiled.num("T", "stdev_const", "val")).toBe(0)
+      expect(compiled.num("T", "stdev_shift", "val")).toBe(1)
+      expect(compiled.num("T", "pct_25", "val")).toBe(17.5)
+      expect(compiled.num("T", "pct_sparse", "val")).toBe(42)
+      expect(compiled.num("T", "cdf_0", "val")).toBe(0.5)
+      const tailVal = compiled.num("T", "cdf_tail", "val")
+      expect(
+        Math.abs(tailVal - 5.7255712225239266e-300) / 5.7255712225239266e-300
+      ).toBeLessThan(1e-12)
+      expect(compiled.num("T", "cdf_flush", "val")).toBe(0)
+      expect(compiled.num("T", "pdf_0", "val")).toBeCloseTo(
+        0.3989422804014327,
+        12
+      )
+      expect(compiled.num("T", "inv_975", "val")).toBeCloseTo(
+        1.9599639845400536,
+        12
+      )
+      expect(compiled.num("T", "inv_half", "val")).toBe(0)
+      expect(compiled.num("T", "inv_tail", "val")).toBeCloseTo(
+        -21.27345356096532,
+        12
+      )
+      expect(compiled.num("T", "roundtrip", "val")).toBeCloseTo(0.95, 12)
+
+      expect(compiled.value("T", "stdev_single_err", "val")).toBe("#DIV/0!")
+      expect(compiled.value("T", "pct_oob_err", "val")).toBe("#NUM!")
+      expect(compiled.value("T", "inv_zero_err", "val")).toBe("#NUM!")
+      expect(compiled.value("T", "pdf_ovf_err", "val")).toBe("#NUM!")
+
+      for (const [rowId, prefix] of [
+        ["med", "=MEDIAN("],
+        ["stdev", "=STDEV.S("],
+        ["pct_25", "=PERCENTILE.INC("],
+        ["cdf_0", "=NORM.S.DIST("],
+        ["inv_975", "=NORM.S.INV("],
+      ] as const) {
+        const formula =
+          compiled.inspectCell("T", rowId, "val").excelFormula ?? ""
+        expect(formula.startsWith(prefix)).toBe(true)
+        expect(formula).not.toContain("_xlfn.")
+      }
+
+      const xlsxBytes = compiled.emitWorkbook()
+      expect(xlsxBytes.slice(0, 4)).toEqual(
+        new Uint8Array([0x50, 0x4b, 0x03, 0x04])
+      )
+      compiled.dispose()
+
+      for (const badParse of [
+        "STDEV . S(1, 2)",
+        "STDEV. S(1, 2)",
+        "STDEV .S(1, 2)",
+        "NORM..DIST(0, TRUE)",
+        "STDEV.(1)",
+        "NORM.1(0)",
+        "NORM.1A(0)",
+        "norm.s.dist(0, TRUE)",
+        "NORM.s.DIST(0, TRUE)",
+      ]) {
+        const parseModel = new Model({ name: "BadDottedParse" })
+        const parseTbl = parseModel.addSheet("Main").addTable("T", "Parse")
+        parseTbl.addColumn("val", { role: "measure", header: "Val" })
+        parseTbl.addRow("bad", { expr: badParse })
+        expect(() => parseModel.compile()).toThrow(FormulaParseError)
+      }
+
+      for (const badFormula of [
+        "ERROR.TYPE(1 / 0)",
+        "NORM.S.DIST(0, 1)",
+        'STDEV.S(@table["r1".."r2", "label"])',
+        'PERCENTILE.INC(@table["r1".."r2", "label"], 0.5)',
+        "PERCENTILE.INC(10, 0.5)",
+        'STDEV.S(@table["empty", "val"], 10)',
+        'PERCENTILE.INC(@table["empty", "val"], 0.5)',
+        'NORM.S.DIST(@table["empty", "val"], TRUE)',
+        'NORM.S.INV(@table["empty", "val"])',
+      ]) {
+        const errModel = new Model({ name: "StatStrictErr" })
+        const errTbl = errModel.addSheet("Main").addTable("T", "Err")
+        errTbl.addColumn("label", { role: "descriptor", header: "Item" })
+        errTbl.addColumn("val", { role: "measure", header: "Val" })
+        errTbl.addRow("r1", { cells: { label: "A", val: 1 } })
+        errTbl.addRow("r2", { cells: { label: "B", val: 2 } })
+        errTbl.addRow("empty", { cells: { label: "E", val: null } })
+        errTbl.addRow("target", {
+          cells: { label: "T", val: new Cell({ expr: badFormula }) },
+        })
         let caught: unknown
         try {
           errModel.compile()

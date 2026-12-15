@@ -16,7 +16,7 @@ indexmap = { version = "2.7", features = ["serde"] }
 petgraph = "0.8.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
-rust_xlsxwriter = "0.102"
+rust_xlsxwriter = { version = "0.102", features = ["zmij"] }
 thiserror = "2.0"
 unicode-width = { version = "0.2", default-features = false }
 zip = { version = "9.6", default-features = false }

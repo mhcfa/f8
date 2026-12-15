@@ -1788,6 +1788,46 @@ fn test_ln_exp_mod_native_lowering() {
 }
 
 #[test]
+fn test_statistical_dotted_functions_canonical_lowering() {
+    let (manifest, tables) = create_comprehensive_model();
+    let theme = Theme::corporate_navy();
+    let (symbol_table, grid) = ir::expand_workbook(&manifest, &tables).unwrap();
+    let layout_map = LayoutPlanner::plan(&manifest, &tables, &grid, &theme, None).unwrap();
+    let origin = CellId::new("IncomeStatement", "gross_profit", "2024E");
+
+    let cases = [
+        (
+            "MEDIAN(IncomeStatement[\"revenue\", \"2024E\"..\"2027E\"])",
+            "=MEDIAN($C$6:$F$6)",
+        ),
+        (
+            "STDEV.S(IncomeStatement[\"revenue\", \"2024E\"..\"2027E\"])",
+            "=STDEV.S($C$6:$F$6)",
+        ),
+        (
+            "PERCENTILE.INC(IncomeStatement[\"revenue\", \"2024E\"..\"2027E\"], 0.25)",
+            "=PERCENTILE.INC($C$6:$F$6,0.25)",
+        ),
+        (
+            "NORM.S.DIST(IncomeStatement[\"cogs\", @col] / 100, TRUE)",
+            "=NORM.S.DIST(C7/100,TRUE)",
+        ),
+        ("NORM.S.INV(0.95)", "=NORM.S.INV(0.95)"),
+    ];
+
+    for (formula, expected_excel) in cases {
+        let expr = Expr::parse(formula).unwrap();
+        let lowered = FormulaLowerer::lower_cell(&origin, &expr, &symbol_table, &layout_map)
+            .unwrap_or_else(|e| panic!("lowering failed on '{formula}': {e}"));
+        assert_eq!(lowered, expected_excel, "mismatch on '{formula}'");
+        assert!(
+            !lowered.contains("_xlfn."),
+            "Pass 6a canonical lowering must not emit _xlfn. prefix: {lowered}"
+        );
+    }
+}
+
+#[test]
 fn test_grid_layout_scenario_8_formula_lowering_and_vertical_descriptor_lookup_parity() {
     use f8_core::SheetLayoutSpec;
     use f8_core::compiler::Compiler;
