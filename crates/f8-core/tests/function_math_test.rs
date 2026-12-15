@@ -25,7 +25,7 @@ impl EvalContext for MockEvalContext {
 #[test]
 fn test_scenario_1_category_folder_modularization_and_registration() {
     let registry = FunctionRegistry::standard();
-    assert_eq!(registry.len(), 41);
+    assert_eq!(registry.len(), 45);
     for retired in [
         "SWITCH",
         "SUMIFS",

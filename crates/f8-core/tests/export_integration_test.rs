@@ -219,7 +219,7 @@ fn test_models_emit_in_memory() {
         "Expected thin border in styles.xml"
     );
 
-    // 5. Excel Parity Verification Suite (All 41 Standard Functions + Edge & Error Cases)
+    // 5. Excel Parity Verification Suite (All 45 Standard Functions + Edge & Error Cases)
     let (parity_manifest, parity_tables) = fixtures::parity_suite::build_parity_model();
     assert_eq!(parity_manifest.sheets.len(), 2);
     assert_eq!(parity_manifest.sheets[0].name, "ParityVerification");
@@ -389,6 +389,25 @@ fn test_models_emit_in_memory() {
         cached_sheet_xml.contains("MEDIAN(") && !cached_sheet_xml.contains("_xlfn.MEDIAN"),
         "MEDIAN must remain unprefixed in OpenXML worksheet XML"
     );
+    for tvm_fn in ["PMT", "PV", "FV", "NPER", "RATE"] {
+        let open_tag = format!("<f>{tvm_fn}(");
+        let pos = cached_sheet_xml
+            .find(&open_tag)
+            .unwrap_or_else(|| panic!("TVM formula {open_tag} must be present in parity sheet"));
+        let cell_start = cached_sheet_xml[..pos]
+            .rfind("<c ")
+            .expect("enclosing <c> tag");
+        let cell_open = &cached_sheet_xml[cell_start..pos];
+        assert!(
+            !cell_open.contains("cm=\""),
+            "Native TVM function {tvm_fn} must not emit dynamic-array cm attribute: {cell_open}"
+        );
+        let xlfn_name = format!("_xlfn.{tvm_fn}");
+        assert!(
+            !cached_sheet_xml.contains(&xlfn_name),
+            "Native Excel 97+ TVM function {tvm_fn} must not emit _xlfn. prefix"
+        );
+    }
 
     // 6. Institutional Public Trading Comparables Model
     let (tc_manifest, tc_tables) = fixtures::trading_comps::build_trading_comps_model();
@@ -705,7 +724,7 @@ fn test_export_xlsx_to_disk() {
 
     let (parity_manifest, parity_tables) = fixtures::parity_suite::build_parity_model();
     let parity_options = EmissionOptions {
-        title: Some("Excel Parity Verification Suite (All 41 Functions)".to_string()),
+        title: Some("Excel Parity Verification Suite (All 45 Functions)".to_string()),
         author: Some("f8 Parity Engine".to_string()),
         values_only: false,
         omit_formula_cache: true,

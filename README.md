@@ -21,7 +21,7 @@ Excel is still the non-negotiable deliverable across finance, but today's ways o
 - **Semantic 2D modeling:** Write formulas using readable names (`PPE["end_balance", col.prev]`). `f8` handles the grid layout and compiles your logic into native Excel A1 formulas.
 - **Compiler-enforced rigor:** A 6-pass Rust compiler checks types, shapes, grid completeness (no forgotten cells or formula overlaps), and blocks circular references via Tarjan cycle detection.
 - **Closed-loop verification:** Evaluates every formula in memory in milliseconds, so your AI agent knows what went wrong immediately.
-- **Verified Excel parity:** Matches Excel across all 41 supported functions, including error propagation and the 1900 leap-day quirk. Our uncached [parity workbook](https://github.com/mhcfa/f8/releases/latest/download/excel_parity_verification.xlsx) lets Excel recalculate and grade every test case itself when you open it.
+- **Verified Excel parity:** Matches Excel across all 45 supported functions, including error propagation and the 1900 leap-day quirk. Our uncached [parity workbook](https://github.com/mhcfa/f8/releases/latest/download/excel_parity_verification.xlsx) lets Excel recalculate and grade every test case itself when you open it.
 
 ## Who is f8 for
 

@@ -1,6 +1,6 @@
 # Function Reference
 
-Authoritative call, typing, empty-cell, and `_` omission rules, runtime Excel errors, all 41 built-in functions (`f8`-specific constraints and Excel deltas), composition patterns for omitted functions, lookup modes, and `YEARFRAC` bases.
+Authoritative call, typing, empty-cell, and `_` omission rules, runtime Excel errors, all 45 built-in functions (`f8`-specific constraints and Excel deltas), composition patterns for omitted functions, lookup modes, and `YEARFRAC` bases.
 
 ## 1. Call, Typing, Empty, Omission (`_`), and Error Rules
 
@@ -10,12 +10,12 @@ Authoritative call, typing, empty-cell, and `_` omission rules, runtime Excel er
   - Role & empty policy: Numeric/statistical/financial aggregations (`SUM`, `AVERAGE`, `MIN`, `MAX`, `MEDIAN`, `STDEV.S`, `PERCENTILE.INC`, `COUNT`, `SUMPRODUCT`, `NPV`, `IRR`, `XNPV`, `XIRR`) reject `descriptor` columns, `Text`, and `Boolean`. Scalar args and single-cell (non-slice) refs reject empty across all functions; `NPV`/`IRR`/`XNPV`/`XIRR` also reject empty cells inside `start..end` slices (use explicit `0.0`), while math/statistical/logical aggregations (`SUM`, `AVERAGE`, `MIN`, `MAX`, `MEDIAN`, `STDEV.S`, `PERCENTILE.INC`, `COUNT`, `SUMPRODUCT`, `AND`, `OR`) skip sparse empty cells inside syntactic `start..end` slices.
   - Monomorphic branches: Result arms of `IF`, `CHOOSE`, `IFERROR`, and `XLOOKUP` (`return_array` + `if_not_found`) must unify to one scalar type (evaluated arms cannot be empty). `NA()` acts as a polymorphic bottom (`#N/A`) unifying with any arm type; runtime-error formulas preserve their static type downstream.
   - Range-only slots & geometry: No syntactic `start..end` slices in scalar contexts. Range-only slots (`COUNT`, `SUMPRODUCT`, `PERCENTILE.INC` `array`, `XLOOKUP`/`XMATCH`/`INDEX` arrays, `IRR`/`XNPV`/`XIRR` series) require `Table[...]` refs. `SUMPRODUCT`/`XLOOKUP` require matching `(rows, cols)`; `XNPV`/`XIRR` require equal-length 1D ranges; `XLOOKUP`/`XMATCH`/`XNPV`/`XIRR` require 1D ranges; 2D `INDEX` requires `col_num`. Lookup/index arrays must be type-homogeneous (`lookup_value` must statically match `lookup_array` type) and reject empty keys, single-cell (non-slice) empty refs, and selected empty return elements.
-- Argument omission (`_`): Skips intermediate optional parameters when followed by an explicit argument (`PMT(r, n, pv, _, 1)`, `XLOOKUP(k, look, ret, _, -1)`, `XLOOKUP(k, look, ret, _, _, -1)`), binding to the parameter default (or omitted lazy `if_not_found` -> `#N/A`) and lowering to `,,`. Omitting required or trailing optionals with `_` throws `F8Error`; drop trailing optionals directly.
+- Argument omission (`_`): Skips intermediate optional parameters when followed by an explicit argument (`PMT(r, n, pv, _, 1)`, `RATE(n, pmt, pv, _, _, 0.05)`, `XLOOKUP(k, look, ret, _, -1)`, `XLOOKUP(k, look, ret, _, _, -1)`), binding to the parameter default (or omitted lazy `if_not_found` -> `#N/A`) and lowering to `,,`. Omitting required or trailing optionals with `_` throws `F8Error`; drop trailing optionals directly.
 - Runtime Excel errors (stored as cell values; propagate unless handled by `IFERROR` or inspected by `ISERROR`):
-  - `#DIV/0!`: `x / 0`, `0 ^ -k`, `MOD(x, 0)`, all-empty `AVERAGE` slice, `< 2` numbers in `STDEV.S`, `NPV` `rate = -1.0`.
+  - `#DIV/0!`: `x / 0`, `0 ^ -k`, `MOD(x, 0)`, all-empty `AVERAGE` slice, `< 2` numbers in `STDEV.S`, `NPV` `rate = -1.0`, `NPER` at `rate = 0, pmt = 0`.
   - `#VALUE!`: `CHOOSE` `index_num` outside `1..=N`, all-empty `AND`/`OR` slice, unsupported `XLOOKUP`/`XMATCH` `match_mode`/`search_mode` (including wildcard `2`), empty/unsorted binary-search `lookup_array` (error cells in binary-search arrays bubble their error).
   - `#REF!`: Out-of-bounds `INDEX` `row_num` or `col_num`.
-  - `#NUM!`: Overflow/`NaN`/`Inf`, `0 ^ 0`, negative base with fractional exponent, `LN(<= 0)`, `EXP` overflow (`> ~709.78`), `MOD` with `|number / divisor| > 2^53 - 1`, non-integer at discrete integer params (`ROUND*` `num_digits`, `CHOOSE`/`INDEX` indices, lookup modes, `DATE`/`EDATE`/`EOMONTH`/`YEARFRAC`/`PMT` integer params), invalid `DATE` (outside `1900..=9999`, 2-digit years, rollovers), date serials outside `1..=2958465` (including `0`), invalid `PMT` `type`/`rate <= -1`/`nper = 0`, `YEARFRAC` `basis` outside `0..=4`, all-empty `MEDIAN`/`PERCENTILE.INC`, `PERCENTILE.INC` `k` outside `[0, 1]`, `NORM.S.DIST` PDF `z^2` overflow, `NORM.S.INV` `probability` outside `(0, 1)`, `IRR`/`XIRR`/`XNPV` domain/convergence errors, `EDATE`/`EOMONTH` stepping outside `1900..=9999`.
+  - `#NUM!`: Overflow/`NaN`/`Inf`, `0 ^ 0`, negative base with fractional exponent, `LN(<= 0)`, `EXP` overflow (`> ~709.78`), `MOD` with `|number / divisor| > 2^53 - 1`, non-integer at discrete integer params (`ROUND*` `num_digits`, `CHOOSE`/`INDEX` indices, lookup modes, `DATE`/`EDATE`/`EOMONTH`/`YEARFRAC`/`PMT`/`PV`/`FV`/`NPER`/`RATE` integer params), invalid `DATE` (outside `1900..=9999`, 2-digit years, rollovers), date serials outside `1..=2958465` (including `0`), invalid TVM `type` (`!= 0, 1`), `rate <= -1` across `PMT`/`PV`/`FV`/`NPER`/`RATE`, `PMT` `nper = 0`, `NPER` perpetuity/indeterminate/opposite-sign inputs, `RATE` `nper <= 0` / `guess <= -1` / indeterminate `nper = 1` / missing effective sign opposition / non-convergence, `YEARFRAC` `basis` outside `0..=4`, all-empty `MEDIAN`/`PERCENTILE.INC`, `PERCENTILE.INC` `k` outside `[0, 1]`, `NORM.S.DIST` PDF `z^2` overflow, `NORM.S.INV` `probability` outside `(0, 1)`, `IRR`/`XIRR`/`XNPV` domain/convergence errors, `EDATE`/`EOMONTH` stepping outside `1900..=9999`.
   - `#N/A`: `NA()`, unmatched `XLOOKUP` (without `if_not_found`), or unmatched `XMATCH`.
 
 ## 2. Math and Aggregation (13)
@@ -67,19 +67,23 @@ Omitted legacy aliases and algebraic wrappers (`STDEV`, `STDEVP`, `STDEV.P`, `VA
 - `NOT(logical)`: Scalar `Boolean`.
 - `CHOOSE(index_num, value1, [value2], ...)`: Short-circuiting 1-based; strict integer `index_num` (non-int -> `#NUM!`, outside `1..=N` -> `#VALUE!`); monomorphic arms.
 
-## 5. Financial and Discounting (5)
+## 5. Financial and Discounting (9)
 
-Cash-flow and date slices reject empty cells (`F8Error`; use explicit `0.0`) and `descriptor` columns.
+Cash-flow and date slices reject empty cells (`F8Error`; use explicit `0.0`) and `descriptor` columns. TVM quintet (`PMT`, `PV`, `FV`, `NPER`, `RATE`) takes scalar `Number` arguments with strict integer `type` in `{0, 1}` (`0` end / `1` beginning), rejects `rate <= -1.0` uniformly (`#NUM!`), and emits native unprefixed Excel formulas.
 
 - `NPV(rate, value1, [value2], ...)`: Periodic starting at `t = 1`; `rate = -1.0` -> `#DIV/0!` (`rate < -1.0` allowed).
 - `XNPV(rate, values, dates)`: Actual/365 over equal-length 1D `measure` ranges; requires `rate > 0.0`, serials `1..=2958465`, and `trunc(d_i) >= trunc(d_1)` (else `#NUM!`).
 - `IRR(values, [guess])`: `measure` range, default `guess = 0.10`; `#NUM!` on `guess <= -1.0`, `< 2` cash flows, no sign alternation, or no root `> -1.0`.
 - `XIRR(values, dates, [guess])`: Actual/365 over equal-length 1D `measure` ranges, default `guess = 0.10`; `#NUM!` on `guess <= -1.0`, `< 2` cash flows, invalid dates, `trunc(d_i) < trunc(d_1)`, no net sign alternation across distinct dates, or no root `> -1.0`.
-- `PMT(rate, nper, pv, [fv], [type])`: Defaults `fv = 0.0`, strict integer `type = 0` (`0` end / `1` beginning); supports `rate = 0.0`; invalid `type`, `rate <= -1.0`, or `nper = 0` -> `#NUM!`.
+- `PMT(rate, nper, pv, [fv], [type])`: Defaults `fv = 0.0`, `type = 0`; supports `rate = 0.0`, negative `nper`, tiny rates, and perpetuity-limit large `nper`; invalid `type`, `rate <= -1.0`, or `nper = 0` -> `#NUM!`.
+- `PV(rate, nper, pmt, [fv], [type])`: Defaults `fv = 0.0`, `type = 0`; supports `rate = 0.0`, `nper = 0` (`-fv`), negative `nper`, tiny rates, and perpetuity-limit large `nper`; invalid `type`, `rate <= -1.0`, or non-finite overflow -> `#NUM!`.
+- `FV(rate, nper, pmt, [pv], [type])`: Defaults `pv = 0.0`, `type = 0`; supports `rate = 0.0`, `nper = 0` (`-pv`), negative `nper`, tiny rates, and negative-rate large `nper`; invalid `type`, `rate <= -1.0`, or non-finite overflow -> `#NUM!`.
+- `NPER(rate, pmt, pv, [fv], [type])`: Defaults `fv = 0.0`, `type = 0`; returns continuous `f64` (including negative `nper`); `rate = 0, pmt = 0` -> `#DIV/0!`; invalid `type`, `rate <= -1.0`, perpetuity, indeterminate, or opposite-sign numerator/denominator -> `#NUM!`.
+- `RATE(nper, pmt, pv, [fv], [type], [guess])`: Defaults `fv = 0.0`, `type = 0`, `guess = 0.10`; supports fractional `nper > 0`, huge `nper`, negative roots in `(-1, 0)`, and multi-root `guess` affinity; `#NUM!` on `nper <= 0`, `guess <= -1.0`, invalid `type`, indeterminate `nper = 1`, missing effective sign opposition, or no root `> -1.0`.
 
-### Composition Pattern for Omitted Debt Amortization (`IPMT`, `PPMT`)
+### Composition Pattern for Omitted Debt Amortization & TVM Helpers
 
-`IPMT` and `PPMT` are omitted (`F8Error`). Model per-period interest and principal with `PMT` on a 2D balance schedule: `scheduled_pmt = PMT(rate, nper, -opening_principal)`, `opening_balance = @table["closing_balance", col.prev]`, `interest = opening_balance * rate`, `principal = scheduled_pmt - interest` (or `MIN(opening_balance, scheduled_pmt - interest)`), `closing_balance = opening_balance - principal`.
+`IPMT`, `PPMT`, `CUMIPMT`, `CUMPRINC`, `EFFECT`, and `NOMINAL` are omitted (`F8Error`). Model per-period interest and principal with `PMT` on a 2D balance schedule: `scheduled_pmt = PMT(rate, nper, -opening_principal)`, `opening_balance = @table["closing_balance", col.prev]`, `interest = opening_balance * rate`, `principal = scheduled_pmt - interest` (or `MIN(opening_balance, scheduled_pmt - interest)`), `closing_balance = opening_balance - principal`. Compose `EFFECT(r, m)` as `(1 + r / m)^m - 1` and `NOMINAL(e, m)` as `m * ((1 + e)^(1 / m) - 1)`.
 
 ## 6. Lookup and Reference (3)
 

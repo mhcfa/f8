@@ -3015,5 +3015,171 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
         ).toBe(true)
       }
     })
+
+    it("(t) evaluates financial TVM quintet (PMT, PV, FV, NPER, RATE), omission, native lowering, and strict errors", () => {
+      const okModel = new Model({ name: "TvmQuintetOk" })
+      const okTbl = okModel.addSheet("Main").addTable("T", "TVM Quintet")
+      okTbl.addColumn("label", { role: "descriptor", header: "Item" })
+      okTbl.addColumn("val", { role: "measure", header: "Val" })
+
+      okTbl.addRow("nper_in", { cells: { label: "Nper", val: 10 } })
+      okTbl.addRow("pmt_in", {
+        cells: { label: "Pmt", val: -129.5045749654566 },
+      })
+      okTbl.addRow("pv_in", { cells: { label: "Pv", val: 1000 } })
+
+      const addCase = (rowId: string, formula: string): void => {
+        okTbl.addRow(rowId, {
+          cells: {
+            label: rowId,
+            val: new Cell({ expr: formula }),
+          },
+        })
+      }
+
+      addCase("pmt_perp", "PMT(0.1, 10000, -1000)")
+      addCase("pmt_tiny", "PMT(1e-12, 360, -10000)")
+      addCase("pv_due_skip", "PV(0.05, 10, -100, _, 1)")
+      addCase("pv_perp", "PV(0.1, 10000, -100)")
+      addCase("pv_zero_cf", "PV(-0.1, 10000, 0, 0)")
+      addCase("fv_due_skip", "FV(0.05, 10, -100, _, 1)")
+      addCase("fv_zero_cf", "FV(0.1, 10000, 0, 0)")
+      addCase("nper_due_skip", "NPER(0.05, -100, 810.7821675644059, _, 1)")
+      addCase("nper_tiny", "NPER(1e-12, -100, 1000)")
+      addCase("nper_zero", "NPER(0.1, -200, 1000, -1000)")
+      addCase("rate_lump", "RATE(10, 0, -1000, 2000)")
+      addCase(
+        "rate_skip_guess",
+        'RATE(@table["nper_in", "val"], @table["pmt_in", "val"], @table["pv_in", "val"], _, _, 0.05)'
+      )
+      addCase("rate_multi_low", "RATE(2, 2300, -1000, -3620, 0, 0.05)")
+      addCase("rate_multi_high", "RATE(2, 2300, -1000, -3620, 0, 0.25)")
+      addCase("rate_hard_zero", "RATE(10, -100, 1000, 0, 0, -0.999)")
+      addCase("rate_huge_nper", "RATE(10000, -100, 1000)")
+
+      addCase("rt_pmt", "PMT(0.06 / 12, 60, 50000, -15000, 1)")
+      addCase("rt_pv", 'PV(0.06 / 12, 60, @table["rt_pmt", "val"], -15000, 1)')
+      addCase("rt_fv", 'FV(0.06 / 12, 60, @table["rt_pmt", "val"], 50000, 1)')
+      addCase(
+        "rt_nper",
+        'NPER(0.06 / 12, @table["rt_pmt", "val"], 50000, -15000, 1)'
+      )
+      addCase("rt_rate", 'RATE(60, @table["rt_pmt", "val"], 50000, -15000, 1)')
+
+      addCase("nper_div0_err", "NPER(0, 0, 1000)")
+      addCase("pv_rate_err", "PV(-1, 5, -100)")
+      addCase("fv_type_err", "FV(0.05, 10, -100, 0, 2)")
+      addCase("rate_n1_indet_err", "RATE(1, -100, 0, 100, 0)")
+      addCase("rate_guess_err", "RATE(10, -100, 1000, 0, 0, -1)")
+      addCase("rate_bubble_err", "RATE(0, 0, 0, 0, 2, 1 / 0)")
+
+      const compiled = okModel.compile()
+
+      expect(compiled.num("T", "pmt_perp", "val")).toBeCloseTo(100, 11)
+      expect(compiled.num("T", "pmt_tiny", "val")).toBeCloseTo(
+        27.777777782791667,
+        11
+      )
+      expect(compiled.num("T", "pv_due_skip", "val")).toBeCloseTo(
+        810.7821675644059,
+        10
+      )
+      expect(compiled.num("T", "pv_perp", "val")).toBeCloseTo(1000, 10)
+      expect(compiled.num("T", "pv_zero_cf", "val")).toBe(0)
+      expect(compiled.num("T", "fv_due_skip", "val")).toBeCloseTo(
+        1320.6787162326282,
+        10
+      )
+      expect(compiled.num("T", "fv_zero_cf", "val")).toBe(0)
+      expect(compiled.num("T", "nper_due_skip", "val")).toBeCloseTo(10, 11)
+      expect(compiled.num("T", "nper_tiny", "val")).toBeCloseTo(
+        10.000000000055001,
+        11
+      )
+      expect(compiled.num("T", "nper_zero", "val")).toBe(0)
+      expect(compiled.num("T", "rate_lump", "val")).toBeCloseTo(
+        0.07177346253629316,
+        12
+      )
+      expect(compiled.num("T", "rate_skip_guess", "val")).toBeCloseTo(0.05, 12)
+      expect(compiled.num("T", "rate_multi_low", "val")).toBeCloseTo(0.1, 12)
+      expect(compiled.num("T", "rate_multi_high", "val")).toBeCloseTo(0.2, 12)
+      expect(compiled.num("T", "rate_hard_zero", "val")).toBe(0)
+      expect(compiled.num("T", "rate_huge_nper", "val")).toBeCloseTo(0.1, 12)
+
+      expect(compiled.num("T", "rt_pv", "val")).toBeCloseTo(50000, 8)
+      expect(compiled.num("T", "rt_fv", "val")).toBeCloseTo(-15000, 8)
+      expect(compiled.num("T", "rt_nper", "val")).toBeCloseTo(60, 10)
+      expect(compiled.num("T", "rt_rate", "val")).toBeCloseTo(0.005, 12)
+
+      expect(compiled.value("T", "nper_div0_err", "val")).toBe("#DIV/0!")
+      expect(compiled.value("T", "pv_rate_err", "val")).toBe("#NUM!")
+      expect(compiled.value("T", "fv_type_err", "val")).toBe("#NUM!")
+      expect(compiled.value("T", "rate_n1_indet_err", "val")).toBe("#NUM!")
+      expect(compiled.value("T", "rate_guess_err", "val")).toBe("#NUM!")
+      expect(compiled.value("T", "rate_bubble_err", "val")).toBe("#DIV/0!")
+
+      for (const [rowId, expectedPrefix] of [
+        ["pmt_perp", "=PMT("],
+        ["pv_due_skip", "=PV(0.05,10,-100,,1)"],
+        ["fv_due_skip", "=FV(0.05,10,-100,,1)"],
+        ["nper_due_skip", "=NPER(0.05,-100,810.7821675644059,,1)"],
+        ["rate_skip_guess", "=RATE($C$5,$C$6,$C$7,,,0.05)"],
+      ] as const) {
+        const formula =
+          compiled.inspectCell("T", rowId, "val").excelFormula ?? ""
+        expect(formula.startsWith(expectedPrefix)).toBe(true)
+        expect(formula).not.toContain("_xlfn.")
+      }
+
+      const xlsxBytes = compiled.emitWorkbook()
+      expect(xlsxBytes.slice(0, 4)).toEqual(
+        new Uint8Array([0x50, 0x4b, 0x03, 0x04])
+      )
+      compiled.dispose()
+
+      for (const badFormula of [
+        'PV("0.05", 10, -100)',
+        "FV(0.05, TRUE, -100)",
+        'NPER(0.05, -100, "1000")',
+        "RATE(10, -100, 1000, 0, FALSE)",
+        "PV(0.05, 10, -100, _)",
+        "FV(0.05, 10, -100, _, _)",
+        "NPER(0.05, -100, 1000, _)",
+        "RATE(10, -100, 1000, _, _, _)",
+        'PV(0.05, 10, @table["r1".."r2", "val"])',
+        'RATE(10, @table["r1".."r2", "val"], 1000)',
+        'PV(0.05, @table["empty", "val"], -100)',
+        'FV(0.05, 10, @table["empty", "val"])',
+        'NPER(0.05, -100, @table["empty", "val"])',
+        'RATE(10, -100, 1000, 0, 0, @table["empty", "val"])',
+        "IPMT(0.05, 1, 10, -1000)",
+        "PPMT(0.05, 1, 10, -1000)",
+        "CUMIPMT(0.05, 10, 1000, 1, 5, 0)",
+        "EFFECT(0.06, 12)",
+        "NOMINAL(0.06, 12)",
+      ]) {
+        const errModel = new Model({ name: "TvmStrictErr" })
+        const errTbl = errModel.addSheet("Main").addTable("T", "Err")
+        errTbl.addColumn("label", { role: "descriptor", header: "Item" })
+        errTbl.addColumn("val", { role: "measure", header: "Val" })
+        errTbl.addRow("r1", { cells: { label: "A", val: 1 } })
+        errTbl.addRow("r2", { cells: { label: "B", val: 2 } })
+        errTbl.addRow("empty", { cells: { label: "E", val: null } })
+        errTbl.addRow("target", {
+          cells: { label: "T", val: new Cell({ expr: badFormula }) },
+        })
+        let caught: unknown
+        try {
+          errModel.compile()
+        } catch (err: unknown) {
+          caught = err
+        }
+        expect(caught).toBeInstanceOf(F8Error)
+        expect(
+          caught instanceof F8Error && caught.constructor === F8Error
+        ).toBe(true)
+      }
+    })
   })
 })

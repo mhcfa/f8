@@ -27,7 +27,7 @@ GUIDE_TOPICS: dict[str, tuple[str, str]] = {
     ),
     "functions": (
         "references/functions.md",
-        "41 built-in Excel functions, type/empty rules, omission syntax, errors",
+        "45 built-in Excel functions, type/empty rules, omission syntax, errors",
     ),
     "audit": (
         "references/auditing-and-repair.md",

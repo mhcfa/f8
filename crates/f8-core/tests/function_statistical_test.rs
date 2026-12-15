@@ -101,7 +101,7 @@ fn assert_rel_close(actual: f64, expected: f64, tol: f64, label: &str) {
 #[test]
 fn test_scenario_3_statistical_taxonomy_and_catalog_invariants() {
     let registry = FunctionRegistry::standard();
-    assert_eq!(registry.len(), 41);
+    assert_eq!(registry.len(), 45);
     assert_eq!(FunctionCategory::Statistical.as_str(), "Statistical");
     assert_eq!(FunctionCategory::Statistical.to_string(), "Statistical");
 

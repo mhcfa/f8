@@ -1935,3 +1935,88 @@ fn test_grid_layout_scenario_8_formula_lowering_and_vertical_descriptor_lookup_p
         }
     }
 }
+
+#[test]
+fn test_tvm_quintet_lowering_and_intermediate_omission() {
+    let mut t = TableSpec::new("Tvm", "TVM Lowering");
+    t.columns.push(ColumnSpec::new("val").with_header("Val"));
+    t.rows.push(RowSpec::new("nper").with_cell("val", 10.0));
+    t.rows.push(RowSpec::new("pmt").with_cell("val", -100.0));
+    t.rows.push(RowSpec::new("pv").with_cell("val", 1000.0));
+    t.rows.push(RowSpec::new("pmt_f").with_cell(
+        "val",
+        CellInput::formula("PMT(0.05, @table[\"nper\", @col], @table[\"pv\", @col], _, 1)"),
+    ));
+    t.rows.push(RowSpec::new("pv_f").with_cell(
+        "val",
+        CellInput::formula("PV(0.05, @table[\"nper\", @col], @table[\"pmt\", @col], _, 1)"),
+    ));
+    t.rows.push(RowSpec::new("fv_f").with_cell(
+        "val",
+        CellInput::formula("FV(0.05, @table[\"nper\", @col], @table[\"pmt\", @col], _, 1)"),
+    ));
+    t.rows.push(RowSpec::new("nper_f").with_cell(
+        "val",
+        CellInput::formula("NPER(0.05, @table[\"pmt\", @col], @table[\"pv\", @col], _, 1)"),
+    ));
+    t.rows.push(RowSpec::new("rate_f").with_cell(
+        "val",
+        CellInput::formula(
+            "RATE(@table[\"nper\", @col], @table[\"pmt\", @col], @table[\"pv\", @col], _, _, 0.05)",
+        ),
+    ));
+
+    let manifest = ProjectManifest {
+        model_name: "TvmLoweringModel".into(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".into(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("Tvm")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[t]).unwrap();
+    let tbl = TableId::from("Tvm");
+    let col = ColId::from("val");
+
+    // Title=row2, gutter=row3, header=row4 -> nper=B5, pmt=B6, pv=B7
+    for (row_id, expected_formula) in [
+        ("pmt_f", "=PMT(0.05,B5,B7,,1)"),
+        ("pv_f", "=PV(0.05,B5,B6,,1)"),
+        ("fv_f", "=FV(0.05,B5,B6,,1)"),
+        ("nper_f", "=NPER(0.05,B6,B7,,1)"),
+        ("rate_f", "=RATE(B5,B6,B7,,,0.05)"),
+    ] {
+        let card = compiled
+            .inspect_cell(&tbl, &RowId::from(row_id), &col)
+            .unwrap();
+        assert_eq!(card.excel_formula.as_deref(), Some(expected_formula));
+    }
+
+    // Trailing omitted slots on TVM functions fail direct FormulaLowerer with LoweringError::SyntaxError
+    let origin = CellId::new("Tvm", "rate_f", "val");
+    for bad_trailing in [
+        "PV(0.05, 10, -100, _)",
+        "FV(0.05, 10, -100, _, _)",
+        "NPER(0.05, -100, 1000, _)",
+        "RATE(10, -100, 1000, _, _, _)",
+    ] {
+        let parsed = Expr::parse(bad_trailing).unwrap();
+        let err = FormulaLowerer::lower_cell(
+            &origin,
+            &parsed,
+            &compiled.symbol_table,
+            &compiled.layout_map,
+        )
+        .expect_err("expected LoweringError::SyntaxError on trailing omission");
+        assert!(
+            matches!(err, LoweringError::SyntaxError { .. }),
+            "expected LoweringError::SyntaxError for `{bad_trailing}`, got {err:?}"
+        );
+    }
+}

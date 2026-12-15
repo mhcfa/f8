@@ -2368,3 +2368,141 @@ def test_scenario_24_statistical_functions_and_dotted_grammar() -> None:
         with pytest.raises(F8Error) as exc_info:
             err_model.compile()
         assert type(exc_info.value) is F8Error
+
+
+def test_scenario_25_financial_tvm_quintet() -> None:
+    # 1. End-to-end TVM evaluation, `_` omission, round-trip, runtime errors, and native emission
+    ok_model = f8.Model(name="TvmQuintetOk")
+    ok_tbl = ok_model.add_sheet("Main").add_table("T", title="TVM Quintet")
+    ok_tbl.add_column("label", role="descriptor", header="Item")
+    ok_tbl.add_column("val", role="measure", header="Val")
+
+    ok_tbl.add_row("nper_in", cells={"label": "Nper", "val": 10.0})
+    ok_tbl.add_row("pmt_in", cells={"label": "Pmt", "val": -129.5045749654566})
+    ok_tbl.add_row("pv_in", cells={"label": "Pv", "val": 1000.0})
+
+    def add_case(row_id: str, formula: str) -> None:
+        ok_tbl.add_row(row_id, cells={"label": row_id, "val": f8.Cell(expr=formula)})
+
+    add_case("pmt_perp", "PMT(0.1, 10000, -1000)")
+    add_case("pmt_tiny", "PMT(1e-12, 360, -10000)")
+    add_case("pv_due_skip", "PV(0.05, 10, -100, _, 1)")
+    add_case("pv_perp", "PV(0.1, 10000, -100)")
+    add_case("pv_zero_cf", "PV(-0.1, 10000, 0, 0)")
+    add_case("fv_due_skip", "FV(0.05, 10, -100, _, 1)")
+    add_case("fv_zero_cf", "FV(0.1, 10000, 0, 0)")
+    add_case("nper_due_skip", "NPER(0.05, -100, 810.7821675644059, _, 1)")
+    add_case("nper_tiny", "NPER(1e-12, -100, 1000)")
+    add_case("nper_zero", "NPER(0.1, -200, 1000, -1000)")
+    add_case("rate_lump", "RATE(10, 0, -1000, 2000)")
+    add_case(
+        "rate_skip_guess",
+        'RATE(@table["nper_in", "val"], @table["pmt_in", "val"], '
+        '@table["pv_in", "val"], _, _, 0.05)',
+    )
+    add_case("rate_multi_low", "RATE(2, 2300, -1000, -3620, 0, 0.05)")
+    add_case("rate_multi_high", "RATE(2, 2300, -1000, -3620, 0, 0.25)")
+    add_case("rate_hard_zero", "RATE(10, -100, 1000, 0, 0, -0.999)")
+    add_case("rate_huge_nper", "RATE(10000, -100, 1000)")
+
+    # Round-trip chain across all 5 TVM functions (annuity due)
+    add_case("rt_pmt", "PMT(0.06 / 12, 60, 50000, -15000, 1)")
+    add_case("rt_pv", 'PV(0.06 / 12, 60, @table["rt_pmt", "val"], -15000, 1)')
+    add_case("rt_fv", 'FV(0.06 / 12, 60, @table["rt_pmt", "val"], 50000, 1)')
+    add_case("rt_nper", 'NPER(0.06 / 12, @table["rt_pmt", "val"], 50000, -15000, 1)')
+    add_case("rt_rate", 'RATE(60, @table["rt_pmt", "val"], 50000, -15000, 1)')
+
+    # Runtime domain errors & left-to-right bubbling
+    add_case("nper_div0_err", "NPER(0, 0, 1000)")
+    add_case("pv_rate_err", "PV(-1, 5, -100)")
+    add_case("fv_type_err", "FV(0.05, 10, -100, 0, 2)")
+    add_case("rate_n1_indet_err", "RATE(1, -100, 0, 100, 0)")
+    add_case("rate_guess_err", "RATE(10, -100, 1000, 0, 0, -1)")
+    add_case("rate_bubble_err", "RATE(0, 0, 0, 0, 2, 1 / 0)")
+
+    compiled = ok_model.compile()
+
+    assert compiled.num("T", "pmt_perp", "val") == pytest.approx(100.0, rel=1e-12)
+    assert compiled.num("T", "pmt_tiny", "val") == pytest.approx(27.777777782791667, rel=1e-12)
+    assert compiled.num("T", "pv_due_skip", "val") == pytest.approx(810.7821675644059, rel=1e-12)
+    assert compiled.num("T", "pv_perp", "val") == pytest.approx(1000.0, rel=1e-12)
+    assert compiled.num("T", "pv_zero_cf", "val") == 0.0
+    assert compiled.num("T", "fv_due_skip", "val") == pytest.approx(1320.6787162326282, rel=1e-12)
+    assert compiled.num("T", "fv_zero_cf", "val") == 0.0
+    assert compiled.num("T", "nper_due_skip", "val") == pytest.approx(10.0, rel=1e-12)
+    assert compiled.num("T", "nper_tiny", "val") == pytest.approx(10.000000000055001, rel=1e-12)
+    assert compiled.num("T", "nper_zero", "val") == 0.0
+    assert compiled.num("T", "rate_lump", "val") == pytest.approx(0.07177346253629316, rel=1e-12)
+    assert compiled.num("T", "rate_skip_guess", "val") == pytest.approx(0.05, rel=1e-12)
+    assert compiled.num("T", "rate_multi_low", "val") == pytest.approx(0.10, rel=1e-12)
+    assert compiled.num("T", "rate_multi_high", "val") == pytest.approx(0.20, rel=1e-12)
+    assert compiled.num("T", "rate_hard_zero", "val") == 0.0
+    assert compiled.num("T", "rate_huge_nper", "val") == pytest.approx(0.10, rel=1e-12)
+
+    assert compiled.num("T", "rt_pv", "val") == pytest.approx(50000.0, rel=1e-12)
+    assert compiled.num("T", "rt_fv", "val") == pytest.approx(-15000.0, rel=1e-12)
+    assert compiled.num("T", "rt_nper", "val") == pytest.approx(60.0, rel=1e-12)
+    assert compiled.num("T", "rt_rate", "val") == pytest.approx(0.005, rel=1e-12)
+
+    assert compiled.value("T", "nper_div0_err", "val") == "#DIV/0!"
+    assert compiled.value("T", "pv_rate_err", "val") == "#NUM!"
+    assert compiled.value("T", "fv_type_err", "val") == "#NUM!"
+    assert compiled.value("T", "rate_n1_indet_err", "val") == "#NUM!"
+    assert compiled.value("T", "rate_guess_err", "val") == "#NUM!"
+    assert compiled.value("T", "rate_bubble_err", "val") == "#DIV/0!"
+
+    # Pass 6a lowered formulas: native names, preserved positional commas, zero _xlfn.
+    for row_id, expected_prefix in (
+        ("pmt_perp", "=PMT("),
+        ("pv_due_skip", "=PV(0.05,10,-100,,1)"),
+        ("fv_due_skip", "=FV(0.05,10,-100,,1)"),
+        ("nper_due_skip", "=NPER(0.05,-100,810.7821675644059,,1)"),
+        ("rate_skip_guess", "=RATE($C$5,$C$6,$C$7,,,0.05)"),
+    ):
+        formula = compiled.inspect_cell("T", row_id, "val")["excel_formula"] or ""
+        assert formula.startswith(expected_prefix), f"unexpected formula {formula}"
+        assert "_xlfn." not in formula
+
+    # Pass 6b OpenXML emission: native unprefixed TVM formulas, zero _xlfn./cm/metadata.xml
+    xlsx_bytes = compiled.emit_workbook()
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
+        assert "xl/metadata.xml" not in zf.namelist()
+        sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+    assert "_xlfn." not in sheet_xml
+    assert 'cm="' not in sheet_xml
+    for tag in ("<f>PMT(", "<f>PV(", "<f>FV(", "<f>NPER(", "<f>RATE("):
+        assert tag in sheet_xml
+
+    # 2. Strict F8Error rejections (types, trailing `_`, slices, empty cells, retired functions)
+    for bad_formula in (
+        'PV("0.05", 10, -100)',
+        "FV(0.05, TRUE, -100)",
+        'NPER(0.05, -100, "1000")',
+        "RATE(10, -100, 1000, 0, FALSE)",
+        "PV(0.05, 10, -100, _)",
+        "FV(0.05, 10, -100, _, _)",
+        "NPER(0.05, -100, 1000, _)",
+        "RATE(10, -100, 1000, _, _, _)",
+        'PV(0.05, 10, @table["r1".."r2", "val"])',
+        'RATE(10, @table["r1".."r2", "val"], 1000)',
+        'PV(0.05, @table["empty", "val"], -100)',
+        'FV(0.05, 10, @table["empty", "val"])',
+        'NPER(0.05, -100, @table["empty", "val"])',
+        'RATE(10, -100, 1000, 0, 0, @table["empty", "val"])',
+        "IPMT(0.05, 1, 10, -1000)",
+        "PPMT(0.05, 1, 10, -1000)",
+        "CUMIPMT(0.05, 10, 1000, 1, 5, 0)",
+        "EFFECT(0.06, 12)",
+        "NOMINAL(0.06, 12)",
+    ):
+        err_model = f8.Model(name="TvmStrictErr")
+        err_tbl = err_model.add_sheet("Main").add_table("T", title="Err")
+        err_tbl.add_column("label", role="descriptor", header="Item")
+        err_tbl.add_column("val", role="measure", header="Val")
+        err_tbl.add_row("r1", cells={"label": "A", "val": 1.0})
+        err_tbl.add_row("r2", cells={"label": "B", "val": 2.0})
+        err_tbl.add_row("empty", cells={"label": "E", "val": None})
+        err_tbl.add_row("target", cells={"label": "T", "val": f8.Cell(expr=bad_formula)})
+        with pytest.raises(F8Error) as exc_info:
+            err_model.compile()
+        assert type(exc_info.value) is F8Error

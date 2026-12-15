@@ -3845,3 +3845,91 @@ fn test_zmij_extreme_magnitude_compact_v_tags() {
         );
     }
 }
+
+#[test]
+fn test_tvm_quintet_native_unprefixed_openxml_emission() {
+    let mut table = TableSpec::new("Tvm", "TVM Quintet");
+    table
+        .columns
+        .push(ColumnSpec::new("val").with_header("Value"));
+    table
+        .rows
+        .push(RowSpec::new("nper_in").with_cell("val", 10.0));
+    table
+        .rows
+        .push(RowSpec::new("pmt_in").with_cell("val", -100.0));
+    table
+        .rows
+        .push(RowSpec::new("pv_in").with_cell("val", 810.782_167_564_405_9));
+    table.rows.push(RowSpec::new("pmt_out").with_cell(
+        "val",
+        CellInput::formula("PMT(0.05, @table[\"nper_in\", @col], @table[\"pv_in\", @col], _, 1)"),
+    ));
+    table.rows.push(RowSpec::new("pv_out").with_cell(
+        "val",
+        CellInput::formula("PV(0.05, @table[\"nper_in\", @col], @table[\"pmt_in\", @col], _, 1)"),
+    ));
+    table.rows.push(RowSpec::new("fv_out").with_cell(
+        "val",
+        CellInput::formula("FV(0.05, @table[\"nper_in\", @col], @table[\"pmt_in\", @col], _, 1)"),
+    ));
+    table.rows.push(RowSpec::new("nper_out").with_cell(
+        "val",
+        CellInput::formula("NPER(0.05, @table[\"pmt_in\", @col], @table[\"pv_in\", @col], _, 1)"),
+    ));
+    table.rows.push(
+        RowSpec::new("rate_out").with_cell(
+            "val",
+            CellInput::formula(
+                "RATE(@table[\"nper_in\", @col], @table[\"pmt_in\", @col], @table[\"pv_in\", @col], _, 1)",
+            ),
+        ),
+    );
+    table.rows.push(RowSpec::new("rate_skip_guess").with_cell(
+        "val",
+        CellInput::formula("RATE(@table[\"nper_in\", @col], -129.5045749654566, 1000, _, _, 0.05)"),
+    ));
+
+    let manifest = ProjectManifest {
+        model_name: "TvmNativeEmission".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("Tvm")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    assert!(compiled.errors().is_empty());
+
+    let buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(&buf)).unwrap();
+    assert!(
+        archive.index_for_name("xl/metadata.xml").is_none(),
+        "Native Excel 97+ TVM functions must not create xl/metadata.xml"
+    );
+
+    let xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    assert!(
+        !xml.contains("_xlfn.") && !xml.contains("cm=\""),
+        "TVM quintet worksheet XML must contain zero _xlfn. prefixes and zero cm attributes: {xml}"
+    );
+    for expected in [
+        "<f>PMT(0.05,B5,B7,,1)</f>",
+        "<f>PV(0.05,B5,B6,,1)</f>",
+        "<f>FV(0.05,B5,B6,,1)</f>",
+        "<f>NPER(0.05,B6,B7,,1)</f>",
+        "<f>RATE(B5,B6,B7,,1)</f>",
+        "<f>RATE(B5,-129.5045749654566,1000,,,0.05)</f>",
+    ] {
+        assert!(
+            xml.contains(expected),
+            "expected native formula tag `{expected}` in worksheet XML: {xml}"
+        );
+    }
+}
