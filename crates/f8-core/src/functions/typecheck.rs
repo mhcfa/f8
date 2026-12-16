@@ -814,11 +814,10 @@ fn validate_shape_policy(
 ) -> Result<(), FunctionError> {
     match policy {
         ShapePolicy::EqualAllRanges => {
-            if let Some((exp_r, exp_c)) = shapes.first().copied().flatten() {
-                for shape in shapes.iter().skip(1) {
-                    if let Some((r, c)) = *shape
-                        && (r, c) != (exp_r, exp_c)
-                    {
+            let mut present = shapes.iter().copied().flatten();
+            if let Some((exp_r, exp_c)) = present.next() {
+                for (r, c) in present {
+                    if (r, c) != (exp_r, exp_c) {
                         return Err(FunctionError::DimensionMismatch {
                             function,
                             expected_rows: exp_r,

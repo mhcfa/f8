@@ -21,7 +21,7 @@ fn collect_cash_flows(args: &[FunctionArg<'_>]) -> Result<Vec<f64>, ExcelError> 
                     cfs.push(v.strict_number()?);
                 }
             }
-            FunctionArg::Lazy(_) | FunctionArg::Omitted => {}
+            FunctionArg::Lazy(_) | FunctionArg::Omitted => return Err(ExcelError::Value),
         }
     }
     Ok(cfs)
@@ -246,6 +246,32 @@ impl ExcelFunction for XnpvFunction {
         match eval() {
             Ok(xnpv) => Ok(CellValue::number(xnpv)),
             Err(e) => Ok(CellValue::Error(e)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expr::ast::Expr;
+
+    #[test]
+    fn test_collect_cash_flows_rejects_omitted_and_lazy_arguments() {
+        let lazy_expr = Expr::number(100.0);
+
+        for bad_args in [
+            vec![FunctionArg::Omitted],
+            vec![
+                FunctionArg::Scalar(CellValue::Number(100.0)),
+                FunctionArg::Omitted,
+            ],
+            vec![FunctionArg::Lazy(&lazy_expr)],
+            vec![
+                FunctionArg::Scalar(CellValue::Number(100.0)),
+                FunctionArg::Lazy(&lazy_expr),
+            ],
+        ] {
+            assert_eq!(collect_cash_flows(&bad_args), Err(ExcelError::Value));
         }
     }
 }

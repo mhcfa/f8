@@ -2454,3 +2454,67 @@ fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() 
     );
     assert_eq!(branch_resolve_calls, 3);
 }
+
+#[test]
+fn test_equal_all_ranges_partial_shape_resolver_detects_later_mismatch() {
+    let registry = FunctionRegistry::standard();
+    let sumproduct_expr = Expr::parse(
+        "SUMPRODUCT(T[\"r1\"..\"r2\", \"c0\"], T[\"r1\"..\"r2\", \"c1\"], T[\"r1\"..\"r3\", \"c2\"])",
+    )
+    .unwrap();
+
+    // Arg 0 resolves to Ok(None), arg 1 resolves to (2, 1), arg 2 resolves to (3, 1) -> DimensionMismatch
+    let res = registry.validate_expr_with_shapes(&sumproduct_expr, |tr| {
+        let static_ref = match &tr.col {
+            ColSelector::Key(k) if k.as_str() == "c0" => None,
+            ColSelector::Key(k) if k.as_str() == "c1" => Some(StaticRef {
+                rows: 2,
+                cols: 1,
+                axis_role: AxisRole::Measure,
+                elem_types: vec![Some(ValueType::Number); 2],
+            }),
+            ColSelector::Key(k) if k.as_str() == "c2" => Some(StaticRef {
+                rows: 3,
+                cols: 1,
+                axis_role: AxisRole::Measure,
+                elem_types: vec![Some(ValueType::Number); 3],
+            }),
+            ColSelector::Active
+            | ColSelector::Key(_)
+            | ColSelector::Offset(_)
+            | ColSelector::Range(_, _) => None,
+        };
+        Ok::<_, std::convert::Infallible>(static_ref)
+    });
+
+    assert_eq!(
+        res,
+        Err(StageAError::Function(FunctionError::DimensionMismatch {
+            function: "SUMPRODUCT",
+            expected_rows: 2,
+            expected_cols: 1,
+            found_rows: 3,
+            found_cols: 1,
+        }))
+    );
+
+    // Matching present shapes when leading arg resolves to Ok(None) pass cleanly
+    let matching_expr = Expr::parse(
+        "SUMPRODUCT(T[\"r1\"..\"r2\", \"c0\"], T[\"r1\"..\"r2\", \"c1\"], T[\"r1\"..\"r2\", \"c2\"])",
+    )
+    .unwrap();
+    let res_ok = registry.validate_expr_with_shapes(&matching_expr, |tr| {
+        let static_ref = match &tr.col {
+            ColSelector::Key(k) if k.as_str() == "c0" => None,
+            ColSelector::Key(_) => Some(StaticRef {
+                rows: 2,
+                cols: 1,
+                axis_role: AxisRole::Measure,
+                elem_types: vec![Some(ValueType::Number); 2],
+            }),
+            ColSelector::Active | ColSelector::Offset(_) | ColSelector::Range(_, _) => None,
+        };
+        Ok::<_, std::convert::Infallible>(static_ref)
+    });
+    assert_eq!(res_ok, Ok(()));
+}
