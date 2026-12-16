@@ -15,7 +15,10 @@ disable-model-invocation: true
 - Manual-only scope: Run only on explicit user invocation. When an active `docs/specs/drafts/YYYY-MM-DD-code-audit.md` already exists, offer to resume it unless the user requests a fresh audit.
 - Lead custody: Only the Lead Orchestrator authors, updates, or deletes the audit checklist and creates local commits. Keep subagents out of checklist edits and git mutations, and leave pushing to the user.
 - Evidence and worthiness bar: Require every finding to cite `<file:line>`, concrete proof via code trace or scratch probe, and a minimal behavior-preserving fix. Drop speculative issues, style churn, and low-ROI abstractions, recording vetted non-issues under `Probed & Dismissed`.
-- Contract boundary: Classify any fix that alters public APIs, schemas, CLI/wire contracts, or documented behavior as `Track: SDD`. Keep `SDD` items out of automatic batch execution and run them individually via `spec-driven-development` only when the user opts in.
+- Track boundary: Classify findings using the `AGENTS.md` `Spec-driven` and `Direct execution` criteria.
+  - Tag as `Track: SDD` only fixes that alter external or durable contracts, documented user-facing behavior, or architectural trade-offs.
+  - Keep contained workspace-internal refactors on `Track: direct`, including unpublished crate `pub` types or private package exports updated atomically with their in-repo callers.
+  - Keep `SDD` items out of automatic batch execution and run them individually via `spec-driven-development` only when the user opts in.
 
 ## Phase 1: Parallel Audit & Checklist (Lead Orchestrator)
 
@@ -31,7 +34,7 @@ disable-model-invocation: true
 - Instruct each auditor to:
   - Audit its partition against `AGENTS.md`, `docs/architecture.md`, and `repo-checks.md` when present, focusing on defects, missing falsifiable tests, invariant gaps, and duplication missed by baseline tools.
   - Stay report-only: read files, run targeted read-only checks, or execute temporary probes in the scratch directory outside the repo; leave tracked files, draft files, and git state untouched.
-  - Filter candidates for concrete payoff without over-engineering or unintended behavior changes, tagging contract-changing candidates as `Track: SDD`.
+  - Filter candidates for concrete payoff without over-engineering; tag `Track: SDD` only for `AGENTS.md` `Spec-driven` changes and keep contained internal refactors `Track: direct`.
   - Return verified findings, a `Probed & Dismissed` list, and a brief inventory of shared helpers or cross-boundary seams for cross-slice consolidation.
 - Done when every partition auditor has reported back and `git status` shows no modifications.
 
@@ -58,12 +61,12 @@ Run each approved `direct` batch in order. When the user approves an `SDD` item,
   - Dispatch a fresh subagent in the same workspace with the active batch's checklist items and verification commands, instructing it to:
     - Locate targets by symbol and context using line numbers as hints, implement only the batch's items under `AGENTS.md`, and add falsifiable tests reproducing any bugs first.
     - Pass the batch verification gate, remove scratch files, leave the checklist and git state untouched, and return changed files plus gate output.
-    - Stop and report to Lead if an item is already resolved, contradicts current code, or requires a public contract change so Lead can update the checklist or reclassify the item as `SDD`.
+    - Stop and report to Lead if an item is already resolved, contradicts current code, or requires an external or durable contract change so Lead can update the checklist or reclassify it as `SDD`.
 - **Review (fresh independent Reviewer subagent)**:
   - Dispatch a fresh subagent in the same workspace instructed to run `review-implementation` against the active batch items in `docs/specs/drafts/YYYY-MM-DD-code-audit.md` and the uncommitted diff.
 - **Adjudicate verdict (Lead Orchestrator)**:
   - `Changes required`: Re-dispatch Implementer with the `Blocker` findings, then re-run a fresh Reviewer. Escalate to the user after 2 failed cycles.
-  - `Flag` items: Fold durable docs-impact flags into `docs/architecture.md` or packaged docs before committing; stop and ask the user on scope, public-API, or architectural trade-off flags instead of committing past them.
+  - `Flag` items: Fold durable docs-impact flags into `docs/architecture.md` or packaged docs before committing; stop and ask the user on scope, published-API, or architectural trade-off flags instead of committing past them.
   - `Minor` items: Run one focused Implementer cleanup pass and re-run the batch verification gate, or record an explicit waiver reason in the batch summary.
 - **Commit and checkpoint (Lead Orchestrator)**:
   - Confirm the verification gate passed on the final diff, then stage only the batch's touched code, test, and durable doc paths explicitly; never run `git add -A` or stage the draft checklist.
@@ -100,7 +103,7 @@ Summary: `<N>` P0 (`<d>` `direct`, `<s>` `SDD`), `<N>` P1 (`<d>` `direct`, `<s>`
   - Evidence: `<Concrete defect proof from code trace or scratch probe>`
   - Missing tests: `<Falsifiable tests to add, or None (structural)>`
   - Smallest fix: `<Minimal origin-level fix>`
-  - Track: `<direct | SDD (contract change reason)>`
+  - Track: `<direct | SDD (contract or trade-off reason)>`
 
 ## P1: High-leverage correctness, parity, and structural debt
 
@@ -111,7 +114,7 @@ Summary: `<N>` P0 (`<d>` `direct`, `<s>` `SDD`), `<N>` P1 (`<d>` `direct`, `<s>`
   - Evidence: `<Concrete proof>`
   - Missing tests: `<Falsifiable tests to add, or None (structural)>`
   - Smallest fix: `<Minimal origin-level fix>`
-  - Track: `<direct | SDD (contract change reason)>`
+  - Track: `<direct | SDD (contract or trade-off reason)>`
 
 ## P2: Targeted surgical hygiene and coverage wins
 
@@ -119,7 +122,7 @@ Summary: `<N>` P0 (`<d>` `direct`, `<s>` `SDD`), `<N>` P1 (`<d>` `direct`, `<s>`
   - Scope: `<module / package / crate>` | Location: `<path:lines>`
   - Rule: `<Rule reference>`
   - Smallest fix: `<Minimal fix and covering test>`
-  - Track: `<direct | SDD (contract change reason)>`
+  - Track: `<direct | SDD (contract or trade-off reason)>`
 
 ## Probed & Dismissed (do not re-litigate)
 

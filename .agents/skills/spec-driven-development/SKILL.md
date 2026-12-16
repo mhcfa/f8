@@ -2,9 +2,9 @@
 name: spec-driven-development
 description: >-
   Tri-agent spec-driven development (SDD) workflow.
-  Use when a change alters or introduces a contract (schemas, AST/IR/DSL, module boundaries, public CLI/SDK/API),
-  carries open architectural trade-offs, or spans multiple increments;
-  do not use for single-increment fixes or doc/skill updates within existing contracts.
+  Use for external or durable contract changes (published APIs, CLI interfaces, wire/file schemas, core AST/IR/DSL, architectural layering),
+  competing architectural trade-offs, or multi-increment work;
+  do not use for single-increment fixes, doc/skill updates, or contained refactors of internal/unpublished workspace symbols.
 ---
 
 # Spec-Driven Development Workflow
@@ -45,7 +45,7 @@ description: >-
 - Dispatch a fresh-context subagent in the same workspace instructing it to run `review-implementation` against the target draft spec and uncommitted diff.
 - Verdict handling:
   - `Changes required`: Re-dispatch Implementer with findings, then re-run review with a fresh Reviewer. Escalate to the user after 2 failed cycles.
-  - `Approve with flags`: Resolve each `Flag` (decide directly, or ask the user when it affects scope, public API, or architecture) before step 5.
+  - `Approve with flags`: Resolve each `Flag` (decide directly, or ask the user when it affects scope, published API, or architecture) before step 5.
   - `Approve`: Proceed to step 5.
   - `Minor` findings (any verdict): Batch into one Implementer remediation pass, or waive explicitly with a reason.
 
