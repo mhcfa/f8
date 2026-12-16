@@ -497,6 +497,18 @@ class Table:
             final_val = input_val
             final_expr = input_expr
         elif has_existing:
+            if existing_val is not _UNSET and existing_expr is not None:
+                msg = (
+                    f"Cell override for row '{row}', col '{col}' "
+                    "cannot specify both 'value' and 'expr'"
+                )
+                raise ValueError(msg)
+            if existing_val is _UNSET and existing_expr is None:
+                msg = (
+                    f"Cell override for row '{row}', col '{col}' "
+                    "must specify either 'value' or 'expr'"
+                )
+                raise ValueError(msg)
             final_val = existing_val
             final_expr = existing_expr
         else:
@@ -733,9 +745,7 @@ type LaneItem = Lane | TableRef
 type BandItem = Band | TableRef
 
 
-def _validate_non_negative_int(value: object, field_name: str) -> int | None:
-    if value is None:
-        return None
+def _validate_required_non_negative_int(value: object, field_name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         msg = f"'{field_name}' must be a non-negative int, got {type(value).__name__}"
         raise TypeError(msg)
@@ -743,6 +753,12 @@ def _validate_non_negative_int(value: object, field_name: str) -> int | None:
         msg = f"'{field_name}' must be non-negative, got {value}"
         raise ValueError(msg)
     return value
+
+
+def _validate_non_negative_int(value: object, field_name: str) -> int | None:
+    if value is None:
+        return None
+    return _validate_required_non_negative_int(value, field_name)
 
 
 def _as_object_tuple(
@@ -1176,6 +1192,27 @@ def _validate_sheet_layout(
     return validated_layout, float(col_width)
 
 
+def _validate_freeze_panes(value: object) -> tuple[int, int] | None:
+    if value is None:
+        return None
+    if not isinstance(value, tuple):
+        msg = (
+            "freeze_panes must be a tuple of two non-negative integers (row, col), "
+            f"got {type(value).__name__}"
+        )
+        raise TypeError(msg)
+    items = cast(tuple[object, ...], value)
+    if len(items) != 2:
+        msg = (
+            "freeze_panes must be a tuple of two non-negative integers (row, col), "
+            f"got length {len(items)}"
+        )
+        raise ValueError(msg)
+    row = _validate_required_non_negative_int(items[0], "freeze_panes[0]")
+    col = _validate_required_non_negative_int(items[1], "freeze_panes[1]")
+    return (row, col)
+
+
 class Sheet:
     """Fluent container for worksheets containing financial tables."""
 
@@ -1191,15 +1228,7 @@ class Sheet:
         col_width: float | None = None,
         print: PrintSetup | SheetPrintOverrideDict | Literal["none"] | None = None,
     ) -> None:
-        if freeze_panes is not None:
-            r, c = freeze_panes
-            if r < 0 or c < 0:
-                msg = (
-                    "freeze_panes must be a tuple of two non-negative integers (row, col), "
-                    f"got {freeze_panes!r}"
-                )
-                raise ValueError(msg)
-
+        validated_freeze_panes = _validate_freeze_panes(freeze_panes)
         validated_layout, validated_col_width = _validate_sheet_layout(layout, col_width)
         base_print = model.print if model is not None else None
         resolved_print = _resolve_print(base_print, print, scope="sheet")
@@ -1207,7 +1236,7 @@ class Sheet:
         self.name = name
         self.tab_color = tab_color
         self.show_gridlines = show_gridlines
-        self.freeze_panes = freeze_panes
+        self.freeze_panes: tuple[int, int] | None = validated_freeze_panes
         self.layout: SheetLayoutMode = validated_layout
         self.col_width: float | None = validated_col_width
         self.print: SheetPrintDict | None = resolved_print
@@ -1440,7 +1469,8 @@ class Model:
         print: PrintSetup | SheetPrintOverrideDict | Literal["none"] | None = None,
     ) -> Sheet:
         """Creates and appends a new `Sheet` to the model."""
-        if name in self._sheet_names:
+        normalized_name = name.lower()
+        if normalized_name in self._sheet_names:
             raise ValueError(f"Sheet '{name}' already exists in model '{self.name}'")
 
         sheet = Sheet(
@@ -1454,7 +1484,7 @@ class Model:
             print=print,
         )
         self._sheets.append(sheet)
-        self._sheet_names.add(name)
+        self._sheet_names.add(normalized_name)
         return sheet
 
     def get_sheet(self, name: str) -> Sheet:

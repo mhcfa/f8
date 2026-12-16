@@ -316,6 +316,47 @@ describe("TypeScript Fluent Builder DSL", () => {
     expect(() =>
       table.setCell("existing", "c2", { value: 10.0, expr: "10.0" })
     ).toThrow("cannot specify both 'value' and 'expr'")
+
+    // Non-plain and unsupported cell values fail eagerly on both populated and empty cells
+    const strictTbl = new Table("TStrictCell", "Strict Cell Table")
+    strictTbl.addColumn("c1", { header: "C1" })
+    strictTbl.addColumn("c2", { header: "C2" })
+    strictTbl.addRow("r1", { cells: { c1: 100.0 } })
+    const untypedStrictTbl = strictTbl as unknown as {
+      setCell(row: string, col: string, cell: unknown): Table
+      setCells(rows: unknown, cols: unknown, cell: unknown): Table
+    }
+
+    const unsupportedCells: readonly unknown[] = [
+      [1, 2],
+      new Date(0),
+      new Map(),
+      () => {},
+      undefined,
+      Symbol("bad"),
+      10n,
+    ]
+    for (const badCell of unsupportedCells) {
+      expect(() => untypedStrictTbl.setCell("r1", "c1", badCell)).toThrow()
+      expect(() => untypedStrictTbl.setCell("r1", "c2", badCell)).toThrow()
+      expect(() =>
+        untypedStrictTbl.setCells("r1", ["c1", "c2"], badCell)
+      ).toThrow()
+    }
+
+    // Non-scalar values inside Cell / DetailedCellInput fail eagerly too
+    const UntypedCellCtor = Cell as unknown as new (options: unknown) => Cell
+    for (const badVal of [[1, 2], new Date(0), new Map(), () => {}, 10n]) {
+      expect(() => new UntypedCellCtor({ value: badVal })).toThrow("Cell")
+      expect(() =>
+        untypedStrictTbl.setCell("r1", "c1", { value: badVal })
+      ).toThrow("Cell")
+    }
+
+    // All rejected overrides above left the populated cell intact
+    expect(strictTbl.toSpec().rows).toEqual([
+      { kind: "data", id: "r1", cells: { c1: 100.0 } },
+    ])
   })
 
   it("header specification validation", () => {
@@ -364,6 +405,16 @@ describe("TypeScript Fluent Builder DSL", () => {
     expect(() => model.addSheet("Sheet1")).toThrow(
       "Sheet 'Sheet1' already exists"
     )
+    expect(() => model.addSheet("sheet1")).toThrow(
+      "Sheet 'sheet1' already exists"
+    )
+    expect(() => model.addSheet("SHEET1")).toThrow(
+      "Sheet 'SHEET1' already exists"
+    )
+
+    // getSheet stays exact-match while addSheet enforces case-insensitive uniqueness
+    expect(model.getSheet("Sheet1")).toBe(sheet)
+    expect(() => model.getSheet("sheet1")).toThrow("Sheet 'sheet1' not found")
 
     const table = sheet.addTable("T1", "Table 1")
     expect(() => sheet.addTable("T1", "Duplicate Table")).toThrow(
@@ -485,6 +536,24 @@ describe("TypeScript Fluent Builder DSL", () => {
     expect(
       () => new Sheet("DirectInvalid", { freezePanes: { row: 2, col: -1 } })
     ).toThrow("freezePanes")
+
+    const UntypedSheetCtor = Sheet as unknown as new (
+      name: string,
+      options?: unknown
+    ) => Sheet
+    for (const badFreeze of [
+      { row: true, col: false },
+      { row: 1, col: true },
+      { row: 1.5, col: 0 },
+      { row: Number.NaN, col: 0 },
+      { row: 0, col: Number.POSITIVE_INFINITY },
+      { row: 1 },
+      {},
+    ]) {
+      expect(
+        () => new UntypedSheetCtor("BadFreeze", { freezePanes: badFreeze })
+      ).toThrow("freezePanes")
+    }
   })
 
   it("normalizes currency codes to lowercase and unwraps pure Cell values in toSpec()", () => {
@@ -2333,6 +2402,45 @@ describe("TypeScript Fluent Builder DSL", () => {
           } as unknown as SheetPrintOverrideInput,
         })
     ).toThrow("Unknown print configuration key")
+
+    // Empty or all-undefined header/footer objects fail eagerly
+    expect(
+      () =>
+        new Model({
+          print: { paperSize: "a4", header: {} },
+        })
+    ).toThrow("at least one")
+    expect(
+      () =>
+        new Model({
+          print: { paperSize: "a4", footer: {} },
+        })
+    ).toThrow("at least one")
+    expect(
+      () =>
+        new Model({
+          print: { paperSize: "a4", header: { left: undefined } },
+        })
+    ).toThrow("at least one")
+    expect(
+      () =>
+        new Sheet("EmptyHdrSheet", {
+          print: { paperSize: "a4", header: {} },
+        })
+    ).toThrow("at least one")
+    expect(
+      () =>
+        new Sheet("EmptyFtrSheet", {
+          print: {
+            paperSize: "a4",
+            footer: { left: undefined, center: undefined, right: undefined },
+          },
+        })
+    ).toThrow("at least one")
+    const printBaseModel = new Model({ print: { paperSize: "a4" } })
+    expect(() =>
+      printBaseModel.addSheet("EmptyOverrideHdr", { print: { header: {} } })
+    ).toThrow("at least one")
 
     // No-op "none" opt-outs when unset
     const noPrintSheet = new Sheet("NoPrint", { print: "none" })

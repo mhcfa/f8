@@ -42,7 +42,11 @@ import type {
   TableSpecInput,
   ThemeInput,
 } from "./types.js"
-import { findUnknownObjectKey, isPlainObject } from "./validation.js"
+import {
+  describeValueKind,
+  findUnknownObjectKey,
+  isPlainObject,
+} from "./validation.js"
 
 const ALLOWED_CELL_KEYS: ReadonlySet<string> = new Set([
   "value",
@@ -162,6 +166,15 @@ function normalizeCurrency(currency: CurrencyCode): CurrencyCode {
   return currency.toLowerCase() as CurrencyCode
 }
 
+function isCellValueLiteral(value: unknown): value is CellValueLiteral {
+  return (
+    value === null ||
+    typeof value === "number" ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  )
+}
+
 export class Cell {
   readonly value: CellValueLiteral | undefined
   readonly expr: string | null
@@ -183,6 +196,11 @@ export class Cell {
     }
     if (!hasValue && !hasExpr) {
       throw new Error("Cell must specify either 'value' or 'expr'")
+    }
+    if (hasValue && !isCellValueLiteral(options.value)) {
+      throw new Error(
+        `Cell 'value' must be a number, string, boolean, or null, got ${describeValueKind(options.value)}`
+      )
     }
 
     this.value = options.value
@@ -286,6 +304,72 @@ function isAxisSlice(
   selector: unknown
 ): selector is Readonly<Record<string, unknown>> {
   return isPlainObject(selector) && !(Symbol.iterator in selector)
+}
+
+interface ExtractedCellFields {
+  readonly value: CellValueLiteral | undefined
+  readonly expr: string | undefined
+  readonly style: SemanticStyle | undefined
+  readonly highlight: boolean | undefined
+  readonly shade: Shade | undefined
+  readonly format: FormatPreset | undefined
+  readonly decimals: number | undefined
+  readonly currency: CurrencyCode | undefined
+  readonly indent: number | undefined
+  readonly note: string | undefined
+}
+
+function extractCellFields(
+  cell: unknown,
+  context: string
+): ExtractedCellFields {
+  if (cell instanceof Cell) {
+    return {
+      value: cell.value,
+      expr: cell.expr ?? undefined,
+      style: cell.style ?? undefined,
+      highlight: cell.highlight ?? undefined,
+      shade: cell.shade ?? undefined,
+      format: cell.format ?? undefined,
+      decimals: cell.decimals ?? undefined,
+      currency: cell.currency ?? undefined,
+      indent: cell.indent ?? undefined,
+      note: cell.note ?? undefined,
+    }
+  }
+  if (isPlainObject(cell)) {
+    assertPlainObjectKeys(cell, "Cell options", ALLOWED_CELL_KEYS)
+    const cellObj = cell as DetailedCellInput
+    return {
+      value: cellObj.value,
+      expr: cellObj.expr,
+      style: cellObj.style,
+      highlight: cellObj.highlight,
+      shade: cellObj.shade,
+      format: cellObj.format,
+      decimals: cellObj.decimals,
+      currency: cellObj.currency,
+      indent: cellObj.indent,
+      note: cellObj.note,
+    }
+  }
+  if (isCellValueLiteral(cell)) {
+    return {
+      value: cell,
+      expr: undefined,
+      style: undefined,
+      highlight: undefined,
+      shade: undefined,
+      format: undefined,
+      decimals: undefined,
+      currency: undefined,
+      indent: undefined,
+      note: undefined,
+    }
+  }
+  throw new Error(
+    `${context} must be a scalar literal, Cell, or plain options object, got ${describeValueKind(cell)}`
+  )
 }
 
 export class Table {
@@ -570,116 +654,47 @@ export class Table {
     if (!targetRow) {
       throw new Error(`Row '${row}' does not exist in table '${this.id}'`)
     }
+    const base = extractCellFields(
+      cell,
+      `Cell override for row '${row}', col '${col}'`
+    )
     const hasExisting = Object.prototype.hasOwnProperty.call(
       targetRow.cells,
       col
     )
+    const existing = hasExisting
+      ? extractCellFields(
+          targetRow.cells[col],
+          `Existing cell for row '${row}', col '${col}'`
+        )
+      : undefined
 
-    let existingVal: CellValueLiteral | undefined = undefined
-    let existingExpr: string | undefined = undefined
-    let existingStyle: SemanticStyle | undefined = undefined
-    let existingHighlight: boolean | undefined = undefined
-    let existingShade: Shade | undefined = undefined
-    let existingFormat: FormatPreset | undefined = undefined
-    let existingDecimals: number | undefined = undefined
-    let existingCurrency: CurrencyCode | undefined = undefined
-    let existingIndent: number | undefined = undefined
-    let existingNote: string | undefined = undefined
-
-    if (hasExisting) {
-      const existingCell = targetRow.cells[col]
-      if (existingCell instanceof Cell) {
-        existingVal = existingCell.value
-        existingExpr = existingCell.expr ?? undefined
-        existingStyle = existingCell.style ?? undefined
-        existingHighlight = existingCell.highlight ?? undefined
-        existingShade = existingCell.shade ?? undefined
-        existingFormat = existingCell.format ?? undefined
-        existingDecimals = existingCell.decimals ?? undefined
-        existingCurrency = existingCell.currency ?? undefined
-        existingIndent = existingCell.indent ?? undefined
-        existingNote = existingCell.note ?? undefined
-      } else if (typeof existingCell === "object" && existingCell !== null) {
-        assertPlainObjectKeys(existingCell, "Cell options", ALLOWED_CELL_KEYS)
-        existingVal = existingCell.value
-        existingExpr = existingCell.expr
-        existingStyle = existingCell.style
-        existingHighlight = existingCell.highlight
-        existingShade = existingCell.shade
-        existingFormat = existingCell.format
-        existingDecimals = existingCell.decimals
-        existingCurrency = existingCell.currency
-        existingIndent = existingCell.indent
-        existingNote = existingCell.note
-      } else {
-        existingVal = existingCell
-      }
-    }
-
-    let baseVal: CellValueLiteral | undefined = undefined
-    let baseExpr: string | undefined = undefined
-    let baseStyle: SemanticStyle | undefined = undefined
-    let baseHighlight: boolean | undefined = undefined
-    let baseShade: Shade | undefined = undefined
-    let baseFormat: FormatPreset | undefined = undefined
-    let baseDecimals: number | undefined = undefined
-    let baseCurrency: CurrencyCode | undefined = undefined
-    let baseIndent: number | undefined = undefined
-    let baseNote: string | undefined = undefined
-
-    if (cell instanceof Cell) {
-      baseVal = cell.value
-      baseExpr = cell.expr ?? undefined
-      baseStyle = cell.style ?? undefined
-      baseHighlight = cell.highlight ?? undefined
-      baseShade = cell.shade ?? undefined
-      baseFormat = cell.format ?? undefined
-      baseDecimals = cell.decimals ?? undefined
-      baseCurrency = cell.currency ?? undefined
-      baseIndent = cell.indent ?? undefined
-      baseNote = cell.note ?? undefined
-    } else if (typeof cell === "object" && cell !== null) {
-      assertPlainObjectKeys(cell, "Cell options", ALLOWED_CELL_KEYS)
-      baseVal = cell.value
-      baseExpr = cell.expr
-      baseStyle = cell.style
-      baseHighlight = cell.highlight
-      baseShade = cell.shade
-      baseFormat = cell.format
-      baseDecimals = cell.decimals
-      baseCurrency = cell.currency
-      baseIndent = cell.indent
-      baseNote = cell.note
-    } else {
-      baseVal = cell
-    }
-
-    const hasInputPayload = baseVal !== undefined || baseExpr !== undefined
+    const hasInputPayload = base.value !== undefined || base.expr !== undefined
 
     let finalVal: CellValueLiteral | undefined
     let finalExpr: string | undefined
 
     if (hasInputPayload) {
-      if (baseVal !== undefined && baseExpr !== undefined) {
+      if (base.value !== undefined && base.expr !== undefined) {
         throw new Error(
           `Cell override for row '${row}', col '${col}' cannot specify both 'value' and 'expr'`
         )
       }
-      finalVal = baseVal
-      finalExpr = baseExpr
-    } else if (hasExisting) {
-      if (existingVal !== undefined && existingExpr !== undefined) {
+      finalVal = base.value
+      finalExpr = base.expr
+    } else if (existing !== undefined) {
+      if (existing.value !== undefined && existing.expr !== undefined) {
         throw new Error(
           `Cell override for row '${row}', col '${col}' cannot specify both 'value' and 'expr'`
         )
       }
-      if (existingVal === undefined && existingExpr === undefined) {
+      if (existing.value === undefined && existing.expr === undefined) {
         throw new Error(
           `Cell override for row '${row}', col '${col}' must specify either 'value' or 'expr'`
         )
       }
-      finalVal = existingVal
-      finalExpr = existingExpr
+      finalVal = existing.value
+      finalExpr = existing.expr
     } else {
       throw new Error(
         `Cell override for row '${row}', col '${col}' must specify either 'value' or 'expr'`
@@ -689,14 +704,14 @@ export class Table {
     return new Cell({
       value: finalVal,
       expr: finalExpr,
-      style: baseStyle ?? existingStyle,
-      highlight: baseHighlight ?? existingHighlight,
-      shade: baseShade ?? existingShade,
-      format: baseFormat ?? existingFormat,
-      decimals: baseDecimals ?? existingDecimals,
-      currency: baseCurrency ?? existingCurrency,
-      indent: baseIndent ?? existingIndent,
-      note: baseNote ?? existingNote,
+      style: base.style ?? existing?.style,
+      highlight: base.highlight ?? existing?.highlight,
+      shade: base.shade ?? existing?.shade,
+      format: base.format ?? existing?.format,
+      decimals: base.decimals ?? existing?.decimals,
+      currency: base.currency ?? existing?.currency,
+      indent: base.indent ?? existing?.indent,
+      note: base.note ?? existing?.note,
     })
   }
 
@@ -980,6 +995,15 @@ function normalizeHeaderFooterInput(
         out.right = zoneVal
       }
     }
+  }
+  if (
+    out.left === undefined &&
+    out.center === undefined &&
+    out.right === undefined
+  ) {
+    throw new Error(
+      `Print ${section} must specify at least one of 'left', 'center', or 'right'`
+    )
   }
   return out
 }
@@ -1485,13 +1509,14 @@ export class Model {
       "Sheet options",
       ALLOWED_ADD_SHEET_OPTION_KEYS
     )
-    if (this.#sheetNames.has(name)) {
+    const normalizedName = name.toLowerCase()
+    if (this.#sheetNames.has(normalizedName)) {
       throw new Error(`Sheet '${name}' already exists in model '${this.name}'`)
     }
 
     const sheet = new Sheet(name, { ...options, model: this })
     this.#sheets.push(sheet)
-    this.#sheetNames.add(name)
+    this.#sheetNames.add(normalizedName)
     return sheet
   }
 

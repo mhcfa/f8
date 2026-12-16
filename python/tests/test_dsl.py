@@ -261,6 +261,28 @@ def test_scenario_5_point_cell_override_via_set_cell() -> None:
     with pytest.raises(ValueError, match="either 'value' or 'expr'"):
         table.set_cell(row="existing", col="c2", note="Invalid")
 
+    # Merging metadata onto an invalid existing-cell dict includes row/col context
+    bad_table = Table("TBad", title="Bad Existing Cells")
+    bad_table.add_column("c1", header="Col 1")
+    bad_table.add_row("r_empty", cells={"c1": {"note": "x"}})
+    bad_table.add_row("r_both", cells={"c1": {"value": 1, "expr": "2"}})
+
+    with pytest.raises(
+        ValueError,
+        match="row 'r_empty', col 'c1' must specify either 'value' or 'expr'",
+    ):
+        bad_table.set_cell("r_empty", "c1", style="bold")
+    with pytest.raises(
+        ValueError,
+        match="row 'r_both', col 'c1' cannot specify both 'value' and 'expr'",
+    ):
+        bad_table.set_cell("r_both", "c1", note="y")
+    with pytest.raises(
+        ValueError,
+        match="row 'r_empty', col 'c1' must specify either 'value' or 'expr'",
+    ):
+        bad_table.set_cells("r_empty", "c1", style="bold")
+
 
 def test_scenario_6_header_specification_validation() -> None:
     table = Table("T1", title="Table 1")
@@ -296,6 +318,15 @@ def test_scenario_7_duplicate_identifier_validation() -> None:
     sheet = model.add_sheet("Sheet1")
     with pytest.raises(ValueError, match="Sheet 'Sheet1' already exists"):
         model.add_sheet("Sheet1")
+    with pytest.raises(ValueError, match="Sheet 'sheet1' already exists"):
+        model.add_sheet("sheet1")
+    with pytest.raises(ValueError, match="Sheet 'SHEET1' already exists"):
+        model.add_sheet("SHEET1")
+
+    # get_sheet remains exact-match even though add_sheet is case-insensitive
+    assert model.get_sheet("Sheet1") is sheet
+    with pytest.raises(KeyError, match="Sheet 'sheet1' not found"):
+        model.get_sheet("sheet1")
 
     table = sheet.add_table("T1", title="Table 1")
     with pytest.raises(ValueError, match="Table 'T1' already exists"):
@@ -409,6 +440,33 @@ def test_scenario_10_worksheet_freeze_panes_split_coordinates() -> None:
     # Invalid freeze_panes via direct Sheet construction
     with pytest.raises(ValueError, match="freeze_panes"):
         Sheet("DirectInvalid", freeze_panes=(2, -1))
+
+    # Non-int elements (bool, float, NaN, inf, str, None) raise TypeError eagerly
+    bad_typed_freeze_panes: list[object] = [
+        (True, False),
+        (1, True),
+        (1.5, 0),
+        (0, 2.5),
+        (float("nan"), 0),
+        (0, float("inf")),
+        ("1", 0),
+        (None, 0),
+        [1, 2],
+        "12",
+        b"\x01\x02",
+        {"row": 1, "col": 2},
+        123,
+    ]
+    for bad_fp in bad_typed_freeze_panes:
+        with pytest.raises(TypeError, match="freeze_panes"):
+            Sheet("BadType", freeze_panes=cast(tuple[int, int], bad_fp))
+        with pytest.raises(TypeError, match="freeze_panes"):
+            model.add_sheet("BadTypeModel", freeze_panes=cast(tuple[int, int], bad_fp))
+
+    # Wrong-length tuples raise ValueError eagerly
+    for bad_len_fp in ((), (1,), (1, 2, 3)):
+        with pytest.raises(ValueError, match="freeze_panes"):
+            Sheet("BadLen", freeze_panes=cast(tuple[int, int], bad_len_fp))
 
 
 def test_currency_normalization() -> None:
