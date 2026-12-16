@@ -109,7 +109,7 @@ sheet.setBands([
 
 | Preset           | Default `decimals` | Supports `decimals` | Supports `currency` | In-memory sample (`+` / `-` / `0`)                 | Notes                                                         |
 | :--------------- | :----------------- | :------------------ | :------------------ | :------------------------------------------------- | :------------------------------------------------------------ |
-| `"currency"`     | `0`                | `0..=14`            | Yes (default `USD`) | `"$1,250"` / `"($1,250)"` / `"$0"`                 | Excel: zero displays `-`                                      |
+| `"currency"`     | `0`                | `0..=14`            | Yes (default `usd`) | `"$1,250"` / `"($1,250)"` / `"$0"`                 | Excel: zero displays `-`                                      |
 | `"number"`       | `0`                | `0..=14`            | No                  | `"1,250"` / `"(1,250)"` / `"0"`                    | Excel: zero displays `-`                                      |
 | `"percentage"`   | `1`                | `0..=14`            | No                  | `"15.0%"` / `"(15.0%)"` / `"0.0%"`                 | Excel: zero displays `-`                                      |
 | `"multiple"`     | `1`                | `0..=14`            | No                  | `"12.5x"` / `"(12.5x)"` / `"0.0x"`                 | Excel: zero displays `-`                                      |
@@ -132,10 +132,10 @@ sheet.setBands([
 - Fill precedence: `highlight_fill` > `total_fill` (or shade) > `subtotal_fill` (or shade) > shade > `data_fill`.
 - Font color precedence: `input_text` (`measure` literal inputs) > `highlight_text` > `total_text` > `subtotal_text` > `data_text` (`descriptor` cells) > `formula_text`.
 
-### Currency Codes (`CurrencyCode`)
+### Currency Codes (`CurrencyCode` / `CurrencyCodeInput`)
 
-3-letter ISO codes (normalized to lowercase by builders and `compile(...)`):
-`USD`, `EUR`, `GBP`, `JPY`, `CHF`, `CAD`, `AUD`, `CNY`, `HKD`, `SGD`, `SEK`, `NOK`, `NZD`, `INR`, `BRL`.
+3-letter ISO codes (builders accept `CurrencyCodeInput` and normalize to lowercase; raw `compile(...)` and inspection outputs use canonical lowercase `CurrencyCode`):
+`usd`, `eur`, `gbp`, `jpy`, `chf`, `cad`, `aud`, `cny`, `hkd`, `sgd`, `sek`, `nok`, `nzd`, `inr`, `brl` (plus uppercase in builders).
 
 ### Theme Resolution (`ThemeInput = string | Readonly<Record<string, unknown>> | URL`)
 

@@ -17,11 +17,15 @@ from f8 import (
     BandItem,
     Cell,
     CellInputValue,
+    CellOptionsDict,
     CompiledModel,
+    CurrencyCode,
+    CurrencyCodeInput,
     HeaderFooter,
     HeaderFooterDict,
     Lane,
     LaneItem,
+    ManifestInput,
     Model,
     PageOrientation,
     PaperSize,
@@ -35,6 +39,7 @@ from f8 import (
     SpecificationError,
     Table,
     TableRef,
+    TableSpecDict,
 )
 
 
@@ -470,19 +475,27 @@ def test_scenario_10_worksheet_freeze_panes_split_coordinates() -> None:
 
 
 def test_currency_normalization() -> None:
+    table_curr: CurrencyCodeInput = "USD"
+    cell_opts: CellOptionsDict = {"value": 50.0, "format": "currency", "currency": "CAD"}
     model = Model()
     sheet = model.add_sheet("Sheet1")
-    table = sheet.add_table("T1", title="Table 1", currency="USD")
-    table.add_column("c1", header="Col 1", currency="EUR")
+    table = sheet.add_table("T1", title="Table 1", currency=table_curr)
+    table.add_column("c1", header="Col 1", format="currency", currency="EUR")
     table.add_column("c2", header="Col 2")
+    table.add_column("c3", header="Col 3", format="currency")
     table.add_row(
         "r1",
         cells={
-            "c1": Cell(100.0, currency="GBP"),
-            "c2": {"value": 50.0, "currency": "CAD"},
+            "c1": Cell(100.0, format="currency", currency="GBP"),
+            "c2": cell_opts,
+            "c3": 25.0,
         },
+        format="currency",
         currency="JPY",
     )
+    table.add_row("r2", cells={"c1": 10.0, "c2": 20.0, "c3": 30.0}, format="currency")
+    table.set_cell("r2", "c1", value=11.0, format="currency", currency="CHF")
+    table.set_cells("r2", ["c2", "c3"], value=22.0, format="currency", currency="AUD")
 
     _manifest, tables = model.__f8_spec__()
     assert tables[0] == {
@@ -496,6 +509,7 @@ def test_currency_normalization() -> None:
                 "id": "c1",
                 "role": "measure",
                 "headers": ["Col 1"],
+                "format": "currency",
                 "currency": "eur",
             },
             {
@@ -504,19 +518,46 @@ def test_currency_normalization() -> None:
                 "role": "measure",
                 "headers": ["Col 2"],
             },
+            {
+                "kind": "data",
+                "id": "c3",
+                "role": "measure",
+                "headers": ["Col 3"],
+                "format": "currency",
+            },
         ],
         "rows": [
             {
                 "kind": "data",
                 "id": "r1",
+                "format": "currency",
                 "currency": "jpy",
                 "cells": {
-                    "c1": {"value": 100.0, "currency": "gbp"},
-                    "c2": {"value": 50.0, "currency": "cad"},
+                    "c1": {"value": 100.0, "format": "currency", "currency": "gbp"},
+                    "c2": {"value": 50.0, "format": "currency", "currency": "cad"},
+                    "c3": 25.0,
                 },
-            }
+            },
+            {
+                "kind": "data",
+                "id": "r2",
+                "format": "currency",
+                "cells": {
+                    "c1": {"value": 11.0, "format": "currency", "currency": "chf"},
+                    "c2": {"value": 22.0, "format": "currency", "currency": "aud"},
+                    "c3": {"value": 22.0, "format": "currency", "currency": "aud"},
+                },
+            },
         ],
     }
+
+    compiled = model.compile()
+    c1_curr: CurrencyCode | None = compiled.inspect_cell("T1", "r1", "c1")["currency"]
+    assert c1_curr == "gbp"
+    assert compiled.inspect_cell("T1", "r1", "c2")["currency"] == "cad"
+    assert compiled.inspect_cell("T1", "r1", "c3")["currency"] == "jpy"
+    assert compiled.inspect_cell("T1", "r2", "c1")["currency"] == "chf"
+    assert compiled.inspect_cell("T1", "r2", "c2")["currency"] == "aud"
 
 
 def test_cell_input_value_runtime_evaluation() -> None:
@@ -609,7 +650,7 @@ def test_custom_theme_dict_on_model_init() -> None:
     table.add_row("r1", cells={"c1": 100.0})
 
     manifest, _ = model.__f8_spec__()
-    assert manifest["theme"] == custom_theme
+    assert manifest.get("theme") == custom_theme
 
     compiled = model.compile()
     assert compiled.summary()["theme_name"] == "firm_custom"
@@ -704,7 +745,7 @@ def test_custom_theme_path_on_model_init(tmp_path: Path) -> None:
     table.add_row("r1", cells={"c1": 100.0})
 
     manifest, _ = model.__f8_spec__()
-    assert manifest["theme"] == workspace_theme
+    assert manifest.get("theme") == workspace_theme
 
     compiled = model.compile()
     assert compiled.summary()["theme_name"] == "corporate_navy"
@@ -1810,7 +1851,7 @@ def test_sheet_grid_layout_validation_and_diagnostics() -> None:
             Sheet("BadWidth", layout="grid", col_width=bad_w)
 
     # Scenario 7: Raw compile rejects unknown fields on layout and out-of-bounds Pass 1 col_width
-    minimal_table = {
+    minimal_table: TableSpecDict = {
         "id": "T1",
         "title": "T1",
         "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
@@ -1824,17 +1865,23 @@ def test_sheet_grid_layout_validation_and_diagnostics() -> None:
     ):
         with pytest.raises(SpecificationError):
             f8.compile(
-                {
-                    "model_name": "BadRawLayout",
-                    "theme": "corporate_navy",
-                    "sheets": [
+                cast(
+                    ManifestInput,
+                    cast(
+                        object,
                         {
-                            "name": "S1",
-                            "layout": bad_layout,
-                            "bands": [{"lanes": [{"tables": ["T1"]}]}],
-                        }
-                    ],
-                },
+                            "model_name": "BadRawLayout",
+                            "theme": "corporate_navy",
+                            "sheets": [
+                                {
+                                    "name": "S1",
+                                    "layout": bad_layout,
+                                    "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                                }
+                            ],
+                        },
+                    ),
+                ),
                 [minimal_table],
             )
 
@@ -2252,15 +2299,15 @@ def test_sheet_print_settings_sdk_cascade_validation_and_e2e_parity() -> None:
 
     # Scenario 7: Raw f8.compile Pass 1 rejections
     # (empty header {}, smuggling, page_break rules, unknown fields)
-    min_tbl: dict[str, object] = {
+    min_tbl: TableSpecDict = {
         "id": "T1",
         "title": "T1",
         "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
         "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
     }
-    min_tbl2: dict[str, object] = {**min_tbl, "id": "T2"}
+    min_tbl2: TableSpecDict = {**min_tbl, "id": "T2"}
 
-    raw_invalid_cases: list[tuple[dict[str, object], list[dict[str, object]]]] = [
+    raw_invalid_cases: list[tuple[dict[str, object], list[TableSpecDict]]] = [
         # Empty header {}
         (
             {
@@ -2353,5 +2400,5 @@ def test_sheet_print_settings_sdk_cascade_validation_and_e2e_parity() -> None:
     ]
     for bad_manifest, bad_tables in raw_invalid_cases:
         with pytest.raises(SpecificationError) as exc_info:
-            f8.compile(bad_manifest, bad_tables)
+            f8.compile(cast(ManifestInput, cast(object, bad_manifest)), bad_tables)
         assert exc_info.value.table is None

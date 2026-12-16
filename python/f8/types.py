@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 
@@ -12,7 +12,40 @@ if TYPE_CHECKING:
     from f8.builder import AxisSelector as AxisSelector
     from f8.builder import CellInputValue as CellInputValue
 
-type CellValueDict = dict[str, object] | str
+type ExcelErrorVariant = Literal["Div0", "Value", "Ref", "Num", "Na", "Name"]
+
+
+class NumberCellValueDict(TypedDict):
+    """Serde-tagged numeric cell value payload."""
+
+    Number: float
+
+
+class TextCellValueDict(TypedDict):
+    """Serde-tagged text cell value payload."""
+
+    Text: str
+
+
+class BooleanCellValueDict(TypedDict):
+    """Serde-tagged boolean cell value payload."""
+
+    Boolean: bool
+
+
+class ErrorCellValueDict(TypedDict):
+    """Serde-tagged Excel error cell value payload."""
+
+    Error: ExcelErrorVariant
+
+
+type CellValueDict = (
+    NumberCellValueDict
+    | TextCellValueDict
+    | BooleanCellValueDict
+    | ErrorCellValueDict
+    | Literal["Empty"]
+)
 
 type ExcelErrorCode = Literal["#DIV/0!", "#VALUE!", "#REF!", "#NUM!", "#N/A", "#NAME?"]
 
@@ -268,21 +301,6 @@ type SemanticStyle = Literal["data", "bold", "subtotal", "total"]
 type Shade = Literal["none", "muted", "alt"]
 
 type CurrencyCode = Literal[
-    "USD",
-    "EUR",
-    "GBP",
-    "JPY",
-    "CHF",
-    "CAD",
-    "AUD",
-    "CNY",
-    "HKD",
-    "SGD",
-    "SEK",
-    "NOK",
-    "NZD",
-    "INR",
-    "BRL",
     "usd",
     "eur",
     "gbp",
@@ -299,6 +317,27 @@ type CurrencyCode = Literal[
     "inr",
     "brl",
 ]
+
+type CurrencyCodeInput = (
+    CurrencyCode
+    | Literal[
+        "USD",
+        "EUR",
+        "GBP",
+        "JPY",
+        "CHF",
+        "CAD",
+        "AUD",
+        "CNY",
+        "HKD",
+        "SGD",
+        "SEK",
+        "NOK",
+        "NZD",
+        "INR",
+        "BRL",
+    ]
+)
 
 type CellValueLiteral = float | int | str | bool | None
 type CellScalarValue = CellValueLiteral
@@ -379,6 +418,21 @@ class DetailedCellDict(TypedDict, total=False):
     note: str
 
 
+class CellOptionsDict(TypedDict, total=False):
+    """Fluent builder 0D cell override options dictionary accepting case-insensitive currencies."""
+
+    value: CellValueLiteral
+    expr: str
+    style: SemanticStyle
+    highlight: bool
+    shade: Shade
+    format: FormatPreset
+    decimals: int
+    currency: CurrencyCodeInput
+    indent: int
+    note: str
+
+
 class FreezePanesDict(TypedDict):
     """0-indexed split coordinate for worksheet freeze panes."""
 
@@ -435,54 +489,54 @@ class SheetPrintOverrideDict(TypedDict, total=False):
 class LaneSpecDict(TypedDict):
     """Specification dictionary for a vertical lane of tables within a band."""
 
-    tables: list[str]
+    tables: Sequence[str]
     table_gap: NotRequired[int]
 
 
 class BandSpecDict(TypedDict):
     """Specification dictionary for a horizontal band of lanes on a worksheet."""
 
-    lanes: list[LaneSpecDict]
+    lanes: Sequence[LaneSpecDict]
     gap: NotRequired[int]
     lane_gap: NotRequired[int]
     page_break_before: NotRequired[bool]
 
 
-class SheetSpecDict(TypedDict, total=False):
+class SheetSpecDict(TypedDict):
     """Worksheet manifest specification dictionary."""
 
     name: str
-    tab_color: str
-    freeze_panes: FreezePanesDict
-    show_gridlines: bool
-    layout: SheetLayoutSpecDict
-    print: SheetPrintDict
-    bands: list[BandSpecDict]
+    bands: Sequence[BandSpecDict]
+    tab_color: NotRequired[str]
+    freeze_panes: NotRequired[FreezePanesDict]
+    show_gridlines: NotRequired[bool]
+    layout: NotRequired[SheetLayoutSpecDict]
+    print: NotRequired[SheetPrintDict]
 
 
 class ProjectManifestDict(TypedDict):
     """Complete project manifest specification dictionary."""
 
     model_name: str
-    theme: Mapping[str, object] | str
-    sheets: list[SheetSpecDict]
+    theme: NotRequired[Mapping[str, object] | str]
+    sheets: Sequence[SheetSpecDict]
 
 
-class DataColumnSpecDict(TypedDict, total=False):
+class DataColumnSpecDict(TypedDict):
     """Specification dictionary for a tabular data column."""
 
     kind: Literal["data"]
     id: str
-    role: AxisRole
-    group: str
-    headers: list[str]
-    style: SemanticStyle
-    highlight: bool
-    shade: Shade
-    format: FormatPreset
-    decimals: int
-    currency: CurrencyCode
-    expr: str
+    role: NotRequired[AxisRole]
+    group: NotRequired[str]
+    headers: NotRequired[Sequence[str]]
+    style: NotRequired[SemanticStyle]
+    highlight: NotRequired[bool]
+    shade: NotRequired[Shade]
+    format: NotRequired[FormatPreset]
+    decimals: NotRequired[int]
+    currency: NotRequired[CurrencyCode]
+    expr: NotRequired[str]
 
 
 class GutterColumnSpecDict(TypedDict):
@@ -494,28 +548,28 @@ class GutterColumnSpecDict(TypedDict):
 type ColumnSpecDict = DataColumnSpecDict | GutterColumnSpecDict
 
 
-class DataRowSpecDict(TypedDict, total=False):
+class DataRowSpecDict(TypedDict):
     """Specification dictionary for a tabular data row."""
 
     kind: Literal["data"]
     id: str
-    style: SemanticStyle
-    highlight: bool
-    shade: Shade
-    format: FormatPreset
-    decimals: int
-    currency: CurrencyCode
-    expr: str
-    cells: dict[str, CellValueLiteral | DetailedCellDict]
+    style: NotRequired[SemanticStyle]
+    highlight: NotRequired[bool]
+    shade: NotRequired[Shade]
+    format: NotRequired[FormatPreset]
+    decimals: NotRequired[int]
+    currency: NotRequired[CurrencyCode]
+    expr: NotRequired[str]
+    cells: NotRequired[Mapping[str, CellValueLiteral | DetailedCellDict]]
 
 
-class SectionHeaderRowSpecDict(TypedDict, total=False):
+class SectionHeaderRowSpecDict(TypedDict):
     """Specification dictionary for a table section header row."""
 
     kind: Literal["section_header"]
     title: str
-    indent: int
-    note: str
+    indent: NotRequired[int]
+    note: NotRequired[str]
 
 
 class GutterRowSpecDict(TypedDict):
@@ -527,20 +581,20 @@ class GutterRowSpecDict(TypedDict):
 type RowSpecDict = DataRowSpecDict | SectionHeaderRowSpecDict | GutterRowSpecDict
 
 
-class TableSpecDict(TypedDict, total=False):
+class TableSpecDict(TypedDict):
     """Specification dictionary for a complete financial table."""
 
     id: str
     title: str
-    subtitles: list[str]
-    currency: CurrencyCode
-    collapsible: bool
-    columns: list[ColumnSpecDict]
-    rows: list[RowSpecDict]
+    subtitles: NotRequired[Sequence[str]]
+    currency: NotRequired[CurrencyCode]
+    collapsible: NotRequired[bool]
+    columns: Sequence[ColumnSpecDict]
+    rows: Sequence[RowSpecDict]
 
 
-type ManifestInput = Mapping[str, object]
-type TableInput = Mapping[str, object]
+type ManifestInput = ProjectManifestDict
+type TableInput = TableSpecDict
 type ThemeInput = Mapping[str, object] | Path | str
 
 

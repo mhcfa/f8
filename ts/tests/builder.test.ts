@@ -18,8 +18,14 @@ import {
   type BandSpecInput,
   Cell,
   type CellInputValue,
+  type CellOptions,
+  type CellValueDict,
   compile,
   CompiledModel,
+  type CurrencyCode,
+  type CurrencyCodeInput,
+  type ExcelErrorCode,
+  type ExcelErrorVariant,
   type HeaderFooterInput,
   type LaneInput,
   type LaneInputItem,
@@ -556,20 +562,60 @@ describe("TypeScript Fluent Builder DSL", () => {
     }
   })
 
-  it("normalizes currency codes to lowercase and unwraps pure Cell values in toSpec()", () => {
+  it("normalizes currency codes to lowercase across Table, addColumn, addRow, Cell, setCell, setCells and compiles cleanly", () => {
+    const tableCurr: CurrencyCodeInput = "USD"
+    const cellOpts: CellOptions = {
+      value: 50.0,
+      format: "currency",
+      currency: "CAD",
+    }
     const model = new Model()
     const sheet = model.addSheet("Sheet1")
-    const table = sheet.addTable("T1", "Table 1", { currency: "USD" })
-    table.addColumn("c1", { header: "Col 1", currency: "EUR" })
+    const table = sheet.addTable("T1", "Table 1", { currency: tableCurr })
+    table.addColumn("c1", {
+      header: "Col 1",
+      format: "currency",
+      currency: "EUR",
+    })
     table.addColumn("c2", { header: "Col 2" })
-    table.addColumn("c3", { header: "Col 3" })
+    table.addColumn("c3", { header: "Col 3", format: "currency" })
+    table.addColumn("c4", { header: "Col 4" })
     table.addRow("r1", {
       cells: {
-        c1: new Cell({ value: 100.0, currency: "GBP" }),
-        c2: { value: 50.0, currency: "CAD" },
+        c1: new Cell({ value: 100.0, format: "currency", currency: "GBP" }),
+        c2: cellOpts,
         c3: new Cell({ value: 25.0 }),
+        c4: 10.0,
       },
+      format: "currency",
       currency: "JPY",
+    })
+    table.addRow("r2", {
+      cells: {
+        c1: 10.0,
+        c2: 20.0,
+        c3: 30.0,
+        c4: 40.0,
+      },
+      format: "currency",
+    })
+    table.setCell("r2", "c1", {
+      value: 11.0,
+      format: "currency",
+      currency: "CHF",
+    })
+    table.setCells("r2", ["c2", "c3"], {
+      value: 22.0,
+      format: "currency",
+      currency: "AUD",
+    })
+    table.addRow("err_row", {
+      cells: {
+        c1: { expr: "1 / 0" },
+        c2: 0.0,
+        c3: 0.0,
+        c4: 0.0,
+      },
     })
 
     const { tables } = model.toSpec()
@@ -584,6 +630,7 @@ describe("TypeScript Fluent Builder DSL", () => {
           id: "c1",
           role: "measure",
           headers: ["Col 1"],
+          format: "currency",
           currency: "eur",
         },
         {
@@ -597,21 +644,81 @@ describe("TypeScript Fluent Builder DSL", () => {
           id: "c3",
           role: "measure",
           headers: ["Col 3"],
+          format: "currency",
+        },
+        {
+          kind: "data",
+          id: "c4",
+          role: "measure",
+          headers: ["Col 4"],
         },
       ],
       rows: [
         {
           kind: "data",
           id: "r1",
+          format: "currency",
           currency: "jpy",
           cells: {
-            c1: { value: 100.0, currency: "gbp" },
-            c2: { value: 50.0, currency: "cad" },
+            c1: { value: 100.0, format: "currency", currency: "gbp" },
+            c2: { value: 50.0, format: "currency", currency: "cad" },
             c3: 25.0,
+            c4: 10.0,
+          },
+        },
+        {
+          kind: "data",
+          id: "r2",
+          format: "currency",
+          cells: {
+            c1: { value: 11.0, format: "currency", currency: "chf" },
+            c2: { value: 22.0, format: "currency", currency: "aud" },
+            c3: { value: 22.0, format: "currency", currency: "aud" },
+            c4: 40.0,
+          },
+        },
+        {
+          kind: "data",
+          id: "err_row",
+          cells: {
+            c1: { expr: "1 / 0" },
+            c2: 0.0,
+            c3: 0.0,
+            c4: 0.0,
           },
         },
       ],
     })
+
+    // End-to-end compile succeeds and emits canonical lowercase CurrencyCode on inspections
+    const compiled = model.compile()
+    const c1Curr: CurrencyCode | null = compiled.inspectCell(
+      "T1",
+      "r1",
+      "c1"
+    ).currency
+    expect(c1Curr).toBe("gbp")
+    expect(compiled.inspectCell("T1", "r1", "c2").currency).toBe("cad")
+    expect(compiled.inspectCell("T1", "r1", "c4").currency).toBe("jpy")
+    expect(compiled.inspectCell("T1", "r2", "c1").currency).toBe("chf")
+    expect(compiled.inspectCell("T1", "r2", "c2").currency).toBe("aud")
+    expect(compiled.inspectCell("T1", "r2", "c4").currency).toBe("usd")
+
+    // Narrowed CellValueDict uses ExcelErrorVariant while CellError.error uses ExcelErrorCode
+    const errVal: CellValueDict = compiled.inspectCell(
+      "T1",
+      "err_row",
+      "c1"
+    ).evaluatedValue
+    expect(errVal).toEqual({ Error: "Div0" })
+    if (typeof errVal === "object" && "Error" in errVal) {
+      const variant: ExcelErrorVariant = errVal.Error
+      expect(variant).toBe("Div0")
+    } else {
+      expect.unreachable("Expected Error CellValueDict")
+    }
+    const errCode: ExcelErrorCode | undefined = compiled.errors()[0]?.error
+    expect(errCode).toBe("#DIV/0!")
   })
 
   it("custom theme dictionary and URL resolution on Model initialization", () => {
@@ -1830,7 +1937,7 @@ describe("TypeScript Fluent Builder DSL", () => {
                 c1: {
                   value: undefined,
                   expr: "18.5",
-                  currency: "USD",
+                  currency: "usd",
                   note: "Direct formula",
                 },
                 c2: { value: null, note: "Direct empty" },

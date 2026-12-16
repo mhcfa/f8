@@ -14,9 +14,11 @@ from f8._core import compile as core_compile
 from f8.types import (
     AxisRole,
     BandSpecDict,
+    CellOptionsDict,
     CellValueLiteral,
     ColumnSpecDict,
     CurrencyCode,
+    CurrencyCodeInput,
     DataColumnSpecDict,
     DataRowSpecDict,
     DetailedCellDict,
@@ -61,7 +63,7 @@ class Cell:
     shade: Shade | None = None
     format: FormatPreset | None = None
     decimals: int | None = None
-    currency: CurrencyCode | None = None
+    currency: CurrencyCodeInput | None = None
     indent: int | None = None
     note: str | None = None
 
@@ -74,11 +76,11 @@ class Cell:
             raise ValueError("Cell must specify either 'value' or 'expr'")
 
 
-type CellInputValue = CellValueLiteral | Cell | DetailedCellDict
+type CellInputValue = CellValueLiteral | Cell | DetailedCellDict | CellOptionsDict
 type AxisSelector = str | Iterable[str] | slice
 
 
-def _normalize_currency(currency: str) -> CurrencyCode:
+def _normalize_currency(currency: CurrencyCodeInput) -> CurrencyCode:
     """Normalizes an authoring currency code to canonical lowercase ISO representation."""
     return cast(CurrencyCode, currency.lower())
 
@@ -127,12 +129,15 @@ def _serialize_cell_input(
     if isinstance(cell, dict):
         curr = cell.get("currency")
         if isinstance(curr, str):
-            norm_dict: DetailedCellDict = {
-                **cell,
-                "currency": _normalize_currency(curr),
-            }
+            norm_dict = cast(
+                DetailedCellDict,
+                {
+                    **cell,
+                    "currency": _normalize_currency(curr),
+                },
+            )
             return norm_dict
-        return cell
+        return cast(DetailedCellDict, cell)
 
     return cell
 
@@ -148,7 +153,7 @@ class _DataColumn:
     shade: Shade | None
     format: FormatPreset | None
     decimals: int | None
-    currency: CurrencyCode | None
+    currency: CurrencyCodeInput | None
     expr: str | None
 
 
@@ -169,7 +174,7 @@ class _DataRow:
     shade: Shade | None
     format: FormatPreset | None
     decimals: int | None
-    currency: CurrencyCode | None
+    currency: CurrencyCodeInput | None
 
 
 @dataclass
@@ -194,7 +199,7 @@ class Table:
         id: str,
         title: str,
         subtitle: str | Sequence[str] | None = None,
-        currency: CurrencyCode | None = None,
+        currency: CurrencyCodeInput | None = None,
         collapsible: bool = False,
         sheet: Sheet | None = None,
     ) -> None:
@@ -206,7 +211,7 @@ class Table:
             self.subtitles = [subtitle]
         else:
             self.subtitles = list(subtitle)
-        self.currency = currency
+        self.currency: CurrencyCodeInput | None = currency
         self.collapsible = collapsible
         self._sheet = sheet
         self._columns: list[_ColumnItem] = []
@@ -227,7 +232,7 @@ class Table:
         shade: Shade | None = None,
         format: FormatPreset | None = None,
         decimals: int | None = None,
-        currency: CurrencyCode | None = None,
+        currency: CurrencyCodeInput | None = None,
         expr: str | None = None,
     ) -> Table:
         """Appends a data or descriptor column specification to the table."""
@@ -277,7 +282,7 @@ class Table:
         shade: Shade | None = None,
         format: FormatPreset | None = None,
         decimals: int | None = None,
-        currency: CurrencyCode | None = None,
+        currency: CurrencyCodeInput | None = None,
     ) -> Table:
         """Appends a data row with optional cell values and 1D vector expression."""
         if id in self._row_ids:
@@ -398,7 +403,7 @@ class Table:
         shade: Shade | None = None,
         format: FormatPreset | None = None,
         decimals: int | None = None,
-        currency: CurrencyCode | None = None,
+        currency: CurrencyCodeInput | None = None,
         indent: int | None = None,
         note: str | None = None,
     ) -> Cell:
@@ -412,7 +417,7 @@ class Table:
         existing_shade: Shade | None = None
         existing_format: FormatPreset | None = None
         existing_decimals: int | None = None
-        existing_currency: CurrencyCode | None = None
+        existing_currency: CurrencyCodeInput | None = None
         existing_indent: int | None = None
         existing_note: str | None = None
 
@@ -450,7 +455,7 @@ class Table:
         base_shade: Shade | None = None
         base_format: FormatPreset | None = None
         base_decimals: int | None = None
-        base_currency: CurrencyCode | None = None
+        base_currency: CurrencyCodeInput | None = None
         base_indent: int | None = None
         base_note: str | None = None
 
@@ -581,7 +586,7 @@ class Table:
         shade: Shade | None = None,
         format: FormatPreset | None = None,
         decimals: int | None = None,
-        currency: CurrencyCode | None = None,
+        currency: CurrencyCodeInput | None = None,
         indent: int | None = None,
         note: str | None = None,
     ) -> Table:
@@ -620,7 +625,7 @@ class Table:
         shade: Shade | None = None,
         format: FormatPreset | None = None,
         decimals: int | None = None,
-        currency: CurrencyCode | None = None,
+        currency: CurrencyCodeInput | None = None,
         indent: int | None = None,
         note: str | None = None,
     ) -> Table:
@@ -1251,7 +1256,7 @@ class Sheet:
         id: str,
         title: str,
         subtitle: str | Sequence[str] | None = None,
-        currency: CurrencyCode | None = None,
+        currency: CurrencyCodeInput | None = None,
         collapsible: bool = False,
     ) -> Table:
         """Creates and appends a new `Table` to this worksheet."""

@@ -1,7 +1,4 @@
-import {
-  compile as coreCompile,
-  normalizeDetailedCellObject,
-} from "./compile.js"
+import { compile as coreCompile } from "./compile.js"
 import type { CompiledModel } from "./model.js"
 import type {
   AxisRole,
@@ -10,10 +7,12 @@ import type {
   BandSpecInput,
   CellInput,
   CellInputValue,
+  CellOptions,
   CellValueLiteral,
   ColumnOptions,
   ColumnSpecInput,
   CurrencyCode,
+  CurrencyCodeInput,
   DataColumnSpecInput,
   DataRowSpecInput,
   DetailedCellInput,
@@ -162,8 +161,31 @@ function validateOptionalBuilderOptions(
   }
 }
 
-function normalizeCurrency(currency: CurrencyCode): CurrencyCode {
+function normalizeCurrency(currency: CurrencyCodeInput): CurrencyCode {
   return currency.toLowerCase() as CurrencyCode
+}
+
+function normalizeBuilderCellObject(cell: CellOptions): DetailedCellInput {
+  const normCell: Record<string, unknown> = {}
+  let modified = false
+  for (const [key, val] of Object.entries(cell)) {
+    if (val === undefined) {
+      modified = true
+      continue
+    }
+    if (key === "currency" && typeof val === "string") {
+      const lowered = val.toLowerCase()
+      if (lowered !== val) {
+        modified = true
+      }
+      normCell[key] = lowered
+    } else {
+      normCell[key] = val
+    }
+  }
+  return modified
+    ? (normCell as DetailedCellInput)
+    : (cell as DetailedCellInput)
 }
 
 function isCellValueLiteral(value: unknown): value is CellValueLiteral {
@@ -183,11 +205,11 @@ export class Cell {
   readonly shade: Shade | null
   readonly format: FormatPreset | null
   readonly decimals: number | null
-  readonly currency: CurrencyCode | null
+  readonly currency: CurrencyCodeInput | null
   readonly indent: number | null
   readonly note: string | null
 
-  constructor(options: DetailedCellInput) {
+  constructor(options: CellOptions) {
     assertPlainObjectKeys(options, "Cell options", ALLOWED_CELL_KEYS)
     const hasValue = options.value !== undefined
     const hasExpr = options.expr !== undefined
@@ -246,11 +268,15 @@ function serializeCellInput(cell: CellInputValue): CellInput {
     return cell.value ?? null
   }
 
-  if (isPlainObject(cell)) {
-    return normalizeDetailedCellObject(cell as DetailedCellInput).cell
+  if (isCellValueLiteral(cell)) {
+    return cell
   }
 
-  return cell
+  if (isPlainObject(cell)) {
+    return normalizeBuilderCellObject(cell)
+  }
+
+  return cell as unknown as CellInput
 }
 
 interface DataColumnItem {
@@ -264,7 +290,7 @@ interface DataColumnItem {
   readonly shade: Shade | null
   readonly format: FormatPreset | null
   readonly decimals: number | null
-  readonly currency: CurrencyCode | null
+  readonly currency: CurrencyCodeInput | null
   readonly expr: string | null
 }
 
@@ -284,7 +310,7 @@ interface DataRowItem {
   readonly shade: Shade | null
   readonly format: FormatPreset | null
   readonly decimals: number | null
-  readonly currency: CurrencyCode | null
+  readonly currency: CurrencyCodeInput | null
 }
 
 interface SectionHeaderRowItem {
@@ -314,7 +340,7 @@ interface ExtractedCellFields {
   readonly shade: Shade | undefined
   readonly format: FormatPreset | undefined
   readonly decimals: number | undefined
-  readonly currency: CurrencyCode | undefined
+  readonly currency: CurrencyCodeInput | undefined
   readonly indent: number | undefined
   readonly note: string | undefined
 }
@@ -339,7 +365,7 @@ function extractCellFields(
   }
   if (isPlainObject(cell)) {
     assertPlainObjectKeys(cell, "Cell options", ALLOWED_CELL_KEYS)
-    const cellObj = cell as DetailedCellInput
+    const cellObj = cell as CellOptions
     return {
       value: cellObj.value,
       expr: cellObj.expr,
@@ -376,7 +402,7 @@ export class Table {
   readonly id: string
   readonly title: string
   readonly subtitles: readonly string[]
-  readonly currency: CurrencyCode | null
+  readonly currency: CurrencyCodeInput | null
   readonly collapsible: boolean
 
   readonly #columns: ColumnItem[] = []

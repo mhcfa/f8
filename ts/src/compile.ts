@@ -1,39 +1,9 @@
 import { toF8Error } from "./errors.js"
 import { stringifyStrict } from "./json.js"
 import { CompiledModel } from "./model.js"
-import type {
-  DetailedCellInput,
-  ProjectManifestInput,
-  TableSpecInput,
-} from "./types.js"
+import type { ProjectManifestInput, TableSpecInput } from "./types.js"
 import { isPlainObject } from "./validation.js"
 import { compileWasm, defaultThemeJson } from "./wasm.js"
-
-export function normalizeDetailedCellObject(cell: DetailedCellInput): {
-  readonly cell: DetailedCellInput
-  readonly modified: boolean
-} {
-  const normCell: Record<string, unknown> = {}
-  let modified = false
-  for (const [key, val] of Object.entries(cell)) {
-    if (val === undefined) {
-      modified = true
-      continue
-    }
-    if (key === "currency" && typeof val === "string") {
-      const lowered = val.toLowerCase()
-      if (lowered !== val) {
-        modified = true
-      }
-      normCell[key] = lowered
-    } else {
-      normCell[key] = val
-    }
-  }
-  return modified
-    ? { cell: normCell as DetailedCellInput, modified: true }
-    : { cell, modified: false }
-}
 
 export function defaultTheme(): Record<string, unknown> {
   try {
@@ -143,70 +113,13 @@ function normalizeTables(tables: readonly TableSpecInput[]): unknown {
         delete normTable.subtitles
       }
     }
-    if (typeof t.currency === "string") {
-      normTable.currency = t.currency.toLowerCase()
-    }
-    const rawColumns: unknown = t.columns
-    if (Array.isArray(rawColumns)) {
-      normTable.columns = rawColumns.map((c: unknown) => {
-        if (
-          isPlainObject(c) &&
-          c.kind === "data" &&
-          typeof c.currency === "string"
-        ) {
-          return {
-            ...c,
-            currency: c.currency.toLowerCase(),
-          }
-        }
-        return c
-      })
-    }
     const rawRows: unknown = t.rows
     if (Array.isArray(rawRows)) {
       normTable.rows = rawRows.map((r: unknown) => {
-        if (!isPlainObject(r)) {
-          return r
-        }
-        if (r.kind === "sectionHeader") {
+        if (isPlainObject(r) && r.kind === "sectionHeader") {
           return {
             ...r,
             kind: "section_header",
-          }
-        }
-        if (r.kind === "data") {
-          let normRow: Record<string, unknown> | null = null
-          if (typeof r.currency === "string") {
-            normRow = {
-              ...r,
-              currency: r.currency.toLowerCase(),
-            }
-          }
-          if (isPlainObject(r.cells)) {
-            const normCells: Record<string, unknown> = {}
-            let cellsModified = false
-            for (const [colId, cell] of Object.entries(r.cells)) {
-              if (isPlainObject(cell)) {
-                const normalized = normalizeDetailedCellObject(
-                  cell as DetailedCellInput
-                )
-                normCells[colId] = normalized.cell
-                if (normalized.modified) {
-                  cellsModified = true
-                }
-              } else {
-                normCells[colId] = cell
-              }
-            }
-            if (cellsModified) {
-              normRow = {
-                ...(normRow ?? r),
-                cells: normCells,
-              }
-            }
-          }
-          if (normRow !== null) {
-            return normRow
           }
         }
         return r

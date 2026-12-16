@@ -279,9 +279,9 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
       expect(dependents.directCount).toBe(1)
     })
 
-    it("normalizes uppercase ISO currency codes across table, column, row, and cell inputs", () => {
+    it("enforces canonical lowercase ISO currency codes on raw compile() and rejects uppercase inputs", () => {
       const currencyManifest: ProjectManifestInput = {
-        modelName: "CurrencyNormalizationModel",
+        modelName: "CurrencyCanonicalModel",
         theme: "corporate_navy",
         sheets: [
           { name: "Currencies", bands: [{ lanes: [{ tables: ["FX"] }] }] },
@@ -291,27 +291,27 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
       const fxTable: TableSpecInput = {
         id: "FX",
         title: "FX Rates",
-        currency: "USD",
+        currency: "usd",
         columns: [
-          { kind: "data", id: "usd_col", currency: "USD" },
-          { kind: "data", id: "eur_col", currency: "EUR" },
-          { kind: "data", id: "gbp_col", currency: "GBP" },
+          { kind: "data", id: "usd_col", currency: "usd" },
+          { kind: "data", id: "eur_col", currency: "eur" },
+          { kind: "data", id: "gbp_col", currency: "gbp" },
         ],
         rows: [
           {
             kind: "data",
             id: "r1",
-            currency: "EUR",
+            currency: "eur",
             cells: {
-              usd_col: { value: 100, currency: "USD", format: "currency" },
-              eur_col: { value: 200, currency: "EUR", format: "currency" },
-              gbp_col: { value: 300, currency: "GBP", format: "currency" },
+              usd_col: { value: 100, currency: "usd", format: "currency" },
+              eur_col: { value: 200, currency: "eur", format: "currency" },
+              gbp_col: { value: 300, currency: "gbp", format: "currency" },
             },
           },
           {
             kind: "data",
             id: "r2",
-            currency: "GBP",
+            currency: "gbp",
             cells: {
               usd_col: { expr: 'FX["r1", "usd_col"] * 2' },
               eur_col: { expr: 'FX["r1", "eur_col"] * 2' },
@@ -331,6 +331,59 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
 
       const cell = model.inspectCell("FX", "r1", "usd_col")
       expect(cell.currency).toBe("usd")
+
+      // Raw compile() must reject uppercase currency codes at every spec tier
+      const uppercaseTables: readonly TableSpecInput[] = [
+        {
+          id: "FX",
+          title: "Table Upper",
+          currency: "USD",
+          columns: [{ kind: "data", id: "c1", format: "currency" }],
+          rows: [{ kind: "data", id: "r1", cells: { c1: 100 } }],
+        },
+        {
+          id: "FX",
+          title: "Column Upper",
+          columns: [
+            { kind: "data", id: "c1", format: "currency", currency: "EUR" },
+          ],
+          rows: [{ kind: "data", id: "r1", cells: { c1: 100 } }],
+        },
+        {
+          id: "FX",
+          title: "Row Upper",
+          columns: [{ kind: "data", id: "c1" }],
+          rows: [
+            {
+              kind: "data",
+              id: "r1",
+              format: "currency",
+              currency: "GBP",
+              cells: { c1: 100 },
+            },
+          ],
+        },
+        {
+          id: "FX",
+          title: "Cell Upper",
+          columns: [{ kind: "data", id: "c1" }],
+          rows: [
+            {
+              kind: "data",
+              id: "r1",
+              cells: {
+                c1: { value: 100, format: "currency", currency: "CAD" },
+              },
+            },
+          ],
+        },
+      ] as unknown as readonly TableSpecInput[]
+
+      for (const badTable of uppercaseTables) {
+        expect(() => compile(currencyManifest, [badTable])).toThrow(
+          SpecificationError
+        )
+      }
     })
   })
 
