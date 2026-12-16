@@ -23,8 +23,7 @@ use crate::model::manifest::{
 };
 use crate::model::print::SheetPrintSpec;
 use crate::model::table::{
-    AxisRole, ColumnSpec, DataColumnSpec, DataRowSpec, RowSpec, TableSpec, ValueLiteral,
-    validate_tables,
+    AxisRole, ColumnSpec, RowSpec, TableSpec, ValueLiteral, validate_tables,
 };
 use crate::model::theme::{MetricsConfig, Theme};
 use crate::value::CellValue;
@@ -128,16 +127,24 @@ struct CellFormatMeta {
     currency: Option<CurrencyCode>,
 }
 
-fn resolve_cell_format_meta(cell_node: Option<&CellNode>, theme: &Theme) -> CellFormatMeta {
-    let format = cell_node.and_then(|n| n.format);
+fn require_cell_node<'a>(
+    grid: &'a CellGrid,
+    cell_id: &CellId,
+) -> Result<&'a CellNode, LayoutError> {
+    grid.get(cell_id).ok_or_else(|| LayoutError::MissingCell {
+        cell: cell_id.clone(),
+    })
+}
+
+fn resolve_cell_format_meta(cell_node: &CellNode, theme: &Theme) -> CellFormatMeta {
+    let format = cell_node.format;
     let decimals = cell_node
-        .and_then(|n| n.decimals)
+        .decimals
         .or_else(|| format.and_then(|f| theme.number_formats.default_decimals(f)));
-    let currency = cell_node.and_then(|n| n.currency);
     CellFormatMeta {
         format,
         decimals,
-        currency,
+        currency: cell_node.currency,
     }
 }
 
@@ -304,8 +311,8 @@ impl LayoutPlanner {
     ///
     /// # Errors
     /// Returns [`LayoutError`] if specification validation fails, unassigned tables exist,
-    /// referenced tables cannot be resolved, uniform grid constraints are violated, or
-    /// coordinates exceed Excel grid limits.
+    /// referenced tables cannot be resolved, required cells are missing from `grid`,
+    /// uniform grid constraints are violated, or coordinates exceed Excel grid limits.
     pub fn plan(
         manifest: &ProjectManifest,
         tables: &[TableSpec],
@@ -560,40 +567,6 @@ fn plan_table_vertical_rows(
     })
 }
 
-fn resolve_cell_style_and_indent(
-    cell_id: &CellId,
-    data_row: &DataRowSpec,
-    data_col: &DataColumnSpec,
-    grid: &CellGrid,
-) -> (StyleRole, u8) {
-    if let Some(node) = grid.get(cell_id) {
-        (
-            StyleRole {
-                horizontal: node.horizontal,
-                vertical: node.vertical,
-                is_highlight: node.is_highlight,
-                shade: node.shade,
-            },
-            node.indent,
-        )
-    } else {
-        let shade = data_row
-            .shade
-            .filter(|s| !s.is_none())
-            .or_else(|| data_col.shade.filter(|s| !s.is_none()));
-        (
-            StyleRole {
-                horizontal: data_row.style.unwrap_or(SemanticStyle::Data),
-                vertical: data_col.style.unwrap_or(SemanticStyle::Data),
-                is_highlight: data_row.highlight.unwrap_or(false)
-                    || data_col.highlight.unwrap_or(false),
-                shade,
-            },
-            0,
-        )
-    }
-}
-
 fn populate_table_layout_cells(
     sheet_id: &SheetId,
     table: &TableSpec,
@@ -616,9 +589,14 @@ fn populate_table_layout_cells(
 
                     let cell_id =
                         CellId::new(table.id.clone(), data_row.id.clone(), data_col.id.clone());
+                    let node = require_cell_node(grid, &cell_id)?;
                     let a1 = coordinate_to_a1(physical_col, current_row)?;
-                    let (style_role, indent) =
-                        resolve_cell_style_and_indent(&cell_id, data_row, data_col, grid);
+                    let style_role = StyleRole {
+                        horizontal: node.horizontal,
+                        vertical: node.vertical,
+                        is_highlight: node.is_highlight,
+                        shade: node.shade,
+                    };
 
                     layout_cells.insert(
                         cell_id,
@@ -628,7 +606,7 @@ fn populate_table_layout_cells(
                             row: current_row,
                             a1,
                             style_role,
-                            indent,
+                            indent: node.indent,
                             wrap_text: false,
                         },
                     );
@@ -849,7 +827,7 @@ impl<'a> SheetPlanContext<'a> {
             theme: self.theme,
             evaluated: self.evaluated,
         }
-        .arbitrate(sheet_max_end_col, self.col_widths);
+        .arbitrate(sheet_max_end_col, self.col_widths)?;
 
         Ok(())
     }
@@ -1036,12 +1014,11 @@ impl<'a> SheetPlanContext<'a> {
 
                 let cell_id =
                     CellId::new(table.id.clone(), data_row.id.clone(), data_col.id.clone());
-                let cell_node = self.grid.get(&cell_id);
+                let cell_node = require_cell_node(self.grid, &cell_id)?;
                 let fmt = resolve_cell_format_meta(cell_node, self.theme);
-                let indent = cell_node.map_or(0, |n| n.indent);
+                let indent = cell_node.indent;
 
-                let source =
-                    self.classify_grid_cell(&cell_id, cell_node, data_col.role, fmt, indent);
+                let source = self.classify_grid_cell(&cell_id, cell_node, data_col.role, fmt);
 
                 match source {
                     GridCellSource::Text(s) => {
@@ -1247,14 +1224,13 @@ impl<'a> SheetPlanContext<'a> {
     fn classify_grid_cell(
         &self,
         cell_id: &CellId,
-        cell_node: Option<&'a CellNode>,
+        cell_node: &'a CellNode,
         role: AxisRole,
         fmt: CellFormatMeta,
-        indent: u8,
     ) -> GridCellSource<'a> {
-        let evaluated_val = self.evaluated.and_then(|e| e.get_cell(cell_id));
-        match (evaluated_val, cell_node) {
-            (Some(val), _) => match val {
+        let indent = cell_node.indent;
+        match self.evaluated.and_then(|e| e.get_cell(cell_id)) {
+            Some(val) => match val {
                 CellValue::Text(s) => GridCellSource::Text(s.as_str()),
                 CellValue::Number(_) | CellValue::Boolean(_) | CellValue::Error(_) => {
                     let (char_len, _) = measure_cell_value(
@@ -1270,7 +1246,7 @@ impl<'a> SheetPlanContext<'a> {
                 }
                 CellValue::Empty => GridCellSource::Empty,
             },
-            (None, Some(node)) => match &node.payload {
+            None => match &cell_node.payload {
                 CellPayload::Literal(lit) => match lit {
                     ValueLiteral::String(s) => GridCellSource::Text(s.as_str()),
                     ValueLiteral::Number(_) | ValueLiteral::Boolean(_) => {
@@ -1289,7 +1265,6 @@ impl<'a> SheetPlanContext<'a> {
                 },
                 CellPayload::Formula(_) => GridCellSource::Empty,
             },
-            (None, None) => GridCellSource::Empty,
         }
     }
 }
@@ -1490,7 +1465,11 @@ struct ColumnArbitrationContext<'a> {
 
 impl ColumnArbitrationContext<'_> {
     /// Arbitrates sheet-wide column widths and cell text wrapping across all tables sharing worksheet columns.
-    fn arbitrate(&mut self, sheet_max_end_col: u32, col_widths: &mut IndexMap<u32, f64>) {
+    fn arbitrate(
+        &mut self,
+        sheet_max_end_col: u32,
+        col_widths: &mut IndexMap<u32, f64>,
+    ) -> Result<(), LayoutError> {
         for physical_col in 1..=sheet_max_end_col {
             let has_data_col = self.tables.iter().any(|t| {
                 let Some(placement) = self.placements.get(&t.id) else {
@@ -1539,14 +1518,24 @@ impl ColumnArbitrationContext<'_> {
                     };
                     let cell_id =
                         CellId::new(table.id.clone(), data_row.id.clone(), data_col.id.clone());
-                    let cell_node = self.grid.get(&cell_id);
+                    let cell_node = require_cell_node(self.grid, &cell_id)?;
                     let fmt = resolve_cell_format_meta(cell_node, self.theme);
-                    let indent = self.layout_cells.get(&cell_id).map_or(0, |c| c.indent);
+                    let indent = cell_node.indent;
 
-                    let (char_len, lines) =
-                        match (self.evaluated.and_then(|e| e.get_cell(&cell_id)), cell_node) {
-                            (Some(val), _) => measure_cell_value(
-                                val,
+                    let (char_len, lines) = match self.evaluated.and_then(|e| e.get_cell(&cell_id))
+                    {
+                        Some(val) => measure_cell_value(
+                            val,
+                            data_col.role,
+                            fmt.format,
+                            fmt.decimals,
+                            fmt.currency,
+                            indent,
+                            &self.theme.metrics,
+                        ),
+                        None => match &cell_node.payload {
+                            CellPayload::Literal(lit) => measure_literal_value(
+                                lit,
                                 data_col.role,
                                 fmt.format,
                                 fmt.decimals,
@@ -1554,20 +1543,9 @@ impl ColumnArbitrationContext<'_> {
                                 indent,
                                 &self.theme.metrics,
                             ),
-                            (None, Some(node)) => match &node.payload {
-                                CellPayload::Literal(lit) => measure_literal_value(
-                                    lit,
-                                    data_col.role,
-                                    fmt.format,
-                                    fmt.decimals,
-                                    fmt.currency,
-                                    indent,
-                                    &self.theme.metrics,
-                                ),
-                                CellPayload::Formula(_) => (usize::from(indent) * 2, 1),
-                            },
-                            (None, None) => (usize::from(indent) * 2, 1),
-                        };
+                            CellPayload::Formula(_) => (usize::from(indent) * 2, 1),
+                        },
+                    };
 
                     if lines > 1
                         && let Some(coord) = self.layout_cells.get_mut(&cell_id)
@@ -1594,6 +1572,8 @@ impl ColumnArbitrationContext<'_> {
             let existing = col_widths.get(&physical_col).copied().unwrap_or(0.0);
             col_widths.insert(physical_col, existing.max(final_width));
         }
+
+        Ok(())
     }
 }
 

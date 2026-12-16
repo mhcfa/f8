@@ -282,6 +282,7 @@ impl CompilerError {
                     | LayoutError::GridMeasureHeaderTooWide { table, .. }
                     | LayoutError::GridMultilineCell { table, .. }
                     | LayoutError::GridMultilineHeader { table, .. } => Some(table.to_string()),
+                    LayoutError::MissingCell { cell } => Some(cell.table.to_string()),
                     LayoutError::GridLimitExceeded { .. }
                     | LayoutError::GridColWidthOutOfBounds { .. } => None,
                 };

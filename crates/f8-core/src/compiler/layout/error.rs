@@ -2,6 +2,7 @@
 
 use thiserror::Error;
 
+use crate::compiler::ir::id::CellId;
 use crate::model::error::ModelError;
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 
@@ -19,6 +20,10 @@ pub enum LayoutError {
     /// Worksheet references a table specification that was not provided.
     #[error("table '{table}' referenced by sheet '{sheet}' was not found")]
     UnknownTable { table: TableId, sheet: SheetId },
+
+    /// Required cell node was not found in the expanded cell grid.
+    #[error("cell '{cell}' was not found in cell grid")]
+    MissingCell { cell: CellId },
 
     /// Layout placement exceeds physical Excel grid boundaries.
     #[error("layout placement exceeds Excel grid limit of {max} {dimension} (requested: {actual})")]
