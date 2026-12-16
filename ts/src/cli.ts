@@ -15,7 +15,7 @@ import { isAbsolute, join, relative, resolve } from "node:path"
 import process from "node:process"
 import { fileURLToPath } from "node:url"
 
-import { defaultTheme, ensureInitSync, VERSION } from "./index.js"
+import { defaultTheme, VERSION } from "./index.js"
 
 export interface CliIo {
   readonly stdout?: (text: string) => void
@@ -412,7 +412,6 @@ export function main(argv?: readonly string[], io?: CliIo): number {
   }
 
   if (first === "-V" || first === "--version") {
-    ensureInitSync()
     writeOut(`f8 ${VERSION}\n`)
     return 0
   }

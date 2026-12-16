@@ -11,10 +11,10 @@ import initWasm, {
   defaultTheme as wasmDefaultTheme,
   formatCellValue as wasmFormatCellValue,
   initSync as initWasmSync,
-  version as wasmVersion,
   type InitInput,
   type InitOutput,
 } from "../wasm/f8_wasm.js"
+import { VERSION as PACKAGE_VERSION } from "../wasm/version.js"
 
 export interface CellFormatRequest {
   readonly value: CellValueDict | undefined
@@ -83,7 +83,7 @@ if (isNodeLikeEnvironment()) {
   }
 }
 
-export let VERSION: string = initialized ? wasmVersion() : ""
+export const VERSION: string = PACKAGE_VERSION
 
 export function ensureInitSync(): void {
   if (initialized) {
@@ -101,7 +101,6 @@ export function ensureInitSync(): void {
     initWasmSync({ module: bytes })
     initialized = true
     autoInitError = null
-    VERSION = wasmVersion()
   } catch (err: unknown) {
     const causeErr = autoInitError ?? err
     const msg = causeErr instanceof Error ? causeErr.message : String(causeErr)
@@ -122,7 +121,6 @@ export async function init(
   const res = await initWasm(options)
   initialized = true
   autoInitError = null
-  VERSION = wasmVersion()
   return res
 }
 

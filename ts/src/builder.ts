@@ -1,4 +1,7 @@
-import { compile as coreCompile } from "./index.js"
+import {
+  compile as coreCompile,
+  normalizeDetailedCellObject,
+} from "./compile.js"
 import type { CompiledModel } from "./model.js"
 import type {
   AxisRole,
@@ -43,32 +46,6 @@ import type {
 
 function normalizeCurrency(currency: CurrencyCode): CurrencyCode {
   return currency.toLowerCase() as CurrencyCode
-}
-
-export function normalizeDetailedCellObject(cell: DetailedCellInput): {
-  readonly cell: DetailedCellInput
-  readonly modified: boolean
-} {
-  const normCell: Record<string, unknown> = {}
-  let modified = false
-  for (const [key, val] of Object.entries(cell)) {
-    if (val === undefined) {
-      modified = true
-      continue
-    }
-    if (key === "currency" && typeof val === "string") {
-      const lowered = val.toLowerCase()
-      if (lowered !== val) {
-        modified = true
-      }
-      normCell[key] = lowered
-    } else {
-      normCell[key] = val
-    }
-  }
-  return modified
-    ? { cell: normCell as DetailedCellInput, modified: true }
-    : { cell, modified: false }
 }
 
 export class Cell {

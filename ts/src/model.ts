@@ -1,3 +1,5 @@
+/// <reference lib="esnext.disposable" preserve="true" />
+
 import { TableAuditor } from "./audit.js"
 import {
   EmissionError,
@@ -471,12 +473,6 @@ function mapDependencyTree(raw: RawDependencyTree): DependencyTree {
   }
 }
 
-declare global {
-  interface SymbolConstructor {
-    readonly dispose: unique symbol
-  }
-}
-
 function serializeOverrides(overrides: unknown): string {
   if (
     typeof overrides !== "object" ||
@@ -559,9 +555,10 @@ export interface ModelView {
   ): string
 }
 
-export class RecomputedModel implements ModelView {
+export class RecomputedModel implements ModelView, Disposable {
   readonly #wasm: WasmRecomputedModelBinding
   #disposed = false
+  declare [Symbol.dispose]: () => void
 
   constructor(wasm: WasmRecomputedModelBinding) {
     this.#wasm = wasm
@@ -573,10 +570,6 @@ export class RecomputedModel implements ModelView {
     }
     this.#disposed = true
     this.#wasm.free()
-  }
-
-  [Symbol.dispose](): void {
-    this.dispose()
   }
 
   #ensureNotDisposed(): void {
@@ -663,9 +656,10 @@ export class RecomputedModel implements ModelView {
   }
 }
 
-export class CompiledModel implements ModelView {
+export class CompiledModel implements ModelView, Disposable {
   readonly #wasm: WasmCompiledModelBinding
   #disposed = false
+  declare [Symbol.dispose]: () => void
 
   constructor(wasm: WasmCompiledModelBinding) {
     this.#wasm = wasm
@@ -677,10 +671,6 @@ export class CompiledModel implements ModelView {
     }
     this.#disposed = true
     this.#wasm.free()
-  }
-
-  [Symbol.dispose](): void {
-    this.dispose()
   }
 
   #ensureNotDisposed(): void {
@@ -994,3 +984,19 @@ export class CompiledModel implements ModelView {
     }
   }
 }
+
+function attachSymbolDispose<T extends { dispose(): void }>(proto: T): void {
+  if (typeof Symbol.dispose === "symbol") {
+    Object.defineProperty(proto, Symbol.dispose, {
+      value(this: T): void {
+        this.dispose()
+      },
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    })
+  }
+}
+
+attachSymbolDispose(RecomputedModel.prototype)
+attachSymbolDispose(CompiledModel.prototype)
