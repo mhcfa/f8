@@ -524,21 +524,23 @@ function serializeOverrides(overrides: unknown): string {
 
   const parts: string[] = []
   for (const [key, val] of Object.entries(overrides)) {
+    const keyJson = JSON.stringify(key)
     if (val === null || typeof val === "string" || typeof val === "boolean") {
-      parts.push(`${JSON.stringify(key)}:${JSON.stringify(val)}`)
+      parts.push(`${keyJson}:{"value":${JSON.stringify(val)}}`)
       continue
     }
     if (typeof val === "number") {
-      if (!Number.isFinite(val)) {
-        const msg = `Numeric override value '${String(val)}' for '${key}' must be finite`
-        throw new SpecificationError(msg, null, msg)
+      if (Number.isFinite(val)) {
+        parts.push(`${keyJson}:{"value":${JSON.stringify(val)}}`)
+        continue
       }
-      parts.push(`${JSON.stringify(key)}:${JSON.stringify(val)}`)
+      const msg = `Numeric override value '${String(val)}' for '${key}' must be finite`
+      parts.push(`${keyJson}:{"invalid":${JSON.stringify(msg)}}`)
       continue
     }
-    const kind = Array.isArray(val) ? "array" : typeof val
+    const kind = describeValueKind(val)
     const msg = `Invalid override value for '${key}' of type '${kind}': expected finite number, string, boolean, or null`
-    throw new SpecificationError(msg, null, msg)
+    parts.push(`${keyJson}:{"invalid":${JSON.stringify(msg)}}`)
   }
 
   return `{${parts.join(",")}}`
