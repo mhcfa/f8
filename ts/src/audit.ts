@@ -1,3 +1,4 @@
+import { SpecificationError } from "./errors.js"
 import type {
   CellScalarValue,
   ColumnInspection,
@@ -11,7 +12,48 @@ import type {
   TableOrient,
   TableViewMode,
 } from "./types.js"
+import {
+  describeValueKind,
+  parseFormattedOptions,
+  validateOptionObject,
+} from "./validation.js"
 import { formatCellValue } from "./wasm.js"
+
+const ALLOWED_TABLE_MARKDOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "view",
+  "rows",
+  "cols",
+  "includeSectionHeaders",
+  "showIds",
+  "compact",
+])
+
+const ALLOWED_TABLE_MARKDOWN_OPTION_KEYS_WITHOUT_VIEW: ReadonlySet<string> =
+  new Set(["rows", "cols", "includeSectionHeaders", "showIds", "compact"])
+
+function parseOptionalStringArray(
+  value: unknown,
+  optionName: "rows" | "cols",
+  itemLabel: string
+): readonly string[] | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(value)) {
+    const msg = `Invalid toMarkdown option '${optionName}': expected an array of ${itemLabel}`
+    throw new SpecificationError(msg, null, msg)
+  }
+  const result: string[] = []
+  for (let i = 0; i < value.length; i++) {
+    const item: unknown = value[i]
+    if (typeof item !== "string") {
+      const msg = `Invalid toMarkdown option '${optionName}': expected an array of ${itemLabel}`
+      throw new SpecificationError(msg, null, msg)
+    }
+    result.push(item)
+  }
+  return result
+}
 
 const EXCEL_ERROR_MAP: Readonly<Record<string, string>> = {
   Div0: "#DIV/0!",
@@ -215,8 +257,8 @@ export class TableAuditor {
   }
 
   formatted(row: string, col: string, options?: FormattedOptions): string {
+    const unit = parseFormattedOptions(options)
     const cellInfo = this.cell(row, col)
-    const unit = options?.unit ?? ""
     if (
       !unit &&
       cellInfo.formattedValue !== null &&
@@ -356,15 +398,28 @@ export class TableAuditor {
     arg1?: TableViewMode | TableMarkdownOptions,
     arg2?: Omit<TableMarkdownOptions, "view">
   ): string {
-    let view: TableViewMode
-    let opts: Omit<TableMarkdownOptions, "view"> | undefined
+    let view: unknown
+    let opts: Readonly<Record<string, unknown>> | undefined
 
     if (typeof arg1 === "string") {
       view = arg1
-      opts = arg2
+      opts = validateOptionObject(
+        arg2,
+        "toMarkdown(view, options)",
+        ALLOWED_TABLE_MARKDOWN_OPTION_KEYS_WITHOUT_VIEW
+      )
     } else {
-      opts = arg1
-      view = arg1?.view ?? "values"
+      if (arg2 !== undefined) {
+        const msg =
+          "Unexpected second argument to toMarkdown(): pass options as a single object or pass a view mode string first"
+        throw new SpecificationError(msg, null, msg)
+      }
+      opts = validateOptionObject(
+        arg1,
+        "toMarkdown options",
+        ALLOWED_TABLE_MARKDOWN_OPTION_KEYS
+      )
+      view = opts?.view === undefined ? "values" : opts.view
     }
 
     if (
@@ -378,11 +433,39 @@ export class TableAuditor {
       )
     }
 
-    const rows = opts?.rows
-    const cols = opts?.cols
-    const includeSectionHeaders = opts?.includeSectionHeaders
-    const showIds = opts?.showIds ?? false
-    const compact = opts?.compact ?? false
+    const rows = parseOptionalStringArray(opts?.rows, "rows", "row ID strings")
+    const cols = parseOptionalStringArray(
+      opts?.cols,
+      "cols",
+      "column ID strings"
+    )
+
+    let includeSectionHeaders: boolean | undefined
+    if (opts?.includeSectionHeaders !== undefined) {
+      if (typeof opts.includeSectionHeaders !== "boolean") {
+        const msg = `Invalid toMarkdown option 'includeSectionHeaders' of type '${describeValueKind(opts.includeSectionHeaders)}': expected a boolean`
+        throw new SpecificationError(msg, null, msg)
+      }
+      includeSectionHeaders = opts.includeSectionHeaders
+    }
+
+    let showIds = false
+    if (opts?.showIds !== undefined) {
+      if (typeof opts.showIds !== "boolean") {
+        const msg = `Invalid toMarkdown option 'showIds' of type '${describeValueKind(opts.showIds)}': expected a boolean`
+        throw new SpecificationError(msg, null, msg)
+      }
+      showIds = opts.showIds
+    }
+
+    let compact = false
+    if (opts?.compact !== undefined) {
+      if (typeof opts.compact !== "boolean") {
+        const msg = `Invalid toMarkdown option 'compact' of type '${describeValueKind(opts.compact)}': expected a boolean`
+        throw new SpecificationError(msg, null, msg)
+      }
+      compact = opts.compact
+    }
 
     const nonGutterCols: ColumnInspection[] = (this.#raw.columns ?? []).filter(
       (c) => !c.isGutter

@@ -6,7 +6,6 @@ import type { CompiledModel } from "./model.js"
 import type {
   AxisRole,
   AxisSelector,
-  AxisSlice,
   BandInputItem,
   BandSpecInput,
   CellInput,
@@ -43,6 +42,121 @@ import type {
   TableSpecInput,
   ThemeInput,
 } from "./types.js"
+import { findUnknownObjectKey, isPlainObject } from "./validation.js"
+
+const ALLOWED_CELL_KEYS: ReadonlySet<string> = new Set([
+  "value",
+  "expr",
+  "style",
+  "highlight",
+  "shade",
+  "format",
+  "decimals",
+  "currency",
+  "indent",
+  "note",
+])
+
+const ALLOWED_TABLE_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "subtitle",
+  "currency",
+  "collapsible",
+])
+
+const ALLOWED_COLUMN_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "role",
+  "header",
+  "headers",
+  "group",
+  "style",
+  "highlight",
+  "shade",
+  "format",
+  "decimals",
+  "currency",
+  "expr",
+])
+
+const ALLOWED_ROW_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "cells",
+  "expr",
+  "style",
+  "highlight",
+  "shade",
+  "format",
+  "decimals",
+  "currency",
+])
+
+const ALLOWED_SECTION_HEADER_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "indent",
+  "note",
+])
+
+const ALLOWED_AXIS_SLICE_KEYS: ReadonlySet<string> = new Set(["start", "stop"])
+
+const ALLOWED_FREEZE_PANES_KEYS: ReadonlySet<string> = new Set(["row", "col"])
+
+const ALLOWED_SHEET_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "tabColor",
+  "showGridlines",
+  "freezePanes",
+  "layout",
+  "colWidth",
+  "print",
+  "model",
+])
+
+const ALLOWED_ADD_SHEET_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "tabColor",
+  "showGridlines",
+  "freezePanes",
+  "layout",
+  "colWidth",
+  "print",
+])
+
+const ALLOWED_MODEL_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "name",
+  "theme",
+  "print",
+])
+
+const ALLOWED_BAND_KEYS: ReadonlySet<string> = new Set([
+  "lanes",
+  "gap",
+  "laneGap",
+  "pageBreakBefore",
+])
+
+const ALLOWED_LANE_KEYS: ReadonlySet<string> = new Set(["tables", "tableGap"])
+
+function assertPlainObjectKeys(
+  value: unknown,
+  label: string,
+  allowedKeys: ReadonlySet<string>
+): Readonly<Record<string, unknown>> {
+  if (!isPlainObject(value)) {
+    throw new Error(
+      `${label} must be a plain object, got ${formatInvalidValue(value)}`
+    )
+  }
+  const unknownKey = findUnknownObjectKey(value, allowedKeys)
+  if (unknownKey !== null) {
+    throw new Error(`Unknown ${label} key '${unknownKey}'`)
+  }
+  return value
+}
+
+function validateOptionalBuilderOptions(
+  value: unknown,
+  label: string,
+  allowedKeys: ReadonlySet<string>
+): void {
+  if (value !== undefined) {
+    assertPlainObjectKeys(value, label, allowedKeys)
+  }
+}
 
 function normalizeCurrency(currency: CurrencyCode): CurrencyCode {
   return currency.toLowerCase() as CurrencyCode
@@ -61,6 +175,7 @@ export class Cell {
   readonly note: string | null
 
   constructor(options: DetailedCellInput) {
+    assertPlainObjectKeys(options, "Cell options", ALLOWED_CELL_KEYS)
     const hasValue = options.value !== undefined
     const hasExpr = options.expr !== undefined
     if (hasValue && hasExpr) {
@@ -113,8 +228,8 @@ function serializeCellInput(cell: CellInputValue): CellInput {
     return cell.value ?? null
   }
 
-  if (typeof cell === "object" && cell !== null && !Array.isArray(cell)) {
-    return normalizeDetailedCellObject(cell).cell
+  if (isPlainObject(cell)) {
+    return normalizeDetailedCellObject(cell as DetailedCellInput).cell
   }
 
   return cell
@@ -168,13 +283,9 @@ interface GutterRowItem {
 type RowItem = DataRowItem | SectionHeaderRowItem | GutterRowItem
 
 function isAxisSlice(
-  selector: Iterable<string> | AxisSlice
-): selector is AxisSlice {
-  return (
-    typeof selector === "object" &&
-    selector !== null &&
-    !(Symbol.iterator in selector)
-  )
+  selector: unknown
+): selector is Readonly<Record<string, unknown>> {
+  return isPlainObject(selector) && !(Symbol.iterator in selector)
 }
 
 export class Table {
@@ -190,6 +301,11 @@ export class Table {
   readonly #dataRows: Map<string, DataRowItem> = new Map()
 
   constructor(id: string, title: string, options?: TableOptions) {
+    validateOptionalBuilderOptions(
+      options,
+      "Table options",
+      ALLOWED_TABLE_OPTION_KEYS
+    )
     this.id = id
     this.title = title
     if (options?.subtitle === undefined) {
@@ -204,6 +320,11 @@ export class Table {
   }
 
   addColumn(id: string, options?: ColumnOptions): this {
+    validateOptionalBuilderOptions(
+      options,
+      "Column options",
+      ALLOWED_COLUMN_OPTION_KEYS
+    )
     if (options?.header !== undefined && options?.headers !== undefined) {
       throw new Error("Cannot specify both 'header' and 'headers'")
     }
@@ -248,6 +369,16 @@ export class Table {
   }
 
   addRow(id: string, options?: RowOptions): this {
+    validateOptionalBuilderOptions(
+      options,
+      "Row options",
+      ALLOWED_ROW_OPTION_KEYS
+    )
+    if (options?.cells !== undefined && !isPlainObject(options.cells)) {
+      throw new Error(
+        `Row 'cells' must be a plain object, got ${formatInvalidValue(options.cells)}`
+      )
+    }
     if (this.#dataRows.has(id)) {
       throw new Error(`Row '${id}' already exists in table '${this.id}'`)
     }
@@ -278,6 +409,11 @@ export class Table {
   }
 
   addSectionHeader(title: string, options?: SectionHeaderOptions): this {
+    validateOptionalBuilderOptions(
+      options,
+      "SectionHeader options",
+      ALLOWED_SECTION_HEADER_OPTION_KEYS
+    )
     this.#rows.push({
       kind: "section_header",
       title,
@@ -298,6 +434,12 @@ export class Table {
     }
 
     if (isAxisSlice(selector)) {
+      const unknownKey = findUnknownObjectKey(selector, ALLOWED_AXIS_SLICE_KEYS)
+      if (unknownKey !== null) {
+        throw new Error(
+          `Unknown row slice selector key '${unknownKey}'; expected only 'start' and 'stop'`
+        )
+      }
       if (
         typeof selector.start !== "string" ||
         typeof selector.stop !== "string"
@@ -329,6 +471,16 @@ export class Table {
       return dataRowIds.slice(startIdx, stopIdx + 1)
     }
 
+    if (
+      typeof selector !== "object" ||
+      selector === null ||
+      !(Symbol.iterator in selector)
+    ) {
+      throw new Error(
+        "Row selector must be a string, an iterable of strings, or a { start, stop } slice object"
+      )
+    }
+
     const rowIds = Array.from(selector)
     if (rowIds.length === 0) {
       throw new Error("Row selector iterable cannot be empty")
@@ -352,6 +504,12 @@ export class Table {
     }
 
     if (isAxisSlice(selector)) {
+      const unknownKey = findUnknownObjectKey(selector, ALLOWED_AXIS_SLICE_KEYS)
+      if (unknownKey !== null) {
+        throw new Error(
+          `Unknown column slice selector key '${unknownKey}'; expected only 'start' and 'stop'`
+        )
+      }
       if (
         typeof selector.start !== "string" ||
         typeof selector.stop !== "string"
@@ -381,6 +539,16 @@ export class Table {
         )
       }
       return dataColIds.slice(startIdx, stopIdx + 1)
+    }
+
+    if (
+      typeof selector !== "object" ||
+      selector === null ||
+      !(Symbol.iterator in selector)
+    ) {
+      throw new Error(
+        "Column selector must be a string, an iterable of strings, or a { start, stop } slice object"
+      )
     }
 
     const colIds = Array.from(selector)
@@ -432,6 +600,7 @@ export class Table {
         existingIndent = existingCell.indent ?? undefined
         existingNote = existingCell.note ?? undefined
       } else if (typeof existingCell === "object" && existingCell !== null) {
+        assertPlainObjectKeys(existingCell, "Cell options", ALLOWED_CELL_KEYS)
         existingVal = existingCell.value
         existingExpr = existingCell.expr
         existingStyle = existingCell.style
@@ -470,6 +639,7 @@ export class Table {
       baseIndent = cell.indent ?? undefined
       baseNote = cell.note ?? undefined
     } else if (typeof cell === "object" && cell !== null) {
+      assertPlainObjectKeys(cell, "Cell options", ALLOWED_CELL_KEYS)
       baseVal = cell.value
       baseExpr = cell.expr
       baseStyle = cell.style
@@ -790,11 +960,12 @@ function normalizeHeaderFooterInput(
       `Print ${section} must be an object${scope === "sheet" ? " or 'none'" : ""}, got ${formatInvalidValue(value)}`
     )
   }
+  const unknownKey = findUnknownObjectKey(value, ALLOWED_HEADER_FOOTER_KEYS)
+  if (unknownKey !== null) {
+    throw new Error(`Unknown print ${section} key '${unknownKey}'`)
+  }
   const out: { left?: string; center?: string; right?: string } = {}
   for (const [key, zoneVal] of Object.entries(value)) {
-    if (!ALLOWED_HEADER_FOOTER_KEYS.has(key)) {
-      throw new Error(`Unknown print ${section} key '${key}'`)
-    }
     if (zoneVal !== undefined) {
       if (typeof zoneVal !== "string") {
         throw new Error(
@@ -831,10 +1002,9 @@ function parsePrintOverride(
       `Print configuration must be an object${scope === "sheet" ? " or 'none'" : ""}, got ${formatInvalidValue(value)}`
     )
   }
-  for (const key of Object.keys(value)) {
-    if (!ALLOWED_PRINT_KEYS.has(key)) {
-      throw new Error(`Unknown print configuration key '${key}'`)
-    }
+  const unknownKey = findUnknownObjectKey(value, ALLOWED_PRINT_KEYS)
+  if (unknownKey !== null) {
+    throw new Error(`Unknown print configuration key '${unknownKey}'`)
   }
   const paperSize = validateOptionalPaperSize(value.paperSize)
   const orientation = validateOptionalOrientation(value.orientation)
@@ -922,18 +1092,34 @@ export class Sheet {
   #bands: BandSpecInput[] | null = null
 
   constructor(name: string, options?: SheetOptions) {
+    validateOptionalBuilderOptions(
+      options,
+      "Sheet options",
+      ALLOWED_SHEET_OPTION_KEYS
+    )
+
+    let validatedFreezePanes: FreezePanesInput | null = null
     if (options?.freezePanes !== undefined) {
-      const { row, col } = options.freezePanes
+      const rawFreeze = assertPlainObjectKeys(
+        options.freezePanes,
+        "freezePanes",
+        ALLOWED_FREEZE_PANES_KEYS
+      )
+      const row = rawFreeze.row
+      const col = rawFreeze.col
       if (
+        typeof row !== "number" ||
+        typeof col !== "number" ||
         row < 0 ||
         col < 0 ||
         !Number.isInteger(row) ||
         !Number.isInteger(col)
       ) {
         throw new Error(
-          `freezePanes must have non-negative integer row and col, got (${row}, ${col})`
+          `freezePanes must have non-negative integer row and col, got (${formatInvalidValue(row)}, ${formatInvalidValue(col)})`
         )
       }
+      validatedFreezePanes = { row, col }
     }
 
     const layout: SheetLayoutMode = options?.layout ?? "auto"
@@ -965,10 +1151,7 @@ export class Sheet {
     this.name = name
     this.tabColor = options?.tabColor ?? null
     this.showGridlines = options?.showGridlines ?? false
-    this.freezePanes =
-      options?.freezePanes !== undefined
-        ? { row: options.freezePanes.row, col: options.freezePanes.col }
-        : null
+    this.freezePanes = validatedFreezePanes
     this.layout = layout
     this.colWidth = options?.colWidth ?? null
     this.print = resolvedPrint
@@ -1062,6 +1245,12 @@ export class Sheet {
         seenIds.add(tid)
         normalizedBands.push({ lanes: [{ tables: [tid] }] })
       } else if (isPlainObject(item)) {
+        const unknownBandKey = findUnknownObjectKey(item, ALLOWED_BAND_KEYS)
+        if (unknownBandKey !== null) {
+          throw new Error(
+            `Band at index ${bandIdx} has unknown key '${unknownBandKey}'`
+          )
+        }
         if (!Array.isArray(item.lanes)) {
           throw new Error(
             `Band at index ${bandIdx} must specify a 'lanes' array`
@@ -1108,7 +1297,19 @@ export class Sheet {
             }
             seenIds.add(tid)
             normLanes.push({ tables: [tid] })
-          } else if (isPlainObject(laneObj) && Array.isArray(laneObj.tables)) {
+          } else if (isPlainObject(laneObj)) {
+            const unknownLaneKey = findUnknownObjectKey(
+              laneObj,
+              ALLOWED_LANE_KEYS
+            )
+            if (unknownLaneKey !== null) {
+              throw new Error(`Unknown lane key '${unknownLaneKey}'`)
+            }
+            if (!Array.isArray(laneObj.tables)) {
+              throw new Error(
+                "Band lane item must be a LaneInput object with a 'tables' array, Table, or string"
+              )
+            }
             if (laneObj.tables.length === 0) {
               throw new Error("Lane 'tables' cannot be empty")
             }
@@ -1225,10 +1426,6 @@ export class Sheet {
   }
 }
 
-function isPlainObject(val: unknown): val is Readonly<Record<string, unknown>> {
-  return typeof val === "object" && val !== null && !Array.isArray(val)
-}
-
 function resolveThemeInput(
   theme: ThemeInput
 ): string | Readonly<Record<string, unknown>> {
@@ -1264,6 +1461,11 @@ export class Model {
   readonly #sheetNames: Set<string> = new Set()
 
   constructor(options?: ModelOptions) {
+    validateOptionalBuilderOptions(
+      options,
+      "Model options",
+      ALLOWED_MODEL_OPTION_KEYS
+    )
     this.name = options?.name ?? "Model"
     this.theme = resolveThemeInput(options?.theme ?? "corporate_navy")
     this.print = resolvePrint(null, options?.print, "model")
@@ -1278,6 +1480,11 @@ export class Model {
   }
 
   addSheet(name: string, options?: Omit<SheetOptions, "model">): Sheet {
+    validateOptionalBuilderOptions(
+      options,
+      "Sheet options",
+      ALLOWED_ADD_SHEET_OPTION_KEYS
+    )
     if (this.#sheetNames.has(name)) {
       throw new Error(`Sheet '${name}' already exists in model '${this.name}'`)
     }

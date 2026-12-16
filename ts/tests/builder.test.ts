@@ -1341,6 +1341,133 @@ describe("TypeScript Fluent Builder DSL", () => {
       id: "r1",
       cells: { c1: 10.0 },
     })
+
+    // Unknown slice selector keys and non-selector values fail eagerly
+    const untypedTable = table as unknown as {
+      setCells(rows: unknown, cols: unknown, cell: unknown): unknown
+    }
+    expect(() =>
+      untypedTable.setCells({ start: "r1", stop: "r2", step: 2 }, "c1", 1.0)
+    ).toThrow("step")
+    expect(() =>
+      untypedTable.setCells("r1", { start: "c1", stop: "c2", step: 2 }, 1.0)
+    ).toThrow("step")
+    expect(() =>
+      untypedTable.setCells({ start: "r1", stop: "r2", bogus: 1 }, "c1", 1.0)
+    ).toThrow("bogus")
+    expect(() => untypedTable.setCells(123, "c1", 1.0)).toThrow("Row selector")
+    expect(() => untypedTable.setCells(null, "c1", 1.0)).toThrow("Row selector")
+    expect(() => untypedTable.setCells(new Date(0), "c1", 1.0)).toThrow(
+      "Row selector"
+    )
+    expect(() => untypedTable.setCells("r1", new Date(0), 1.0)).toThrow(
+      "Column selector"
+    )
+  })
+
+  it("rejects unknown keys and non-plain objects in setBands, freezePanes, and builder option bags", () => {
+    const model = new Model({ name: "StrictBuilder" })
+    const sheet = model.addSheet("Main")
+    const t1 = sheet.addTable("T1", "Table 1")
+    t1.addColumn("c1", { header: "C1" })
+    t1.addRow("r1", { cells: { c1: 1.0 } })
+
+    const untypedSheet = sheet as unknown as {
+      setBands(bands: unknown): unknown
+    }
+    // BandInput & LaneInput unknown/snake_case keys and non-plain objects
+    expect(() => untypedSheet.setBands([{ lanes: [t1], lane_gap: 2 }])).toThrow(
+      "lane_gap"
+    )
+    expect(() =>
+      untypedSheet.setBands([{ lanes: [t1], page_break_before: true }])
+    ).toThrow("page_break_before")
+    expect(() => untypedSheet.setBands([{ lanes: [t1], bogus: 1 }])).toThrow(
+      "bogus"
+    )
+    expect(() =>
+      untypedSheet.setBands([{ lanes: [{ tables: [t1], table_gap: 1 }] }])
+    ).toThrow("table_gap")
+    expect(() =>
+      untypedSheet.setBands([{ lanes: [{ tables: [t1], gap: 1 }] }])
+    ).toThrow("gap")
+    expect(() => untypedSheet.setBands([new Date(0)])).toThrow("BandInput")
+    expect(() => untypedSheet.setBands([{ lanes: [new Date(0)] }])).toThrow(
+      "LaneInput"
+    )
+
+    // Sheet freezePanes unknown keys & non-plain objects
+    const UntypedSheetCtor = Sheet as unknown as new (
+      name: string,
+      options?: unknown
+    ) => Sheet
+    expect(
+      () =>
+        new UntypedSheetCtor("S", {
+          freezePanes: { row: 1, col: 1, extra: 2 },
+        })
+    ).toThrow("extra")
+    expect(() => new UntypedSheetCtor("S", { freezePanes: null })).toThrow(
+      "freezePanes"
+    )
+    expect(() => new UntypedSheetCtor("S", { freezePanes: [1, 1] })).toThrow(
+      "freezePanes"
+    )
+    expect(() => new UntypedSheetCtor("S", { freezePanes: "B2" })).toThrow(
+      "freezePanes"
+    )
+
+    // Builder option bags reject unknown keys and non-plain objects uniformly
+    const UntypedModelCtor = Model as unknown as new (
+      options?: unknown
+    ) => Model
+    const UntypedCellCtor = Cell as unknown as new (options: unknown) => Cell
+    const untypedModel = model as unknown as {
+      addSheet(name: string, options?: unknown): Sheet
+    }
+    const untypedT1 = t1 as unknown as {
+      addColumn(id: string, options?: unknown): Table
+      addRow(id: string, options?: unknown): Table
+      addSectionHeader(title: string, options?: unknown): Table
+      setCell(row: string, col: string, cell: unknown): Table
+      setCells(rows: unknown, cols: unknown, cell: unknown): Table
+    }
+
+    expect(() => new UntypedModelCtor({ modelName: "Wrong" })).toThrow(
+      "modelName"
+    )
+    expect(() => new UntypedModelCtor(123)).toThrow("Model options")
+    expect(() => untypedModel.addSheet("S2", { tab_color: "#fff" })).toThrow(
+      "tab_color"
+    )
+    expect(() => untypedModel.addSheet("S2", 123)).toThrow("Sheet options")
+    expect(() => untypedModel.addSheet("S2", { model })).toThrow("model")
+    expect(() => new UntypedSheetCtor("S3", { show_gridlines: true })).toThrow(
+      "show_gridlines"
+    )
+    expect(() =>
+      (
+        sheet as unknown as {
+          addTable(id: string, title: string, opts?: unknown): Table
+        }
+      ).addTable("T2", "T2", { subtitles: ["Sub"] })
+    ).toThrow("subtitles")
+    expect(() => untypedT1.addColumn("c2", { bogus: 1 })).toThrow("bogus")
+    expect(() => untypedT1.addRow("r2", { bogus: 1 })).toThrow("bogus")
+    expect(() => untypedT1.addRow("r2", { cells: "not_an_object" })).toThrow(
+      "cells"
+    )
+    expect(() => untypedT1.addSectionHeader("Sec", { bogus: 1 })).toThrow(
+      "bogus"
+    )
+    expect(() => new UntypedCellCtor({ value: 1, bogus: 1 })).toThrow("bogus")
+    expect(() => new UntypedCellCtor(123)).toThrow("Cell options")
+    expect(() => untypedT1.setCell("r1", "c1", { value: 2, bogus: 1 })).toThrow(
+      "bogus"
+    )
+    expect(() =>
+      untypedT1.setCells("r1", "c1", { value: 2, bogus: 1 })
+    ).toThrow("bogus")
   })
 
   it("active table selector DSL (@table)", () => {

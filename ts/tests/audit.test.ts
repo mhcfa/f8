@@ -8,6 +8,7 @@ import {
   F8Error,
   InspectionError,
   Model,
+  SpecificationError,
   type SplitDict,
   TableAuditor,
   type TableViewMode,
@@ -1519,5 +1520,69 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
       { encoding: "utf-8" }
     )
     expect(directOut).toBe("($50.00M)")
+  })
+
+  it("rejects unknown option keys and non-object options on TableAuditor.toMarkdown and formatted", () => {
+    const compiled = buildTestModel()
+    try {
+      const auditor = compiled.table("Performance")
+      const untyped = auditor as unknown as {
+        toMarkdown(arg1?: unknown, arg2?: unknown): string
+        formatted(row: string, col: string, options?: unknown): string
+      }
+
+      const sparseRows: unknown[] = []
+      sparseRows.length = 1
+      for (const badMdOpt of [
+        { bogus: 1 },
+        { show_ids: true },
+        { include_section_headers: false },
+        { [Symbol("compact")]: true },
+        123,
+        null,
+        false,
+        [],
+        new Date(0),
+        { showIds: "false" },
+        { compact: "false" },
+        { includeSectionHeaders: "false" },
+        { rows: "revenue" },
+        { cols: "2023A" },
+        { rows: [123] },
+        { rows: sparseRows },
+      ]) {
+        expect(() => untyped.toMarkdown(badMdOpt)).toThrow(SpecificationError)
+      }
+      expect(() => untyped.toMarkdown("values", { view: "formulas" })).toThrow(
+        SpecificationError
+      )
+      expect(() => untyped.toMarkdown("values", { bogus: 1 })).toThrow(
+        SpecificationError
+      )
+      expect(() => untyped.toMarkdown("values", 123)).toThrow(
+        SpecificationError
+      )
+      expect(() =>
+        untyped.toMarkdown({ view: "values" }, { showIds: true })
+      ).toThrow(SpecificationError)
+
+      for (const badFmtOpt of [
+        { units: "M" },
+        { [Symbol("unit")]: "M" },
+        { unit: 123 },
+        { unit: null },
+        "M",
+        123,
+        null,
+        [],
+        new Date(0),
+      ]) {
+        expect(() => untyped.formatted("revenue", "2024E", badFmtOpt)).toThrow(
+          SpecificationError
+        )
+      }
+    } finally {
+      compiled.dispose()
+    }
   })
 })
