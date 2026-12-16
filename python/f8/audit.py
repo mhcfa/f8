@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Literal, cast, overload
 
+from f8._core import format_cell_value as _format_cell_value
 from f8.types import (
     CellScalarValue,
     ColumnInspection,
+    FormatDefaults,
     RowInspection,
     SplitDict,
     TableCellInfo,
@@ -27,18 +29,22 @@ _EXCEL_ERROR_MAP: dict[str, str] = {
 
 
 def unbox_cell_value(val: object) -> CellScalarValue:
-    """Unboxes a Serde-tagged or raw cell value into an idiomatic Python scalar."""
+    """Unboxes a Serde-tagged or raw cell value into an idiomatic Python scalar.
+
+    Matches exact `"Empty"` (Rust Serde `CellValue::Empty`) and tagged mappings; returns
+    `None` for unrecognized values or invalid numeric payloads (including `bool`).
+    """
     if val is None:
         return None
     if isinstance(val, str):
-        if val.lower() == "empty":
+        if val == "Empty":
             return None
         return val
     if isinstance(val, Mapping):
         mapping = cast(Mapping[str, object], val)
         if "Number" in mapping:
             num: object = mapping["Number"]
-            if isinstance(num, (int, float)):
+            if isinstance(num, (int, float)) and not isinstance(num, bool):
                 return float(num)
             return None
         if "Text" in mapping:
@@ -59,16 +65,7 @@ def unbox_cell_value(val: object) -> CellScalarValue:
         return val
     if isinstance(val, (int, float)):
         return float(val)
-    return str(val)
-
-
-def format_with_unit(formatted: str, unit: str = "") -> str:
-    """Applies a unit suffix to a pre-formatted accounting string, splicing inside closing ')'."""
-    if not formatted or not unit:
-        return formatted
-    if formatted.endswith(")"):
-        return f"{formatted[:-1]}{unit})"
-    return f"{formatted}{unit}"
+    return None
 
 
 def _escape_markdown_cell(text: str) -> str:
@@ -103,6 +100,7 @@ class TableAuditor:
 
     def __init__(self, raw: TableInspection) -> None:
         self._raw = raw
+        self._format_defaults: FormatDefaults | None = raw.get("format_defaults")
         self._id: str = raw["table_id"]
         self._title: str = raw["title"]
         self._subtitles: list[str] = list(raw.get("subtitles", []))
@@ -212,10 +210,16 @@ class TableAuditor:
         """Returns the pre-formatted display string with an optional unit suffix."""
         cell_info = self.cell(row, col)
         val_str = cell_info.get("formatted_value")
-        if val_str is None:
-            raw_val = unbox_cell_value(cell_info.get("value"))
-            val_str = str(raw_val) if raw_val is not None else ""
-        return format_with_unit(val_str, unit)
+        if not unit and val_str is not None:
+            return val_str
+        return _format_cell_value(
+            cell_info.get("value"),
+            cell_info.get("format"),
+            cell_info.get("decimals"),
+            cell_info.get("currency"),
+            unit,
+            self._format_defaults,
+        )
 
     def row_values(
         self,

@@ -664,13 +664,23 @@ fn test_scenario_inspect_sheet_success() {
         "Formula calculation cells must not be descriptors"
     );
 
-    // Verify descriptor cell exists and has is_descriptor = true
+    // Verify descriptor header and data cells exist and report is_descriptor = true
+    let descriptor_header = sheet
+        .rows
+        .iter()
+        .flat_map(|r| &r.cells)
+        .find(|c| {
+            c.kind == f8_core::compiler::compiled::SheetCellKind::ColumnHeader && c.is_descriptor
+        })
+        .expect("Sheet must contain at least one descriptor ColumnHeader cell");
+    assert!(descriptor_header.excel_formula.is_none());
+
     let descriptor_cell = sheet
         .rows
         .iter()
         .flat_map(|r| &r.cells)
-        .find(|c| c.is_descriptor)
-        .expect("Sheet must contain at least one descriptor cell");
+        .find(|c| c.kind == f8_core::compiler::compiled::SheetCellKind::Data && c.is_descriptor)
+        .expect("Sheet must contain at least one descriptor Data cell");
     assert_eq!(
         descriptor_cell.kind,
         f8_core::compiler::compiled::SheetCellKind::Data
@@ -850,7 +860,7 @@ fn test_scenario_15_coordinate_parsing_strictness_and_special_key_roundtrip() {
         }
     }
 
-    // Dynamic/range TableRefs, unbalanced quotes, and invalid TableIds must fail with InvalidCoordinate
+    // Dynamic/range TableRefs, parens, quoted tables, expressions, unbalanced quotes, and invalid TableIds must fail
     for bad_coord in [
         "T1[@row, @col]",
         "T1[row.prev, col.next]",
@@ -861,6 +871,12 @@ fn test_scenario_15_coordinate_parsing_strictness_and_special_key_roundtrip() {
         "T1['a'b', 'c']",
         "123[r1, c1]",
         "1e5[r1, c1]",
+        "(T1[\"r1\", \"c1\"])",
+        "((T1[\"r1\", \"c1\"]))",
+        "'T1'[r1, c1]",
+        "\"T1\"[r1, c1]",
+        "\"T1\"[\"r1\", \"c1\"]",
+        "T1[a + b, c * d]",
     ] {
         let err = compiled
             .parse_coordinate(bad_coord, None, None)
@@ -870,18 +886,17 @@ fn test_scenario_15_coordinate_parsing_strictness_and_special_key_roundtrip() {
             "expected InvalidCoordinate for {bad_coord:?}, got {err:?}"
         );
     }
-    assert!(matches!(
-        compiled
-            .parse_coordinate("\"T1", Some("r1"), Some("c1"))
-            .unwrap_err(),
-        InspectionError::InvalidCoordinate(_)
-    ));
-    assert!(matches!(
-        compiled
-            .parse_coordinate("123", Some("r1"), Some("c1"))
-            .unwrap_err(),
-        InspectionError::InvalidCoordinate(_)
-    ));
+    for bad_table in ["\"T1", "\"T1\"", "'T1'", "123"] {
+        assert!(
+            matches!(
+                compiled
+                    .parse_coordinate(bad_table, Some("r1"), Some("c1"))
+                    .unwrap_err(),
+                InspectionError::InvalidCoordinate(_)
+            ),
+            "expected InvalidCoordinate for 3-arg table {bad_table:?}"
+        );
+    }
 }
 
 fn build_parity_workbook() -> CompiledModel {
@@ -3741,5 +3756,723 @@ fn test_to_markdown_layout_cjk_req_subtitle_overflow_and_print_wrap() {
     assert_eq!(
         fp_print,
         "Print: letter portrait | Fit: fit_page (1 x 1) | Area: B2:C13 | Est. scale: ~68% (h:~100%, v:~68%) | wrap:9"
+    );
+}
+
+#[test]
+fn test_inspect_sheet_multi_tier_group_banners_anchor_only_and_run_splitting() {
+    use f8_core::compiler::compiled::SheetCellKind;
+    use std::io::Read;
+
+    let mut table = TableSpec::new("ForecastTbl", "Forecast Summary");
+    table
+        .columns
+        .push(ColumnSpec::descriptor("item", "Line Item"));
+    table.columns.push(
+        ColumnSpec::new("y2023a")
+            .with_group("Historical")
+            .with_headers(["Actual", "2023A"]),
+    );
+    table.columns.push(
+        ColumnSpec::new("y2024e")
+            .with_group("Forecast")
+            .with_headers(["Projected", "2024E"]),
+    );
+    table.columns.push(
+        ColumnSpec::new("y2025e")
+            .with_group("Forecast")
+            .with_headers(["Projected", "2025E"]),
+    );
+    table.columns.push(
+        ColumnSpec::new("y2026e")
+            .with_group("Forecast")
+            .with_header("2026E"),
+    );
+    table.columns.push(ColumnSpec::gutter());
+    table.columns.push(
+        ColumnSpec::new("y2027e")
+            .with_group("Forecast")
+            .with_header("2027E"),
+    );
+    table.columns.push(
+        ColumnSpec::new("y2028e")
+            .with_group("Forecast")
+            .with_header("2028E"),
+    );
+    table
+        .columns
+        .push(ColumnSpec::new("unlabeled_grouped").with_group("Other"));
+    table.columns.push(
+        ColumnSpec::new("y2029e")
+            .with_group("Forecast")
+            .with_header("2029E"),
+    );
+    table
+        .columns
+        .push(ColumnSpec::new("standalone_3").with_headers(["Standalone", "Mid", "2030E"]));
+    table.columns.push(ColumnSpec::new("unlabeled"));
+
+    let mut row = RowSpec::new("rev").with_cell("item", "Revenue");
+    for col_id in [
+        "y2023a",
+        "y2024e",
+        "y2025e",
+        "y2026e",
+        "y2027e",
+        "y2028e",
+        "unlabeled_grouped",
+        "y2029e",
+        "standalone_3",
+        "unlabeled",
+    ] {
+        row = row.with_cell(col_id, 100.0);
+    }
+    table.rows.push(row);
+
+    let manifest = ProjectManifest {
+        model_name: "MultiTierHeaderInspect".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("ForecastTbl")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    let sheet = compiled.inspect_sheet(&SheetId::from("Main")).unwrap();
+
+    // Row 2: Title, Row 3: Title gutter, Rows 4..=6: 3-tier column headers (Tier 0, Tier 1, Tier 2)
+    let row_at = |excel_row: u32| {
+        sheet
+            .rows
+            .iter()
+            .find(|r| r.excel_row == excel_row)
+            .unwrap()
+    };
+
+    type HeaderRowSnap<'a> = Vec<(
+        &'a str,
+        SheetCellKind,
+        Option<&'a str>,
+        bool,
+        Option<&'a str>,
+    )>;
+    let snap = |excel_row: u32| -> HeaderRowSnap<'_> {
+        row_at(excel_row)
+            .cells
+            .iter()
+            .map(|c| {
+                // Invariant: value and formatted_value stay aligned on ColumnHeader / Gutter cells.
+                match c.formatted_value.as_deref() {
+                    Some(text) => assert_eq!(c.value, CellValue::Text(text.to_string())),
+                    None => assert_eq!(c.value, CellValue::Empty),
+                }
+                (
+                    c.physical_a1.as_str(),
+                    c.kind,
+                    c.col_id.as_ref().map(ColId::as_str),
+                    c.is_descriptor,
+                    c.formatted_value.as_deref(),
+                )
+            })
+            .collect()
+    };
+
+    // Tier 0 (Excel row 4): group banner labels appear ONLY at each contiguous run anchor.
+    assert_eq!(
+        snap(4),
+        vec![
+            ("B4", SheetCellKind::ColumnHeader, Some("item"), true, None),
+            (
+                "C4",
+                SheetCellKind::ColumnHeader,
+                Some("y2023a"),
+                false,
+                Some("Historical")
+            ),
+            (
+                "D4",
+                SheetCellKind::ColumnHeader,
+                Some("y2024e"),
+                false,
+                Some("Forecast")
+            ),
+            (
+                "E4",
+                SheetCellKind::ColumnHeader,
+                Some("y2025e"),
+                false,
+                None
+            ),
+            (
+                "F4",
+                SheetCellKind::ColumnHeader,
+                Some("y2026e"),
+                false,
+                None
+            ),
+            ("G4", SheetCellKind::Gutter, None, false, None),
+            (
+                "H4",
+                SheetCellKind::ColumnHeader,
+                Some("y2027e"),
+                false,
+                Some("Forecast")
+            ),
+            (
+                "I4",
+                SheetCellKind::ColumnHeader,
+                Some("y2028e"),
+                false,
+                None
+            ),
+            (
+                "J4",
+                SheetCellKind::ColumnHeader,
+                Some("unlabeled_grouped"),
+                false,
+                Some("Other")
+            ),
+            (
+                "K4",
+                SheetCellKind::ColumnHeader,
+                Some("y2029e"),
+                false,
+                Some("Forecast")
+            ),
+            (
+                "L4",
+                SheetCellKind::ColumnHeader,
+                Some("standalone_3"),
+                false,
+                Some("Standalone")
+            ),
+            (
+                "M4",
+                SheetCellKind::ColumnHeader,
+                Some("unlabeled"),
+                false,
+                None
+            ),
+        ]
+    );
+
+    // Tier 1 (Excel row 5): bottom-aligned middle stacked headers; missing headers stay Empty.
+    assert_eq!(
+        snap(5),
+        vec![
+            ("B5", SheetCellKind::ColumnHeader, Some("item"), true, None),
+            (
+                "C5",
+                SheetCellKind::ColumnHeader,
+                Some("y2023a"),
+                false,
+                Some("Actual")
+            ),
+            (
+                "D5",
+                SheetCellKind::ColumnHeader,
+                Some("y2024e"),
+                false,
+                Some("Projected")
+            ),
+            (
+                "E5",
+                SheetCellKind::ColumnHeader,
+                Some("y2025e"),
+                false,
+                Some("Projected")
+            ),
+            (
+                "F5",
+                SheetCellKind::ColumnHeader,
+                Some("y2026e"),
+                false,
+                None
+            ),
+            ("G5", SheetCellKind::Gutter, None, false, None),
+            (
+                "H5",
+                SheetCellKind::ColumnHeader,
+                Some("y2027e"),
+                false,
+                None
+            ),
+            (
+                "I5",
+                SheetCellKind::ColumnHeader,
+                Some("y2028e"),
+                false,
+                None
+            ),
+            (
+                "J5",
+                SheetCellKind::ColumnHeader,
+                Some("unlabeled_grouped"),
+                false,
+                None
+            ),
+            (
+                "K5",
+                SheetCellKind::ColumnHeader,
+                Some("y2029e"),
+                false,
+                None
+            ),
+            (
+                "L5",
+                SheetCellKind::ColumnHeader,
+                Some("standalone_3"),
+                false,
+                Some("Mid")
+            ),
+            (
+                "M5",
+                SheetCellKind::ColumnHeader,
+                Some("unlabeled"),
+                false,
+                None
+            ),
+        ]
+    );
+
+    // Tier 2 (Excel row 6, bottom tier): declared bottom headers, with col.id fallback when headers is empty.
+    assert_eq!(
+        snap(6),
+        vec![
+            (
+                "B6",
+                SheetCellKind::ColumnHeader,
+                Some("item"),
+                true,
+                Some("Line Item")
+            ),
+            (
+                "C6",
+                SheetCellKind::ColumnHeader,
+                Some("y2023a"),
+                false,
+                Some("2023A")
+            ),
+            (
+                "D6",
+                SheetCellKind::ColumnHeader,
+                Some("y2024e"),
+                false,
+                Some("2024E")
+            ),
+            (
+                "E6",
+                SheetCellKind::ColumnHeader,
+                Some("y2025e"),
+                false,
+                Some("2025E")
+            ),
+            (
+                "F6",
+                SheetCellKind::ColumnHeader,
+                Some("y2026e"),
+                false,
+                Some("2026E")
+            ),
+            ("G6", SheetCellKind::Gutter, None, false, None),
+            (
+                "H6",
+                SheetCellKind::ColumnHeader,
+                Some("y2027e"),
+                false,
+                Some("2027E")
+            ),
+            (
+                "I6",
+                SheetCellKind::ColumnHeader,
+                Some("y2028e"),
+                false,
+                Some("2028E")
+            ),
+            (
+                "J6",
+                SheetCellKind::ColumnHeader,
+                Some("unlabeled_grouped"),
+                false,
+                Some("unlabeled_grouped")
+            ),
+            (
+                "K6",
+                SheetCellKind::ColumnHeader,
+                Some("y2029e"),
+                false,
+                Some("2029E")
+            ),
+            (
+                "L6",
+                SheetCellKind::ColumnHeader,
+                Some("standalone_3"),
+                false,
+                Some("2030E")
+            ),
+            (
+                "M6",
+                SheetCellKind::ColumnHeader,
+                Some("unlabeled"),
+                false,
+                Some("unlabeled")
+            ),
+        ]
+    );
+
+    // Cross-check `.xlsx` WorkbookEmitter parity:
+    // - Tier 0 anchors (C4, D4, H4, J4, K4, L4) have string cells (t="s"), while continuations (E4, F4, I4) do not.
+    // - Missing bottom-tier headers (J6, M6) stay blank in `.xlsx` (no t="s"), preserving the documented contract.
+    let buffer = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(buffer)).unwrap();
+    let mut sheet_xml = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut sheet_xml)
+        .unwrap();
+
+    let extract_cell_tag = |cell_ref: &str| -> Option<String> {
+        let needle = format!("r=\"{cell_ref}\"");
+        let start = sheet_xml.find(&needle)?;
+        let tag_start = sheet_xml[..start].rfind("<c ")?;
+        let tag_end = sheet_xml[start..].find('>')? + start + 1;
+        Some(sheet_xml[tag_start..tag_end].to_string())
+    };
+
+    for anchor in ["C4", "D4", "H4", "J4", "K4", "L4"] {
+        let tag = extract_cell_tag(anchor).unwrap_or_else(|| panic!("{anchor} must be emitted"));
+        assert!(tag.contains("t=\"s\""), "{anchor} must carry string text");
+    }
+    for continuation in ["E4", "F4", "I4"] {
+        let tag = extract_cell_tag(continuation)
+            .unwrap_or_else(|| panic!("{continuation} must be emitted as super-header blank"));
+        assert!(
+            !tag.contains("t=\"s\""),
+            "{continuation} must not carry repeated group banner text"
+        );
+    }
+    for blank_bottom in ["J6", "M6"] {
+        let tag = extract_cell_tag(blank_bottom)
+            .unwrap_or_else(|| panic!("{blank_bottom} must be emitted with bottom underline"));
+        assert!(
+            !tag.contains("t=\"s\""),
+            "{blank_bottom} must remain blank in .xlsx (col.id fallback is inspect_sheet only)"
+        );
+    }
+}
+
+#[test]
+fn test_inspect_sheet_grid_mode_spanned_descriptor_headers_and_grouped_descriptor() {
+    use f8_core::compiler::compiled::SheetCellKind;
+    use f8_core::model::manifest::SheetLayoutSpec;
+
+    let mut table = TableSpec::new("GridHdrs", "Grid Headers");
+    // Descriptor col 0 spans B..D (3 cols at col_width 12.0) and anchors group "Meta"
+    table
+        .columns
+        .push(ColumnSpec::descriptor("item", "Line Item").with_group("Meta"));
+    // Descriptor col 1 continues group "Meta" (E) with empty headers -> bottom tier falls back to col.id "unit"
+    table
+        .columns
+        .push(ColumnSpec::Data(f8_core::model::table::DataColumnSpec {
+            id: ColId::from("unit"),
+            role: f8_core::model::table::AxisRole::Descriptor,
+            group: Some("Meta".to_string()),
+            headers: Vec::new(),
+            style: None,
+            highlight: None,
+            shade: None,
+            format: None,
+            decimals: None,
+            currency: None,
+            expr: None,
+        }));
+    // Measure col 2 (F) with its own group
+    table.columns.push(
+        ColumnSpec::new("val")
+            .with_group("Metric")
+            .with_header("2025E"),
+    );
+
+    table.rows.push(
+        RowSpec::new("r1")
+            .with_cell("item", "Very Long Operating Expense Description")
+            .with_cell("unit", "$M")
+            .with_cell("val", 42.0),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "GridHeaderInspect".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "Grid".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: SheetLayoutSpec::grid_with_col_width(12.0),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("GridHdrs")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    let sheet = compiled.inspect_sheet(&SheetId::from("Grid")).unwrap();
+    let placement = compiled
+        .layout_map
+        .get_table(&TableId::from("GridHdrs"))
+        .unwrap();
+    let (item_start, item_end) = placement.col_spans[0];
+    assert!(
+        item_end > item_start,
+        "Descriptor column 'item' must span multiple physical columns in grid mode"
+    );
+
+    let (hdr_start, hdr_end) = placement.header_row_range.unwrap();
+    assert_eq!(hdr_end - hdr_start + 1, 2);
+
+    let tier0 = sheet
+        .rows
+        .iter()
+        .find(|r| r.physical_row == hdr_start)
+        .unwrap();
+    let tier1 = sheet
+        .rows
+        .iter()
+        .find(|r| r.physical_row == hdr_end)
+        .unwrap();
+
+    // Tier 0: anchor at item_start has "Meta", overflow cols of item and continuation col "unit" are Empty, all descriptor cols have is_descriptor == true.
+    for cell in &tier0.cells {
+        assert_eq!(cell.kind, SheetCellKind::ColumnHeader);
+        match cell.col_id.as_ref().map(ColId::as_str) {
+            Some("item") => {
+                assert!(cell.is_descriptor);
+                if cell.physical_col == item_start {
+                    assert_eq!(cell.formatted_value.as_deref(), Some("Meta"));
+                    assert_eq!(cell.value, CellValue::Text("Meta".to_string()));
+                } else {
+                    assert_eq!(cell.formatted_value, None);
+                    assert_eq!(cell.value, CellValue::Empty);
+                }
+            }
+            Some("unit") => {
+                assert!(cell.is_descriptor);
+                assert_eq!(cell.formatted_value, None);
+                assert_eq!(cell.value, CellValue::Empty);
+            }
+            Some("val") => {
+                assert!(!cell.is_descriptor);
+                assert_eq!(cell.formatted_value.as_deref(), Some("Metric"));
+                assert_eq!(cell.value, CellValue::Text("Metric".to_string()));
+            }
+            other => panic!("Unexpected col_id on Tier 0: {other:?}"),
+        }
+    }
+
+    // Tier 1 (bottom tier): item has "Line Item" at item_start (Empty on overflow), unit falls back to "unit" with is_descriptor == true, val has "2025E" with is_descriptor == false.
+    let (unit_start, _) = placement.col_spans[1];
+    for cell in &tier1.cells {
+        assert_eq!(cell.kind, SheetCellKind::ColumnHeader);
+        match cell.col_id.as_ref().map(ColId::as_str) {
+            Some("item") => {
+                assert!(cell.is_descriptor);
+                if cell.physical_col == item_start {
+                    assert_eq!(cell.formatted_value.as_deref(), Some("Line Item"));
+                } else {
+                    assert_eq!(cell.formatted_value, None);
+                    assert_eq!(cell.value, CellValue::Empty);
+                }
+            }
+            Some("unit") => {
+                assert!(cell.is_descriptor);
+                if cell.physical_col == unit_start {
+                    assert_eq!(cell.formatted_value.as_deref(), Some("unit"));
+                    assert_eq!(cell.value, CellValue::Text("unit".to_string()));
+                } else {
+                    assert_eq!(cell.formatted_value, None);
+                    assert_eq!(cell.value, CellValue::Empty);
+                }
+            }
+            Some("val") => {
+                assert!(!cell.is_descriptor);
+                assert_eq!(cell.formatted_value.as_deref(), Some("2025E"));
+            }
+            other => panic!("Unexpected col_id on Tier 1: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_inspect_sheet_and_xlsx_split_identical_group_across_ungrouped_data_column() {
+    use f8_core::compiler::compiled::SheetCellKind;
+    use std::io::Read;
+
+    let mut table = TableSpec::new("SplitGroup", "Split Group");
+    table.columns.push(
+        ColumnSpec::new("y2024e")
+            .with_group("Forecast")
+            .with_header("2024E"),
+    );
+    table.columns.push(
+        ColumnSpec::new("y2025e")
+            .with_group("Forecast")
+            .with_header("2025E"),
+    );
+    table
+        .columns
+        .push(ColumnSpec::new("bridge").with_header("Bridge"));
+    table.columns.push(
+        ColumnSpec::new("y2026e")
+            .with_group("Forecast")
+            .with_header("2026E"),
+    );
+    table.columns.push(
+        ColumnSpec::new("y2027e")
+            .with_group("Forecast")
+            .with_header("2027E"),
+    );
+
+    table.rows.push(
+        RowSpec::new("rev")
+            .with_cell("y2024e", 10.0)
+            .with_cell("y2025e", 20.0)
+            .with_cell("bridge", 5.0)
+            .with_cell("y2026e", 30.0)
+            .with_cell("y2027e", 40.0),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "UngroupedGroupSplit".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("SplitGroup")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    let sheet = compiled.inspect_sheet(&SheetId::from("Main")).unwrap();
+
+    // Row 2: Title, Row 3: Title gutter, Row 4: Tier 0 (group banner), Row 5: Tier 1 (bottom headers)
+    let tier0 = sheet.rows.iter().find(|r| r.excel_row == 4).unwrap();
+    let tier0_snap: Vec<(&str, SheetCellKind, Option<&str>)> = tier0
+        .cells
+        .iter()
+        .map(|c| (c.physical_a1.as_str(), c.kind, c.formatted_value.as_deref()))
+        .collect();
+    assert_eq!(
+        tier0_snap,
+        vec![
+            ("B4", SheetCellKind::ColumnHeader, Some("Forecast")),
+            ("C4", SheetCellKind::ColumnHeader, None),
+            ("D4", SheetCellKind::ColumnHeader, None),
+            ("E4", SheetCellKind::ColumnHeader, Some("Forecast")),
+            ("F4", SheetCellKind::ColumnHeader, None),
+        ]
+    );
+
+    // Cross-check `.xlsx` emission: both B4 and E4 emit string cells (t="s"), C4 and F4 are blank super-header cells, D4 is omitted (transparent col_header_fill).
+    let buffer = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(buffer)).unwrap();
+    let mut sheet_xml = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut sheet_xml)
+        .unwrap();
+
+    let extract_cell_tag = |cell_ref: &str| -> Option<String> {
+        let needle = format!("r=\"{cell_ref}\"");
+        let start = sheet_xml.find(&needle)?;
+        let tag_start = sheet_xml[..start].rfind("<c ")?;
+        let tag_end = sheet_xml[start..].find('>')? + start + 1;
+        Some(sheet_xml[tag_start..tag_end].to_string())
+    };
+
+    for anchor in ["B4", "E4"] {
+        let tag = extract_cell_tag(anchor).unwrap_or_else(|| panic!("{anchor} must be emitted"));
+        assert!(
+            tag.contains("t=\"s\""),
+            "{anchor} must emit group banner label text"
+        );
+    }
+    for continuation in ["C4", "F4"] {
+        let tag = extract_cell_tag(continuation)
+            .unwrap_or_else(|| panic!("{continuation} must be emitted as super-header blank"));
+        assert!(
+            !tag.contains("t=\"s\""),
+            "{continuation} must not repeat group banner text"
+        );
+    }
+    assert!(
+        extract_cell_tag("D4").is_none(),
+        "Ungrouped Tier-0 cell D4 must not be emitted when col_header_fill is transparent"
+    );
+}
+
+#[test]
+fn test_inspect_sheet_rejects_inconsistent_header_placement() {
+    let mut table = TableSpec::new("T", "Table T");
+    table
+        .columns
+        .push(ColumnSpec::new("c1").with_header("Col 1"));
+    table
+        .columns
+        .push(ColumnSpec::new("c2").with_header("Col 2"));
+    table
+        .rows
+        .push(RowSpec::new("r1").with_cell("c1", 1.0).with_cell("c2", 2.0));
+
+    let manifest = ProjectManifest {
+        model_name: "BadHeaderPlacement".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("T")]),
+        }],
+    };
+
+    let base = Compiler::compile(&manifest, &[table]).unwrap();
+
+    let mut inverted = base.clone();
+    inverted
+        .layout_map
+        .tables
+        .get_mut(&TableId::from("T"))
+        .unwrap()
+        .header_row_range = Some((5, 4));
+    assert_eq!(
+        inverted.inspect_sheet(&SheetId::from("Main")),
+        Err(InspectionError::TableNotFound(TableId::from("T")))
+    );
+
+    let mut mismatched_spans = base;
+    mismatched_spans
+        .layout_map
+        .tables
+        .get_mut(&TableId::from("T"))
+        .unwrap()
+        .col_spans
+        .pop();
+    assert_eq!(
+        mismatched_spans.inspect_sheet(&SheetId::from("Main")),
+        Err(InspectionError::TableNotFound(TableId::from("T")))
     );
 }

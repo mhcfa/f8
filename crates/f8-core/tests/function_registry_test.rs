@@ -1944,3 +1944,577 @@ fn test_bind_arguments_and_fixed_arity_evaluate_guards() {
         })
     );
 }
+
+#[test]
+fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() {
+    use f8_core::functions::ExcelFunction;
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct LazyMeasureFn;
+
+    static LAZY_MEASURE_PARAMS: &[ParameterDef] = &[ParameterDef::required(
+        "fallback",
+        "A measure-only lazy scalar parameter.",
+        ParamKind::Lazy,
+        ParamType::Number,
+    )
+    .measure_only()];
+
+    impl ExcelFunction for LazyMeasureFn {
+        fn name(&self) -> &'static str {
+            "LAZY_MEASURE"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Math
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            LAZY_MEASURE_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            Some(ValueType::Number)
+        }
+        fn evaluate(
+            &self,
+            args: &[FunctionArg<'_>],
+            ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            args[0].eval_scalar(self.name(), "fallback", 1, ctx)
+        }
+    }
+
+    #[derive(Debug)]
+    struct MeasureIndexFn;
+
+    static MEASURE_INDEX_PARAMS: &[ParameterDef] = &[
+        ParameterDef::required(
+            "array",
+            "Measure-only range.",
+            ParamKind::Range,
+            ParamType::Any,
+        )
+        .measure_only(),
+        ParameterDef::required(
+            "row_num",
+            "1-based row position.",
+            ParamKind::Scalar,
+            ParamType::Number,
+        ),
+        ParameterDef::optional(
+            "col_num",
+            "1-based col position.",
+            ParamKind::Scalar,
+            ParamType::Number,
+        ),
+    ];
+
+    impl ExcelFunction for MeasureIndexFn {
+        fn name(&self) -> &'static str {
+            "MEASURE_INDEX"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Lookup
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            MEASURE_INDEX_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            None
+        }
+        fn validation_policy(&self) -> ValidationPolicy {
+            ValidationPolicy::Lookup(LookupPolicy::Index)
+        }
+        fn evaluate(
+            &self,
+            _args: &[FunctionArg<'_>],
+            _ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            Ok(CellValue::Number(0.0))
+        }
+    }
+
+    #[derive(Debug)]
+    struct MeasureXlookupFn;
+
+    static MEASURE_XLOOKUP_PARAMS: &[ParameterDef] = &[
+        ParameterDef::required(
+            "lookup_value",
+            "Lookup key.",
+            ParamKind::Scalar,
+            ParamType::Any,
+        ),
+        ParameterDef::required(
+            "lookup_array",
+            "1D lookup range.",
+            ParamKind::Range,
+            ParamType::Any,
+        ),
+        ParameterDef::required(
+            "return_array",
+            "1D measure-only return range.",
+            ParamKind::Range,
+            ParamType::Any,
+        )
+        .measure_only(),
+        ParameterDef::optional(
+            "if_not_found",
+            "Measure-only lazy fallback.",
+            ParamKind::Lazy,
+            ParamType::Any,
+        )
+        .measure_only(),
+    ];
+
+    impl ExcelFunction for MeasureXlookupFn {
+        fn name(&self) -> &'static str {
+            "MEASURE_XLOOKUP"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Lookup
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            MEASURE_XLOOKUP_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            None
+        }
+        fn validation_policy(&self) -> ValidationPolicy {
+            ValidationPolicy::Lookup(LookupPolicy::Xlookup)
+        }
+        fn evaluate(
+            &self,
+            _args: &[FunctionArg<'_>],
+            _ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            Ok(CellValue::Number(0.0))
+        }
+    }
+
+    #[derive(Debug)]
+    struct MeasureIfFn;
+
+    static MEASURE_IF_PARAMS: &[ParameterDef] = &[
+        ParameterDef::required(
+            "logical_test",
+            "Condition.",
+            ParamKind::Scalar,
+            ParamType::Boolean,
+        ),
+        ParameterDef::required(
+            "value_if_true",
+            "Measure-only true arm.",
+            ParamKind::Lazy,
+            ParamType::Any,
+        )
+        .measure_only(),
+        ParameterDef::required(
+            "value_if_false",
+            "Measure-only false arm.",
+            ParamKind::Lazy,
+            ParamType::Any,
+        )
+        .measure_only(),
+    ];
+
+    impl ExcelFunction for MeasureIfFn {
+        fn name(&self) -> &'static str {
+            "MEASURE_IF"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Logical
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            MEASURE_IF_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            None
+        }
+        fn validation_policy(&self) -> ValidationPolicy {
+            ValidationPolicy::Branch(BranchPolicy::If)
+        }
+        fn evaluate(
+            &self,
+            _args: &[FunctionArg<'_>],
+            _ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            Ok(CellValue::Number(0.0))
+        }
+    }
+
+    #[derive(Debug)]
+    struct MeasureXmatchFn;
+
+    static MEASURE_XMATCH_PARAMS: &[ParameterDef] = &[
+        ParameterDef::required(
+            "lookup_value",
+            "Lookup key.",
+            ParamKind::Scalar,
+            ParamType::Any,
+        ),
+        ParameterDef::required(
+            "lookup_array",
+            "1D measure-only lookup range.",
+            ParamKind::Range,
+            ParamType::Any,
+        )
+        .measure_only(),
+    ];
+
+    impl ExcelFunction for MeasureXmatchFn {
+        fn name(&self) -> &'static str {
+            "MEASURE_XMATCH"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Lookup
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            MEASURE_XMATCH_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            Some(ValueType::Number)
+        }
+        fn validation_policy(&self) -> ValidationPolicy {
+            ValidationPolicy::Lookup(LookupPolicy::Xmatch)
+        }
+        fn evaluate(
+            &self,
+            _args: &[FunctionArg<'_>],
+            _ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            Ok(CellValue::Number(1.0))
+        }
+    }
+
+    let mut registry = FunctionRegistry::standard();
+    registry.register(Arc::new(LazyMeasureFn));
+    registry.register(Arc::new(MeasureIndexFn));
+    registry.register(Arc::new(MeasureXlookupFn));
+    registry.register(Arc::new(MeasureXmatchFn));
+    registry.register(Arc::new(MeasureIfFn));
+
+    // 1. ParamKind::Lazy with .measure_only(): Descriptor rejected before ParamType, Slice rejected before RolePolicy, Measure resolves once
+    let lazy_desc_expr = Expr::parse("LAZY_MEASURE(T[\"r1\", \"desc\"])").unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&lazy_desc_expr, |_| {
+            Ok::<_, std::convert::Infallible>(Some(StaticRef {
+                rows: 1,
+                cols: 1,
+                axis_role: AxisRole::Descriptor,
+                elem_types: vec![Some(ValueType::Text)],
+            }))
+        }),
+        Err(StageAError::Function(
+            FunctionError::DescriptorReferenceNotAllowed {
+                function: "LAZY_MEASURE",
+                param: "fallback",
+                position: 1,
+            }
+        ))
+    );
+
+    let lazy_slice_expr = Expr::parse("LAZY_MEASURE(T[\"r1\"..\"r2\", \"desc\"])").unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&lazy_slice_expr, |_| {
+            Ok::<_, std::convert::Infallible>(Some(StaticRef {
+                rows: 2,
+                cols: 1,
+                axis_role: AxisRole::Descriptor,
+                elem_types: vec![Some(ValueType::Number), Some(ValueType::Number)],
+            }))
+        }),
+        Err(StageAError::Function(FunctionError::SliceInScalarContext {
+            rows: 2,
+            cols: 1,
+        }))
+    );
+
+    let lazy_bad_type_expr = Expr::parse("LAZY_MEASURE(T[\"r1\", \"m\"])").unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&lazy_bad_type_expr, |_| {
+            Ok::<_, std::convert::Infallible>(Some(StaticRef {
+                rows: 1,
+                cols: 1,
+                axis_role: AxisRole::Measure,
+                elem_types: vec![Some(ValueType::Text)],
+            }))
+        }),
+        Err(StageAError::Function(FunctionError::Type(
+            TypeError::InvalidArgumentType {
+                function: "LAZY_MEASURE",
+                param: "fallback",
+                position: 1,
+                expected: ValueType::Number,
+                found: ValueType::Text,
+            }
+        )))
+    );
+
+    let mut lazy_resolve_calls = 0usize;
+    assert_eq!(
+        registry.validate_expr_with_shapes(&lazy_bad_type_expr, |_| {
+            lazy_resolve_calls += 1;
+            Ok::<_, std::convert::Infallible>(Some(StaticRef {
+                rows: 1,
+                cols: 1,
+                axis_role: AxisRole::Measure,
+                elem_types: vec![Some(ValueType::Number)],
+            }))
+        }),
+        Ok(())
+    );
+    assert_eq!(lazy_resolve_calls, 1);
+
+    // 2. LookupPolicy::Index & LookupPolicy::Xlookup enforce Pass B shape/rank -> Pass C RolePolicy -> Pass D types, resolving each ref once
+    let resolve_lookup = |tr: &TableRef| -> Result<Option<StaticRef>, std::convert::Infallible> {
+        let is_desc = matches!(&tr.col, ColSelector::Key(k) if k.as_str() == "desc");
+        let rows = match &tr.row {
+            RowSelector::Range(RowEndpoint::Key(s), RowEndpoint::Key(e))
+                if s.as_str() == "r1" && e.as_str() == "r4" =>
+            {
+                4
+            }
+            RowSelector::Range(_, _) => 2,
+            RowSelector::Active | RowSelector::Key(_) | RowSelector::Offset(_) => 1,
+        };
+        let cols = match &tr.col {
+            ColSelector::Range(_, _) => 2,
+            ColSelector::Active | ColSelector::Key(_) | ColSelector::Offset(_) => 1,
+        };
+        Ok(Some(StaticRef {
+            rows,
+            cols,
+            axis_role: if is_desc {
+                AxisRole::Descriptor
+            } else {
+                AxisRole::Measure
+            },
+            elem_types: vec![Some(ValueType::Number); rows * cols],
+        }))
+    };
+
+    // Pass B (2D slice missing col_num) precedes Pass C (Descriptor role) on MEASURE_INDEX
+    let idx_2d_desc = Expr::parse("MEASURE_INDEX(T[\"r1\"..\"r4\", \"c1\"..\"c2\"], 1)").unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&idx_2d_desc, |_| {
+            Ok::<_, std::convert::Infallible>(Some(StaticRef {
+                rows: 4,
+                cols: 2,
+                axis_role: AxisRole::Descriptor,
+                elem_types: vec![Some(ValueType::Number); 8],
+            }))
+        }),
+        Err(StageAError::Function(
+            FunctionError::MissingColumnIndexFor2DSlice {
+                function: "MEASURE_INDEX",
+                rows: 4,
+                cols: 2,
+            }
+        ))
+    );
+
+    // Pass C rejects Descriptor array on MEASURE_INDEX
+    let idx_1d_desc = Expr::parse("MEASURE_INDEX(T[\"r1\"..\"r4\", \"desc\"], 1)").unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&idx_1d_desc, resolve_lookup),
+        Err(StageAError::Function(
+            FunctionError::DescriptorReferenceNotAllowed {
+                function: "MEASURE_INDEX",
+                param: "array",
+                position: 1,
+            }
+        ))
+    );
+
+    // Pass B (DimensionMismatch) precedes Pass C (Descriptor role) on MEASURE_XLOOKUP
+    let xlookup_dim_desc =
+        Expr::parse("MEASURE_XLOOKUP(1, T[\"r1\"..\"r4\", \"k\"], T[\"r1\"..\"r2\", \"desc\"])")
+            .unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&xlookup_dim_desc, resolve_lookup),
+        Err(StageAError::Function(FunctionError::DimensionMismatch {
+            function: "MEASURE_XLOOKUP",
+            expected_rows: 4,
+            expected_cols: 1,
+            found_rows: 2,
+            found_cols: 1,
+        }))
+    );
+
+    // Pass C rejects Descriptor on return_array (ParamKind::Range) and if_not_found (ParamKind::Lazy)
+    let xlookup_ret_desc =
+        Expr::parse("MEASURE_XLOOKUP(1, T[\"r1\"..\"r4\", \"k\"], T[\"r1\"..\"r4\", \"desc\"], 0)")
+            .unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&xlookup_ret_desc, resolve_lookup),
+        Err(StageAError::Function(
+            FunctionError::DescriptorReferenceNotAllowed {
+                function: "MEASURE_XLOOKUP",
+                param: "return_array",
+                position: 3,
+            }
+        ))
+    );
+
+    let xlookup_nf_desc = Expr::parse(
+        "MEASURE_XLOOKUP(1, T[\"r1\"..\"r4\", \"k\"], T[\"r1\"..\"r4\", \"v\"], T[\"r1\", \"desc\"])",
+    )
+    .unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&xlookup_nf_desc, resolve_lookup),
+        Err(StageAError::Function(
+            FunctionError::DescriptorReferenceNotAllowed {
+                function: "MEASURE_XLOOKUP",
+                param: "if_not_found",
+                position: 4,
+            }
+        ))
+    );
+
+    let xlookup_valid = Expr::parse(
+        "MEASURE_XLOOKUP(T[\"r1\", \"k\"], T[\"r1\"..\"r4\", \"k\"], T[\"r1\"..\"r4\", \"v\"], T[\"r1\", \"fb\"])",
+    )
+    .unwrap();
+    let mut xlookup_resolve_calls = 0usize;
+    assert_eq!(
+        registry.validate_and_synth_expr(&xlookup_valid, |tr| {
+            xlookup_resolve_calls += 1;
+            resolve_lookup(tr)
+        }),
+        Ok(Some(ValueType::Number))
+    );
+    assert_eq!(xlookup_resolve_calls, 4);
+
+    // Pass B (ExpectedOneDimensionalSlice) precedes Pass C (Descriptor role) on MEASURE_XMATCH
+    let xmatch_2d_desc =
+        Expr::parse("MEASURE_XMATCH(1, T[\"r1\"..\"r4\", \"c1\"..\"c2\"])").unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&xmatch_2d_desc, |_| {
+            Ok::<_, std::convert::Infallible>(Some(StaticRef {
+                rows: 4,
+                cols: 2,
+                axis_role: AxisRole::Descriptor,
+                elem_types: vec![Some(ValueType::Number); 8],
+            }))
+        }),
+        Err(StageAError::Function(
+            FunctionError::ExpectedOneDimensionalSlice {
+                function: "MEASURE_XMATCH",
+                param: "lookup_array",
+                rows: 4,
+                cols: 2,
+            }
+        ))
+    );
+
+    let xmatch_1d_desc = Expr::parse("MEASURE_XMATCH(1, T[\"r1\"..\"r4\", \"desc\"])").unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&xmatch_1d_desc, resolve_lookup),
+        Err(StageAError::Function(
+            FunctionError::DescriptorReferenceNotAllowed {
+                function: "MEASURE_XMATCH",
+                param: "lookup_array",
+                position: 2,
+            }
+        ))
+    );
+
+    // 3. BranchPolicy::If enforces RolePolicy::MeasureOnly on lazy arms and resolves each ref once
+    let branch_desc =
+        Expr::parse("MEASURE_IF(TRUE, T[\"r1\", \"v\"], T[\"r1\", \"desc\"])").unwrap();
+    assert_eq!(
+        registry.validate_expr_with_shapes(&branch_desc, resolve_lookup),
+        Err(StageAError::Function(
+            FunctionError::DescriptorReferenceNotAllowed {
+                function: "MEASURE_IF",
+                param: "value_if_false",
+                position: 3,
+            }
+        ))
+    );
+
+    let branch_valid =
+        Expr::parse("MEASURE_IF(T[\"r1\", \"cond\"], T[\"r1\", \"a\"], T[\"r1\", \"b\"])").unwrap();
+    let mut branch_resolve_calls = 0usize;
+    assert_eq!(
+        registry.validate_and_synth_expr(&branch_valid, |tr| {
+            branch_resolve_calls += 1;
+            let vt = if matches!(&tr.col, ColSelector::Key(k) if k.as_str() == "cond") {
+                ValueType::Boolean
+            } else {
+                ValueType::Number
+            };
+            Ok::<_, std::convert::Infallible>(Some(StaticRef {
+                rows: 1,
+                cols: 1,
+                axis_role: AxisRole::Measure,
+                elem_types: vec![Some(vt)],
+            }))
+        }),
+        Ok(Some(ValueType::Number))
+    );
+    assert_eq!(branch_resolve_calls, 3);
+}
+
+#[test]
+fn test_equal_all_ranges_partial_shape_resolver_detects_later_mismatch() {
+    let registry = FunctionRegistry::standard();
+    let sumproduct_expr = Expr::parse(
+        "SUMPRODUCT(T[\"r1\"..\"r2\", \"c0\"], T[\"r1\"..\"r2\", \"c1\"], T[\"r1\"..\"r3\", \"c2\"])",
+    )
+    .unwrap();
+
+    // Arg 0 resolves to Ok(None), arg 1 resolves to (2, 1), arg 2 resolves to (3, 1) -> DimensionMismatch
+    let res = registry.validate_expr_with_shapes(&sumproduct_expr, |tr| {
+        let static_ref = match &tr.col {
+            ColSelector::Key(k) if k.as_str() == "c0" => None,
+            ColSelector::Key(k) if k.as_str() == "c1" => Some(StaticRef {
+                rows: 2,
+                cols: 1,
+                axis_role: AxisRole::Measure,
+                elem_types: vec![Some(ValueType::Number); 2],
+            }),
+            ColSelector::Key(k) if k.as_str() == "c2" => Some(StaticRef {
+                rows: 3,
+                cols: 1,
+                axis_role: AxisRole::Measure,
+                elem_types: vec![Some(ValueType::Number); 3],
+            }),
+            ColSelector::Active
+            | ColSelector::Key(_)
+            | ColSelector::Offset(_)
+            | ColSelector::Range(_, _) => None,
+        };
+        Ok::<_, std::convert::Infallible>(static_ref)
+    });
+
+    assert_eq!(
+        res,
+        Err(StageAError::Function(FunctionError::DimensionMismatch {
+            function: "SUMPRODUCT",
+            expected_rows: 2,
+            expected_cols: 1,
+            found_rows: 3,
+            found_cols: 1,
+        }))
+    );
+
+    // Matching present shapes when leading arg resolves to Ok(None) pass cleanly
+    let matching_expr = Expr::parse(
+        "SUMPRODUCT(T[\"r1\"..\"r2\", \"c0\"], T[\"r1\"..\"r2\", \"c1\"], T[\"r1\"..\"r2\", \"c2\"])",
+    )
+    .unwrap();
+    let res_ok = registry.validate_expr_with_shapes(&matching_expr, |tr| {
+        let static_ref = match &tr.col {
+            ColSelector::Key(k) if k.as_str() == "c0" => None,
+            ColSelector::Key(_) => Some(StaticRef {
+                rows: 2,
+                cols: 1,
+                axis_role: AxisRole::Measure,
+                elem_types: vec![Some(ValueType::Number); 2],
+            }),
+            ColSelector::Active | ColSelector::Offset(_) | ColSelector::Range(_, _) => None,
+        };
+        Ok::<_, std::convert::Infallible>(static_ref)
+    });
+    assert_eq!(res_ok, Ok(()));
+}

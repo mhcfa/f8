@@ -6,7 +6,7 @@ use crate::expr::ast::{
     format_number_literal,
 };
 use crate::expr::error::ParseError;
-use crate::model::id::{ColId, RowId};
+use crate::model::id::{ColId, RowId, TableId};
 
 /// Lexical token recognized by the formula tokenizer.
 #[derive(Debug, Clone, PartialEq)]
@@ -689,6 +689,46 @@ fn parse_finite_number_literal(raw: &str, offset: usize) -> Result<f64, ParseErr
             offset,
         }),
     }
+}
+
+/// Parses a strict canonical coordinate literal `Table["row", "col"]` directly from lexer tokens.
+///
+/// Matches exact `[Ident(table), LBracket, String(row), Comma, String(col), RBracket]` with no
+/// leading/trailing whitespace, surrounding parentheses, shorthand/unquoted keys, dynamic
+/// selectors, or blank axis identifiers, without constructing an [`Expr`] AST.
+pub(crate) fn parse_canonical_coordinate(input: &str) -> Option<(TableId, RowId, ColId)> {
+    let tokens = tokenize(input).ok()?;
+    let [t_table, t_lbracket, t_row, t_comma, t_col, t_rbracket]: [SpannedToken<'_>; 6] =
+        tokens.try_into().ok()?;
+
+    if t_table.offset != 0 || t_rbracket.offset + t_rbracket.len != input.len() {
+        return None;
+    }
+
+    let (
+        Token::Ident(table),
+        Token::LBracket,
+        Token::String(row),
+        Token::Comma,
+        Token::String(col),
+        Token::RBracket,
+    ) = (
+        t_table.token,
+        t_lbracket.token,
+        t_row.token,
+        t_comma.token,
+        t_col.token,
+        t_rbracket.token,
+    )
+    else {
+        return None;
+    };
+
+    if row.trim().is_empty() || col.trim().is_empty() {
+        return None;
+    }
+
+    Some((TableId::from(table), RowId::new(row), ColId::new(col)))
 }
 
 /// Parses a raw formula expression string into an [`Expr`] AST.
@@ -2169,5 +2209,58 @@ mod tests {
         assert_eq!(Expr::number(f64::NAN).to_string(), "NaN");
         assert_eq!(Expr::number(f64::INFINITY).to_string(), "inf");
         assert_eq!(Expr::number(f64::NEG_INFINITY).to_string(), "-inf");
+    }
+
+    #[test]
+    fn test_parse_canonical_coordinate_strict_token_matching() {
+        assert_eq!(
+            parse_canonical_coordinate("T1[\"r1\", \"c1\"]"),
+            Some((TableId::new("T1"), RowId::new("r1"), ColId::new("c1")))
+        );
+        assert_eq!(
+            parse_canonical_coordinate(r#"T1["row\", \"y", "C:\\ops\\España 東京 € 😀"]"#),
+            Some((
+                TableId::new("T1"),
+                RowId::new(r#"row", "y"#),
+                ColId::new(r"C:\ops\España 東京 € 😀"),
+            ))
+        );
+        assert_eq!(
+            parse_canonical_coordinate("2024E[\"  padded  \", \"c1\"]"),
+            Some((
+                TableId::new("2024E"),
+                RowId::new("  padded  "),
+                ColId::new("c1"),
+            ))
+        );
+
+        for invalid in [
+            " T1[\"r1\", \"c1\"]",
+            "T1[\"r1\", \"c1\"] ",
+            "(T1[\"r1\", \"c1\"])",
+            "((T1[\"r1\", \"c1\"]))",
+            "T1[r1, c1]",
+            "T1['r1', 'c1']",
+            "'T1'[\"r1\", \"c1\"]",
+            "\"T1\"[\"r1\", \"c1\"]",
+            "@table[\"r1\", \"c1\"]",
+            "T1[@row, \"c1\"]",
+            "T1[\"r1\"..\"r2\", \"c1\"]",
+            "123[\"r1\", \"c1\"]",
+            "1e5[\"r1\", \"c1\"]",
+            "TRUE[\"r1\", \"c1\"]",
+            "_[\"r1\", \"c1\"]",
+            "T1[\"\", \"c1\"]",
+            "T1[\"   \", \"c1\"]",
+            "T1[\"r1\", \"\"]",
+            "T1[\"r1\", \"   \"]",
+            "T1[\"r1\", \"c1\"] + 1",
+        ] {
+            assert_eq!(
+                parse_canonical_coordinate(invalid),
+                None,
+                "expected None for {invalid:?}"
+            );
+        }
     }
 }

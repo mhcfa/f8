@@ -3,19 +3,29 @@
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs"
-import { isAbsolute, join, relative, resolve } from "node:path"
+import {
+  dirname,
+  isAbsolute,
+  join,
+  parse,
+  relative,
+  resolve,
+  sep,
+} from "node:path"
 import process from "node:process"
 import { fileURLToPath } from "node:url"
 
-import { defaultTheme, ensureInitSync, VERSION } from "./index.js"
+import { defaultTheme, VERSION } from "./index.js"
 
 export interface CliIo {
   readonly stdout?: (text: string) => void
@@ -144,16 +154,137 @@ function copyDirectoryRecursive(src: string, dst: string): void {
   }
 }
 
-function resolveCanonical(p: string): string {
-  const abs = resolve(p)
-  if (existsSync(abs)) {
-    try {
-      return realpathSync(abs)
-    } catch {
-      return abs
+function splitPathSegments(raw: string): readonly string[] {
+  return sep === "\\" ? raw.split(/[\\/]+/) : raw.split("/")
+}
+
+function getErrnoCode(err: unknown): string | undefined {
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    typeof err.code === "string"
+  ) {
+    return err.code
+  }
+  return undefined
+}
+
+function appendLexicalSegments(
+  base: string,
+  segments: readonly string[],
+  startIndex: number
+): string {
+  let current = base
+  for (let i = startIndex; i < segments.length; i++) {
+    const part = segments[i]
+    if (part === undefined || part === "" || part === ".") {
+      continue
+    }
+    if (part === "..") {
+      current = dirname(current)
+    } else {
+      current = join(current, part)
     }
   }
-  return abs
+  return current
+}
+
+function joinRealpath(
+  base: string,
+  segments: readonly string[],
+  seen: Map<string, string | null>
+): { readonly path: string; readonly ok: boolean } {
+  let resolved = base
+  for (let i = 0; i < segments.length; i++) {
+    const part = segments[i]
+    if (part === undefined || part === "" || part === ".") {
+      continue
+    }
+    if (part === "..") {
+      resolved = dirname(resolved)
+      continue
+    }
+
+    const nextPath = join(resolved, part)
+    if (seen.has(nextPath)) {
+      const cached = seen.get(nextPath)
+      if (cached !== null && cached !== undefined) {
+        resolved = cached
+        continue
+      }
+      return {
+        path: appendLexicalSegments(nextPath, segments, i + 1),
+        ok: false,
+      }
+    }
+
+    let stat: ReturnType<typeof lstatSync>
+    try {
+      stat = lstatSync(nextPath)
+    } catch (err: unknown) {
+      const code = getErrnoCode(err)
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        resolved = nextPath
+        continue
+      }
+      if (code === "ELOOP") {
+        return {
+          path: appendLexicalSegments(nextPath, segments, i + 1),
+          ok: false,
+        }
+      }
+      throw err
+    }
+
+    if (!stat.isSymbolicLink()) {
+      resolved = nextPath
+      continue
+    }
+
+    seen.set(nextPath, null)
+    const linkTarget = readlinkSync(nextPath)
+    let targetRes: { readonly path: string; readonly ok: boolean }
+    if (isAbsolute(linkTarget)) {
+      const targetRoot = parse(linkTarget).root
+      targetRes = joinRealpath(
+        targetRoot,
+        splitPathSegments(linkTarget.slice(targetRoot.length)),
+        seen
+      )
+    } else {
+      targetRes = joinRealpath(resolved, splitPathSegments(linkTarget), seen)
+    }
+
+    if (!targetRes.ok) {
+      return {
+        path: appendLexicalSegments(targetRes.path, segments, i + 1),
+        ok: false,
+      }
+    }
+    seen.set(nextPath, targetRes.path)
+    resolved = targetRes.path
+  }
+
+  return { path: resolved, ok: true }
+}
+
+function resolveCanonical(p: string): string {
+  if (isAbsolute(p)) {
+    const root = parse(p).root
+    return joinRealpath(
+      root,
+      splitPathSegments(p.slice(root.length)),
+      new Map()
+    ).path
+  }
+  const baseCwd = process.cwd()
+  const cwdRoot = parse(baseCwd).root
+  const allSegments = [
+    ...splitPathSegments(baseCwd.slice(cwdRoot.length)),
+    ...splitPathSegments(p),
+  ]
+  return joinRealpath(cwdRoot, allSegments, new Map()).path
 }
 
 function isEqualOrSubpath(child: string, parent: string): boolean {
@@ -161,7 +292,7 @@ function isEqualOrSubpath(child: string, parent: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
 }
 
-function isSelfCopy(
+export function isSelfCopy(
   dest: string,
   targetDir: string,
   skillDir: string,
@@ -317,6 +448,11 @@ function runAgentInit(
     }
   }
 
+  const destRaw =
+    cwd !== undefined && !isAbsolute(destArg)
+      ? `${cwd}${sep}${destArg}`
+      : destArg
+  const targetRaw = `${destRaw}${sep}.agents${sep}skills${sep}f8-modeling`
   const dest = cwd !== undefined ? resolve(cwd, destArg) : destArg
   const targetDir = join(dest, ".agents", "skills", "f8-modeling")
   const skillResource = getSkillResourceDir()
@@ -327,7 +463,7 @@ function runAgentInit(
     return 1
   }
 
-  if (isSelfCopy(dest, targetDir, skillResource, pkgRoot)) {
+  if (isSelfCopy(destRaw, targetRaw, skillResource, pkgRoot)) {
     writeErr(
       "Error: Destination path resolves to package resource directory.\n"
     )
@@ -412,7 +548,6 @@ export function main(argv?: readonly string[], io?: CliIo): number {
   }
 
   if (first === "-V" || first === "--version") {
-    ensureInitSync()
     writeOut(`f8 ${VERSION}\n`)
     return 0
   }

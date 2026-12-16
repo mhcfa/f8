@@ -5,7 +5,7 @@ use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::error::CompilerError;
 use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CompiledModel, ModelMarkdownDetail, ModelMarkdownOptions, RecomputedModel, apply_unit_suffix,
+    CompiledModel, ModelMarkdownDetail, ModelMarkdownOptions, RecomputedModel,
     parse_coordinate_tokens,
 };
 use f8_core::model::id::{SheetId, TableId};
@@ -22,7 +22,7 @@ use crate::error::{
 };
 
 /// Compiled, verified, and evaluated financial model ready for auditing and `.xlsx` emission.
-#[pyclass(name = "CompiledModel")]
+#[pyclass(name = "CompiledModel", module = "f8._core", frozen)]
 pub struct PyCompiledModel {
     pub(crate) inner: Arc<CompiledModel>,
 }
@@ -36,7 +36,7 @@ impl PyCompiledModel {
 }
 
 /// Immutable, value-only recomputed view over a compiled financial model.
-#[pyclass(name = "RecomputedModel")]
+#[pyclass(name = "RecomputedModel", module = "f8._core", frozen)]
 pub struct PyRecomputedModel {
     pub(crate) inner: RecomputedModel,
 }
@@ -83,7 +83,7 @@ fn parse_override_key(py: Python<'_>, key_obj: &Bound<'_, PyAny>) -> PyResult<Ce
                 "Invalid coordinate tuple key of length {}: expected a 3-tuple (table, row, col) of str",
                 tup.len()
             );
-            return Err(make_specification_error(py, msg.clone(), None, msg));
+            return Err(make_specification_error(py, msg.clone(), None, msg)?);
         }
         let t_obj = tup.get_item(0)?;
         let r_obj = tup.get_item(1)?;
@@ -95,7 +95,7 @@ fn parse_override_key(py: Python<'_>, key_obj: &Bound<'_, PyAny>) -> PyResult<Ce
         ) else {
             let msg = "Invalid coordinate tuple key: expected a 3-tuple (table, row, col) of str"
                 .to_string();
-            return Err(make_specification_error(py, msg.clone(), None, msg));
+            return Err(make_specification_error(py, msg.clone(), None, msg)?);
         };
         let (table_id, row_id, col_id) = parse_coordinate_tokens(
             t_str.to_str()?,
@@ -113,7 +113,7 @@ fn parse_override_key(py: Python<'_>, key_obj: &Bound<'_, PyAny>) -> PyResult<Ce
         .unwrap_or_else(|_| "unknown".to_string());
     let msg =
         format!("Invalid override key of type '{type_name}': expected str or tuple[str, str, str]");
-    Err(make_specification_error(py, msg.clone(), None, msg))
+    Err(make_specification_error(py, msg.clone(), None, msg)?)
 }
 
 fn parse_override_value(
@@ -135,16 +135,23 @@ fn parse_override_value(
     }
 
     if val_obj.is_instance_of::<PyInt>() || val_obj.is_instance_of::<PyFloat>() {
-        let n = val_obj.extract::<f64>().map_err(|err| {
-            let msg = format!(
-                "Table '{}': row '{}', column '{}' numeric override cannot be represented as finite f64: {err}",
-                cell_id.table, cell_id.row, cell_id.col
-            );
-            let py_err =
-                make_specification_error(py, msg.clone(), Some(cell_id.table.to_string()), msg);
-            py_err.set_cause(py, Some(err));
-            py_err
-        })?;
+        let n = match val_obj.extract::<f64>() {
+            Ok(n) => n,
+            Err(err) => {
+                let msg = format!(
+                    "Table '{}': row '{}', column '{}' numeric override cannot be represented as finite f64: {err}",
+                    cell_id.table, cell_id.row, cell_id.col
+                );
+                let py_err = make_specification_error(
+                    py,
+                    msg.clone(),
+                    Some(cell_id.table.to_string()),
+                    msg,
+                )?;
+                py_err.set_cause(py, Some(err));
+                return Err(py_err);
+            }
+        };
         if !n.is_finite() {
             let msg = format!(
                 "Table '{}': row '{}', column '{}' cell specifies non-finite numeric value ({n})",
@@ -155,7 +162,7 @@ fn parse_override_value(
                 msg.clone(),
                 Some(cell_id.table.to_string()),
                 msg,
-            ));
+            )?);
         }
         return Ok(ValueLiteral::Number(n));
     }
@@ -173,7 +180,7 @@ fn parse_override_value(
         msg.clone(),
         Some(cell_id.table.to_string()),
         msg,
-    ))
+    )?)
 }
 
 fn insert_override_entry(
@@ -191,7 +198,7 @@ fn insert_override_entry(
             msg.clone(),
             Some(cell_id.table.to_string()),
             msg,
-        ));
+        )?);
     }
     let literal = parse_override_value(py, val_obj, &cell_id)?;
     parsed.insert(cell_id, literal);
@@ -220,7 +227,7 @@ fn parse_overrides(
         let msg = format!(
             "Invalid overrides container of type '{type_name}': expected a dict or collections.abc.Mapping"
         );
-        return Err(make_specification_error(py, msg.clone(), None, msg));
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
     }
 
     let mut parsed = IndexMap::new();
@@ -258,7 +265,7 @@ impl PyCompiledModel {
             _ => EmissionOptions::default(),
         };
 
-        py.allow_threads(|| -> Result<(), SaveError> {
+        match py.allow_threads(|| -> Result<(), SaveError> {
             let bytes = self
                 .inner
                 .emit_workbook(&opts)
@@ -284,17 +291,15 @@ impl PyCompiledModel {
             })?;
 
             Ok(())
-        })
-        .map_err(|err| match err {
-            SaveError::Compiler(compiler_err) => map_compiler_error(py, &compiler_err),
-            SaveError::Io { message, source } => {
-                let py_err = make_emission_error(py, message);
+        }) {
+            Ok(()) => Ok(()),
+            Err(SaveError::Compiler(compiler_err)) => Err(map_compiler_error(py, &compiler_err)),
+            Err(SaveError::Io { message, source }) => {
+                let py_err = make_emission_error(py, message)?;
                 py_err.set_cause(py, Some(PyErr::from(source)));
-                py_err
+                Err(py_err)
             }
-        })?;
-
-        Ok(())
+        }
     }
 
     /// Emits the compiled OpenXML (`.xlsx`) workbook into an in-memory `bytes` buffer.
@@ -333,7 +338,7 @@ impl PyCompiledModel {
 
     /// Returns high-level structural and cell classification statistics for the model.
     pub fn summary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let res = self.inner.summary();
+        let res = py.allow_threads(|| self.inner.summary());
         pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
     }
 
@@ -434,12 +439,9 @@ impl PyCompiledModel {
             .parse_coordinate(target, row, col)
             .map_err(|e| map_inspection_error(py, &e))?;
 
-        let formatted = self
-            .inner
-            .cell_formatted(&cell_id.table, &cell_id.row, &cell_id.col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        Ok(apply_unit_suffix(formatted, unit))
+        self.inner
+            .cell_formatted_with_unit(&cell_id.table, &cell_id.row, &cell_id.col, Some(unit))
+            .map_err(|e| map_inspection_error(py, &e))
     }
 
     /// Returns the cell inspection payload including formulas, formatting, and neighbors.
@@ -451,14 +453,12 @@ impl PyCompiledModel {
         row: Option<&str>,
         col: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let cell_id = self
-            .inner
-            .parse_coordinate(target, row, col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        let inspection = self
-            .inner
-            .inspect_cell(&cell_id.table, &cell_id.row, &cell_id.col)
+        let inspection = py
+            .allow_threads(|| {
+                let cell_id = self.inner.parse_coordinate(target, row, col)?;
+                self.inner
+                    .inspect_cell(&cell_id.table, &cell_id.row, &cell_id.col)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &inspection).map_err(|e| map_pythonize_error(py, e))
@@ -467,10 +467,11 @@ impl PyCompiledModel {
     /// Returns the raw 2D `TableInspection` dictionary for `table`.
     #[pyo3(signature = (table,))]
     pub fn inspect_table<'py>(&self, py: Python<'py>, table: &str) -> PyResult<Bound<'py, PyAny>> {
-        let table_id = TableId::from(table);
-        let inspection = self
-            .inner
-            .inspect_table(&table_id)
+        let inspection = py
+            .allow_threads(|| {
+                let table_id = TableId::from(table);
+                self.inner.inspect_table(&table_id)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &inspection).map_err(|e| map_pythonize_error(py, e))
@@ -488,10 +489,11 @@ impl PyCompiledModel {
     /// Returns the physical grid `SheetInspection` dictionary for `sheet`.
     #[pyo3(signature = (sheet,))]
     pub fn inspect_sheet<'py>(&self, py: Python<'py>, sheet: &str) -> PyResult<Bound<'py, PyAny>> {
-        let sheet_id = SheetId::from(sheet);
-        let inspection = self
-            .inner
-            .inspect_sheet(&sheet_id)
+        let inspection = py
+            .allow_threads(|| {
+                let sheet_id = SheetId::from(sheet);
+                self.inner.inspect_sheet(&sheet_id)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &inspection).map_err(|e| map_pythonize_error(py, e))
@@ -507,14 +509,11 @@ impl PyCompiledModel {
         col: Option<&str>,
         recursive: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let cell_id = self
-            .inner
-            .parse_coordinate(target, row, col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        let tree = self
-            .inner
-            .precedents_of(&cell_id, recursive)
+        let tree = py
+            .allow_threads(|| {
+                let cell_id = self.inner.parse_coordinate(target, row, col)?;
+                self.inner.precedents_of(&cell_id, recursive)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &tree).map_err(|e| map_pythonize_error(py, e))
@@ -530,14 +529,11 @@ impl PyCompiledModel {
         col: Option<&str>,
         recursive: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let cell_id = self
-            .inner
-            .parse_coordinate(target, row, col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        let tree = self
-            .inner
-            .dependents_of(&cell_id, recursive)
+        let tree = py
+            .allow_threads(|| {
+                let cell_id = self.inner.parse_coordinate(target, row, col)?;
+                self.inner.dependents_of(&cell_id, recursive)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &tree).map_err(|e| map_pythonize_error(py, e))
@@ -625,11 +621,8 @@ impl PyRecomputedModel {
             .parse_coordinate(target, row, col)
             .map_err(|e| map_inspection_error(py, &e))?;
 
-        let formatted = self
-            .inner
-            .cell_formatted(&cell_id.table, &cell_id.row, &cell_id.col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        Ok(apply_unit_suffix(formatted, unit))
+        self.inner
+            .cell_formatted_with_unit(&cell_id.table, &cell_id.row, &cell_id.col, Some(unit))
+            .map_err(|e| map_inspection_error(py, &e))
     }
 }

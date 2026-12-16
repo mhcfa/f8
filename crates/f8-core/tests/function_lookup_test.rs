@@ -1892,6 +1892,68 @@ fn test_lookup_direct_guards_error_bubbling_and_find_match_validation() {
         Err(ExcelError::Value)
     );
 
+    // 4b. XLOOKUP and XMATCH propagate #NUM! / #VALUE! on non-finite or cross-type linear slices and non-finite lookup_value on empty slices
+    let empty_slice = make_array(0, 1, vec![]);
+    assert_eq!(
+        xmatch_fn
+            .evaluate(
+                &[
+                    FunctionArg::Scalar(CellValue::Number(f64::NAN)),
+                    empty_slice.clone(),
+                ],
+                &ctx,
+            )
+            .unwrap(),
+        CellValue::Error(ExcelError::Num)
+    );
+    assert_eq!(
+        xlookup_fn
+            .evaluate(
+                &[
+                    FunctionArg::Scalar(CellValue::Number(f64::INFINITY)),
+                    empty_slice.clone(),
+                    empty_slice,
+                ],
+                &ctx,
+            )
+            .unwrap(),
+        CellValue::Error(ExcelError::Num)
+    );
+    let non_finite_slice = make_array(
+        2,
+        1,
+        vec![CellValue::Number(10.0), CellValue::Number(f64::NAN)],
+    );
+    assert_eq!(
+        xmatch_fn
+            .evaluate(
+                &[
+                    FunctionArg::Scalar(CellValue::Number(20.0)),
+                    non_finite_slice,
+                ],
+                &ctx,
+            )
+            .unwrap(),
+        CellValue::Error(ExcelError::Num)
+    );
+    let cross_type_slice = make_array(
+        2,
+        1,
+        vec![CellValue::Number(10.0), CellValue::Text("bad".into())],
+    );
+    assert_eq!(
+        xmatch_fn
+            .evaluate(
+                &[
+                    FunctionArg::Scalar(CellValue::Number(20.0)),
+                    cross_type_slice,
+                ],
+                &ctx,
+            )
+            .unwrap(),
+        CellValue::Error(ExcelError::Value)
+    );
+
     // 5. Stage A lookup pass order checks rank/shape before scalar ParamType and evaluates pos 1..=N left-to-right
     use f8_core::functions::{StageAError, StaticRef};
     let resolve_2d = |_: &f8_core::expr::ast::TableRef| -> Result<Option<StaticRef>, ()> {

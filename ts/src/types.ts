@@ -2,12 +2,14 @@ import type { Cell, Model, Table } from "./builder.js"
 
 export type CellScalarValue = number | string | boolean | null
 
+export type ExcelErrorVariant = "Div0" | "Value" | "Ref" | "Num" | "Na" | "Name"
+
 export type CellValueDict =
   | { readonly Number: number }
   | { readonly Text: string }
   | { readonly Boolean: boolean }
   | "Empty"
-  | { readonly Error: string }
+  | { readonly Error: ExcelErrorVariant }
 
 export type ExcelErrorCode =
   | "#DIV/0!"
@@ -30,21 +32,6 @@ export type FormatPreset =
   | "integer"
 
 export type CurrencyCode =
-  | "USD"
-  | "EUR"
-  | "GBP"
-  | "JPY"
-  | "CHF"
-  | "CAD"
-  | "AUD"
-  | "CNY"
-  | "HKD"
-  | "SGD"
-  | "SEK"
-  | "NOK"
-  | "NZD"
-  | "INR"
-  | "BRL"
   | "usd"
   | "eur"
   | "gbp"
@@ -60,6 +47,24 @@ export type CurrencyCode =
   | "nzd"
   | "inr"
   | "brl"
+
+export type CurrencyCodeInput =
+  | CurrencyCode
+  | "USD"
+  | "EUR"
+  | "GBP"
+  | "JPY"
+  | "CHF"
+  | "CAD"
+  | "AUD"
+  | "CNY"
+  | "HKD"
+  | "SGD"
+  | "SEK"
+  | "NOK"
+  | "NZD"
+  | "INR"
+  | "BRL"
 
 export type SemanticStyle = "data" | "bold" | "subtotal" | "total"
 
@@ -232,11 +237,20 @@ export interface TableCellInfo {
   readonly currency: CurrencyCode | null
 }
 
+export interface FormatDefaults {
+  readonly currencyDecimals: number
+  readonly numberDecimals: number
+  readonly percentageDecimals: number
+  readonly multipleDecimals: number
+  readonly basisPointsDecimals: number
+}
+
 export interface TableInspection {
   readonly tableId: string
   readonly title: string
   readonly subtitles: readonly string[]
   readonly sheet: string
+  readonly formatDefaults: FormatDefaults
   readonly columns: readonly ColumnInspection[]
   readonly rows: readonly RowInspection[]
   readonly cells: Readonly<Record<string, TableCellInfo>>
@@ -457,7 +471,20 @@ export interface TableSpecInput {
 
 export type ThemeInput = string | Readonly<Record<string, unknown>> | URL
 
-export type CellInputValue = CellValueLiteral | Cell | DetailedCellInput
+export interface CellOptions {
+  readonly value?: CellValueLiteral
+  readonly expr?: string
+  readonly style?: SemanticStyle
+  readonly highlight?: boolean
+  readonly shade?: Shade
+  readonly format?: FormatPreset
+  readonly decimals?: number
+  readonly currency?: CurrencyCodeInput
+  readonly indent?: number
+  readonly note?: string
+}
+
+export type CellInputValue = CellValueLiteral | Cell | CellOptions
 
 export interface AxisSlice {
   readonly start: string
@@ -489,7 +516,7 @@ export interface SheetOptions {
 
 export interface TableOptions {
   readonly subtitle?: string | readonly string[]
-  readonly currency?: CurrencyCode
+  readonly currency?: CurrencyCodeInput
   readonly collapsible?: boolean
 }
 
@@ -503,7 +530,7 @@ export interface ColumnOptions {
   readonly shade?: Shade
   readonly format?: FormatPreset
   readonly decimals?: number
-  readonly currency?: CurrencyCode
+  readonly currency?: CurrencyCodeInput
   readonly expr?: string
 }
 
@@ -515,7 +542,7 @@ export interface RowOptions {
   readonly shade?: Shade
   readonly format?: FormatPreset
   readonly decimals?: number
-  readonly currency?: CurrencyCode
+  readonly currency?: CurrencyCodeInput
 }
 
 export interface SectionHeaderOptions {

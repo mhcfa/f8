@@ -607,4 +607,122 @@ describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
     recomputed.dispose()
     compiled.dispose()
   })
+
+  it("Scenario 12: validation error precedence and SpecificationError.table parity across CompiledModel and RecomputedModel", () => {
+    const m = new Model({ name: "Precedence" })
+    const t = m.addSheet("S1").addTable("T", "T")
+    t.addColumn("c1", { header: "C1" })
+    t.addRow("r1", { cells: { c1: 10.0 } })
+    const compiled = m.compile()
+    const recomputed = compiled.recompute({ 'T["r1", "c1"]': 20.0 })
+
+    const catchError = (fn: () => unknown): unknown => {
+      try {
+        fn()
+      } catch (err: unknown) {
+        return err
+      }
+      throw new Error("Expected function to throw")
+    }
+
+    const targets: readonly ModelView[] = [compiled, recomputed]
+
+    for (const view of targets) {
+      const callDyn = (overrides: unknown): RecomputedModel =>
+        view.recompute(overrides as CellOverrides)
+
+      // 1. Malformed coordinate precedes invalid value -> InspectionError
+      for (const badVal of [Number.NaN, [1], undefined]) {
+        const err = catchError(() => callDyn({ not_a_coord: badVal }))
+        expect(err).toBeInstanceOf(InspectionError)
+        if (err instanceof InspectionError) {
+          expect(err.entity).toBe("not_a_coord")
+        }
+      }
+
+      const trailingBadCoord = catchError(() =>
+        callDyn({ 'T["r1", "c1"]': 1.0, not_a_coord: Number.NaN })
+      )
+      expect(trailingBadCoord).toBeInstanceOf(InspectionError)
+
+      const protoKeyOverrides = Object.create(null) as Record<string, unknown>
+      protoKeyOverrides["__proto__"] = Number.NaN
+      expect(catchError(() => callDyn(protoKeyOverrides))).toBeInstanceOf(
+        InspectionError
+      )
+
+      // 2. Duplicate coordinate precedes value validation on the duplicate entry -> SpecificationError(table="T")
+      for (const dupBadVal of [Number.NaN, undefined, [1]]) {
+        const err = catchError(() =>
+          callDyn({ 'T["r1", "c1"]': 1, "T[r1, c1]": dupBadVal })
+        )
+        expect(err).toBeInstanceOf(SpecificationError)
+        if (err instanceof SpecificationError) {
+          expect(err.table).toBe("T")
+          expect(err.message).toMatch(/duplicate/i)
+        }
+      }
+
+      // 3. Invalid value for valid coordinate syntax -> SpecificationError(table="T")
+      for (const badVal of [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        undefined,
+        [1],
+        { a: 1 },
+        10n,
+        () => 1.0,
+        Symbol("x"),
+        new Number(1.0),
+        new String("a"),
+        new Boolean(true),
+        { toJSON: () => 1.0 },
+        new Date(),
+      ]) {
+        const err = catchError(() => callDyn({ 'T["r1", "c1"]': badVal }))
+        expect(err).toBeInstanceOf(SpecificationError)
+        if (err instanceof SpecificationError) {
+          expect(err.table).toBe("T")
+        }
+      }
+
+      // Missing cell with valid syntax + invalid value still reports table="T" (Python parity)
+      const missingNanErr = catchError(() =>
+        callDyn({ 'T["missing", "c1"]': Number.NaN })
+      )
+      expect(missingNanErr).toBeInstanceOf(SpecificationError)
+      if (missingNanErr instanceof SpecificationError) {
+        expect(missingNanErr.table).toBe("T")
+      }
+
+      // Entry order parity: valid-syntax invalid value before malformed key fails on first entry
+      const firstEntryInvalidErr = catchError(() =>
+        callDyn({ 'T["r1", "c1"]': Number.NaN, not_a_coord: 1.0 })
+      )
+      expect(firstEntryInvalidErr).toBeInstanceOf(SpecificationError)
+      if (firstEntryInvalidErr instanceof SpecificationError) {
+        expect(firstEntryInvalidErr.table).toBe("T")
+      }
+
+      // 4. Non-plain overrides containers -> SpecificationError(table=null)
+      for (const badContainer of [
+        null,
+        [],
+        123,
+        new Date(),
+        { [Symbol("k")]: 1 },
+        { toJSON: () => ({ 'T["r1", "c1"]': 1 }) },
+      ]) {
+        const err = catchError(() => callDyn(badContainer))
+        expect(err).toBeInstanceOf(SpecificationError)
+        if (err instanceof SpecificationError) {
+          expect(err.table).toBeNull()
+        }
+      }
+    }
+
+    recomputed.dispose()
+    compiled.dispose()
+  })
 })

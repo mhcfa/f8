@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from importlib.resources import files
@@ -64,42 +65,36 @@ def _copy_traversable(src: Traversable, dst: Path) -> None:
         dst.write_bytes(src.read_bytes())
 
 
+def _resolve_canonical(path: Path) -> Path:
+    """Resolve symlinks left-to-right without failing open on loops or missing leaves."""
+    return Path(os.path.realpath(path))
+
+
+def _resolve_traversable(resource: Traversable) -> Path | None:
+    """Resolve a filesystem-backed Traversable resource, returning None for virtual resources."""
+    if isinstance(resource, Path):
+        return _resolve_canonical(resource)
+    if hasattr(resource, "resolve"):
+        return _resolve_canonical(Path(str(resource)))
+    return None
+
+
 def _is_self_copy(dest: Path, target_dir: Path, src: Traversable) -> bool:
     """Check if destination or target directory resolves into the package source tree."""
-    try:
-        resolved_dest = dest.resolve()
-        resolved_target = target_dir.resolve()
+    resolved_dest = _resolve_canonical(dest)
+    resolved_target = _resolve_canonical(target_dir)
 
-        if isinstance(src, Path):
-            resolved_src = src.resolve()
-        elif hasattr(src, "resolve"):
-            resolved_src = Path(str(src)).resolve()
-        else:
-            resolved_src = None
+    resolved_src = _resolve_traversable(src)
+    if resolved_src is not None and (
+        resolved_dest.is_relative_to(resolved_src) or resolved_target.is_relative_to(resolved_src)
+    ):
+        return True
 
-        if resolved_src is not None and (
-            resolved_dest == resolved_src or resolved_target == resolved_src
-        ):
-            return True
-
-        pkg_root = files("f8")
-        if isinstance(pkg_root, Path):
-            resolved_pkg_root = pkg_root.resolve()
-        elif hasattr(pkg_root, "resolve"):
-            resolved_pkg_root = Path(str(pkg_root)).resolve()
-        else:
-            resolved_pkg_root = None
-
-        if resolved_pkg_root is not None and (
-            resolved_dest == resolved_pkg_root
-            or resolved_dest.is_relative_to(resolved_pkg_root)
-            or resolved_target == resolved_pkg_root
-            or resolved_target.is_relative_to(resolved_pkg_root)
-        ):
-            return True
-    except (OSError, RuntimeError, ValueError):
-        pass
-    return False
+    resolved_pkg_root = _resolve_traversable(files("f8"))
+    return resolved_pkg_root is not None and (
+        resolved_dest.is_relative_to(resolved_pkg_root)
+        or resolved_target.is_relative_to(resolved_pkg_root)
+    )
 
 
 def _has_existing_files(target_dir: Path) -> bool:

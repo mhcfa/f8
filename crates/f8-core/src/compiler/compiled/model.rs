@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::compiler::ir::id::CellId;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
 use crate::model::id::{ColId, RowId, SheetId, TableId};
+use crate::model::theme::FormatDefaults;
 use crate::value::{CellValue, ExcelError};
 
 /// High-level model summary and hierarchical statistics.
@@ -123,6 +124,9 @@ pub struct TableInspection {
     pub subtitles: Vec<String>,
     /// Worksheet containing this table.
     pub sheet: SheetId,
+    /// Theme default fractional precision per numeric preset family.
+    #[serde(default)]
+    pub format_defaults: FormatDefaults,
     /// Declared columns with header label tiers.
     pub columns: Vec<ColumnInspection>,
     /// Declared rows with line item descriptors and indentations.
@@ -156,19 +160,40 @@ fn deserialize_cells_map<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let string_map: IndexMap<String, TableCellInfo> = IndexMap::deserialize(deserializer)?;
-    let mut cells = IndexMap::with_capacity(string_map.len());
-    for (key, val) in string_map {
-        let Ok((table, row, col)) =
-            crate::compiler::compiled::parse_coordinate_tokens(&key, None, None)
-        else {
-            return Err(serde::de::Error::custom(format!(
-                "Invalid CellId key: {key}"
-            )));
-        };
-        cells.insert(CellId::new(table, row, col), val);
+    struct CellsMapVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for CellsMapVisitor {
+        type Value = IndexMap<CellId, TableCellInfo>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map of canonical CellId keys to TableCellInfo values")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut cells = IndexMap::with_capacity(map.size_hint().unwrap_or(0));
+            while let Some((key, val)) = map.next_entry::<String, TableCellInfo>()? {
+                let Some((table, row, col)) = crate::expr::parser::parse_canonical_coordinate(&key)
+                else {
+                    return Err(serde::de::Error::custom(format!(
+                        "Invalid CellId key: {key}"
+                    )));
+                };
+                let cell_id = CellId::new(table, row, col);
+                if cells.contains_key(&cell_id) {
+                    return Err(serde::de::Error::custom(format!(
+                        "Duplicate CellId key: {cell_id}"
+                    )));
+                }
+                cells.insert(cell_id, val);
+            }
+            Ok(cells)
+        }
     }
-    Ok(cells)
+
+    deserializer.deserialize_map(CellsMapVisitor)
 }
 
 /// Column inspection metadata.
@@ -433,5 +458,116 @@ impl Default for ModelMarkdownOptions {
             tables: None,
             show_ids: true,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+mod tests {
+    use super::*;
+
+    fn sample_cell_json(row: &str, col: &str, val: f64) -> String {
+        serde_json::to_string(&TableCellInfo {
+            row: RowId::from(row),
+            col: ColId::from(col),
+            value: CellValue::Number(val),
+            formatted_value: None,
+            is_formula: false,
+            formula_expr: None,
+            excel_formula: None,
+            physical_a1: "B4".to_string(),
+            format: None,
+            decimals: None,
+            currency: None,
+        })
+        .unwrap()
+    }
+
+    fn table_inspection_json(cells_body: &str) -> String {
+        format!(
+            r#"{{
+                "table_id": "T1",
+                "title": "Table 1",
+                "subtitles": [],
+                "sheet": "S1",
+                "columns": [],
+                "rows": [],
+                "cells": {{{cells_body}}}
+            }}"#
+        )
+    }
+
+    #[test]
+    fn test_deserialize_cells_map_accepts_valid_canonical_keys_with_escapes() {
+        let row_key = r#"row", "y"#;
+        let col_key = r#"C:\ops\"item""#;
+        let expected_id = CellId::new("T1", row_key, col_key);
+        let json_key = serde_json::to_string(&expected_id.to_string()).unwrap();
+        let cell_json = sample_cell_json(row_key, col_key, 42.0);
+        let payload = table_inspection_json(&format!("{json_key}: {cell_json}"));
+
+        let parsed: TableInspection =
+            serde_json::from_str(&payload).expect("valid canonical CellId key must deserialize");
+        assert_eq!(parsed.cells.len(), 1);
+        assert_eq!(
+            parsed.cells.get(&expected_id).unwrap().value,
+            CellValue::Number(42.0)
+        );
+    }
+
+    #[test]
+    fn test_deserialize_cells_map_rejects_shorthand_parens_and_outer_whitespace() {
+        let cell_json = sample_cell_json("r1", "c1", 1.0);
+        for bad_key in [
+            "T1[r1, c1]",
+            "T1['r1', 'c1']",
+            "'T1'[r1, c1]",
+            "\"T1\"[\"r1\", \"c1\"]",
+            "(T1[\"r1\", \"c1\"])",
+            "((T1[\"r1\", \"c1\"]))",
+            " T1[\"r1\", \"c1\"] ",
+            "\tT1[\"r1\", \"c1\"]",
+            "T1[\"r1\", \"c1\"]\n",
+            "T1[\"\", \"c1\"]",
+            "T1[\"   \", \"c1\"]",
+        ] {
+            let json_key = serde_json::to_string(bad_key).unwrap();
+            let payload = table_inspection_json(&format!("{json_key}: {cell_json}"));
+            let err = serde_json::from_str::<TableInspection>(&payload)
+                .expect_err(&format!("must reject non-canonical key {bad_key:?}"));
+            assert!(
+                err.to_string().contains("Invalid CellId key"),
+                "unexpected error for {bad_key:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_deserialize_cells_map_rejects_duplicate_canonical_keys() {
+        let cell1 = sample_cell_json("r1", "c1", 1.0);
+        let cell2 = sample_cell_json("r1", "c1", 2.0);
+
+        // Exact duplicate JSON key
+        let exact_dup_key = serde_json::to_string("T1[\"r1\", \"c1\"]").unwrap();
+        let exact_payload = table_inspection_json(&format!(
+            "{exact_dup_key}: {cell1}, {exact_dup_key}: {cell2}"
+        ));
+        let exact_err = serde_json::from_str::<TableInspection>(&exact_payload)
+            .expect_err("must reject duplicate exact canonical keys");
+        assert!(
+            exact_err.to_string().contains("Duplicate CellId key"),
+            "unexpected exact-dup error: {exact_err}"
+        );
+
+        // Spacing-variant duplicate canonical key
+        let compact_key = serde_json::to_string("T1[\"r1\",\"c1\"]").unwrap();
+        let variant_payload =
+            table_inspection_json(&format!("{exact_dup_key}: {cell1}, {compact_key}: {cell2}"));
+        let variant_err = serde_json::from_str::<TableInspection>(&variant_payload)
+            .expect_err("must reject duplicate equivalent canonical keys");
+        assert!(
+            variant_err.to_string().contains("Duplicate CellId key"),
+            "unexpected variant-dup error: {variant_err}"
+        );
     }
 }

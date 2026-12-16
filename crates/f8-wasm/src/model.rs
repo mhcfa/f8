@@ -5,13 +5,13 @@ use f8_core::compiler::InspectionError as CoreInspectionError;
 use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CompiledModel, ModelMarkdownOptions, RecomputedModel, apply_unit_suffix,
-    parse_coordinate_tokens,
+    CompiledModel, ModelMarkdownOptions, RecomputedModel, parse_coordinate_tokens,
 };
 use f8_core::model::id::{SheetId, TableId};
 use f8_core::model::table::ValueLiteral;
 use f8_core::value::CellValue;
 use indexmap::IndexMap;
+use serde::Deserialize;
 use serde::de::{DeserializeSeed, MapAccess, Visitor};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -50,9 +50,17 @@ impl WasmRecomputedModel {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum WireOverrideValue {
+    Value(ValueLiteral),
+    Invalid(String),
+}
+
 enum OverrideParseError {
     Inspection(CoreInspectionError),
     DuplicateCoordinate { cell_id: CellId },
+    InvalidValue { cell_id: CellId, reason: String },
 }
 
 struct OverridesSeed<'a> {
@@ -74,7 +82,7 @@ impl<'de> Visitor<'de> for OverridesSeed<'_> {
     type Value = IndexMap<CellId, ValueLiteral>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON object mapping cell coordinates to literal values")
+        formatter.write_str("a JSON object mapping cell coordinates to override value payloads")
     }
 
     fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
@@ -84,7 +92,7 @@ impl<'de> Visitor<'de> for OverridesSeed<'_> {
         let mut parsed: IndexMap<CellId, ValueLiteral> =
             IndexMap::with_capacity(map.size_hint().unwrap_or(0));
 
-        while let Some((raw_key, literal)) = map.next_entry::<String, ValueLiteral>()? {
+        while let Some(raw_key) = map.next_key::<String>()? {
             let (table_id, row_id, col_id) = match parse_coordinate_tokens(&raw_key, None, None) {
                 Ok(parts) => parts,
                 Err(insp_err) => {
@@ -97,7 +105,25 @@ impl<'de> Visitor<'de> for OverridesSeed<'_> {
                 *self.error = Some(OverrideParseError::DuplicateCoordinate { cell_id });
                 return Err(serde::de::Error::custom("duplicate override coordinate"));
             }
-            parsed.insert(cell_id, literal);
+            let wire_value = match map.next_value::<WireOverrideValue>() {
+                Ok(value) => value,
+                Err(de_err) => {
+                    *self.error = Some(OverrideParseError::InvalidValue {
+                        cell_id,
+                        reason: de_err.to_string(),
+                    });
+                    return Err(de_err);
+                }
+            };
+            match wire_value {
+                WireOverrideValue::Value(literal) => {
+                    parsed.insert(cell_id, literal);
+                }
+                WireOverrideValue::Invalid(reason) => {
+                    *self.error = Some(OverrideParseError::InvalidValue { cell_id, reason });
+                    return Err(serde::de::Error::custom("invalid override value"));
+                }
+            }
         }
 
         Ok(parsed)
@@ -126,6 +152,13 @@ pub(crate) fn parse_overrides_json(
                         message: msg.clone(),
                         table: Some(cell_id.table.to_string()),
                         reason: msg,
+                    }
+                }
+                Some(OverrideParseError::InvalidValue { cell_id, reason }) => {
+                    WasmErrorPayload::SpecificationError {
+                        message: reason.clone(),
+                        table: Some(cell_id.table.to_string()),
+                        reason,
                     }
                 }
                 None => deserialize_error_diagnostic(&de_err),
@@ -262,17 +295,9 @@ impl WasmCompiledModel {
             .parse_coordinate(target, row.as_deref(), col.as_deref())
             .map_err(|e| map_inspection_error(&e))?;
 
-        let formatted = self
-            .inner
-            .cell_formatted(&cell_id.table, &cell_id.row, &cell_id.col)
-            .map_err(|e| map_inspection_error(&e))?;
-
-        let unit_str = match &unit {
-            Some(u) => u.as_str(),
-            None => "",
-        };
-
-        Ok(apply_unit_suffix(formatted, unit_str))
+        self.inner
+            .cell_formatted_with_unit(&cell_id.table, &cell_id.row, &cell_id.col, unit.as_deref())
+            .map_err(|e| map_inspection_error(&e))
     }
 
     /// Returns the cell inspection payload including formulas, formatting, and neighbors as a JSON string.
@@ -440,17 +465,9 @@ impl WasmRecomputedModel {
             .parse_coordinate(target, row.as_deref(), col.as_deref())
             .map_err(|e| map_inspection_error(&e))?;
 
-        let formatted = self
-            .inner
-            .cell_formatted(&cell_id.table, &cell_id.row, &cell_id.col)
-            .map_err(|e| map_inspection_error(&e))?;
-
-        let unit_str = match &unit {
-            Some(u) => u.as_str(),
-            None => "",
-        };
-
-        Ok(apply_unit_suffix(formatted, unit_str))
+        self.inner
+            .cell_formatted_with_unit(&cell_id.table, &cell_id.row, &cell_id.col, unit.as_deref())
+            .map_err(|e| map_inspection_error(&e))
     }
 }
 
@@ -462,7 +479,7 @@ mod tests {
     #[test]
     fn test_parse_overrides_json_valid_and_duplicates() {
         let parsed = parse_overrides_json(
-            r#"{"T[\"r1\", \"c1\"]": 42.5, "T[r2, c1]": "abc", "T[r3, c1]": true, "T[r4, c1]": null}"#,
+            r#"{"T[\"r1\", \"c1\"]": {"value": 42.5}, "T[r2, c1]": {"value": "abc"}, "T[r3, c1]": {"value": true}, "T[r4, c1]": {"value": null}}"#,
         )
         .expect("valid overrides json");
         assert_eq!(parsed.len(), 4);
@@ -484,7 +501,9 @@ mod tests {
         );
 
         // Literal duplicate JSON keys fail with SpecificationError
-        let lit_dup = parse_overrides_json(r#"{"T[r1, c1]": 1, "T[r1, c1]": 2}"#).unwrap_err();
+        let lit_dup =
+            parse_overrides_json(r#"{"T[r1, c1]": {"value": 1}, "T[r1, c1]": {"value": 2}}"#)
+                .unwrap_err();
         assert!(matches!(
             lit_dup,
             WasmErrorPayload::SpecificationError {
@@ -494,8 +513,10 @@ mod tests {
         ));
 
         // Distinct-syntax duplicate resolved CellId fails with SpecificationError
-        let syntax_dup =
-            parse_overrides_json(r#"{"T[\"r1\", \"c1\"]": 1, "T[r1, c1]": 2}"#).unwrap_err();
+        let syntax_dup = parse_overrides_json(
+            r#"{"T[\"r1\", \"c1\"]": {"value": 1}, "T[r1, c1]": {"value": 2}}"#,
+        )
+        .unwrap_err();
         assert!(matches!(
             syntax_dup,
             WasmErrorPayload::SpecificationError {
@@ -505,28 +526,98 @@ mod tests {
         ));
 
         // Malformed coordinate fails with InspectionError
-        let bad_coord = parse_overrides_json(r#"{"not_a_coord": 1}"#).unwrap_err();
+        let bad_coord = parse_overrides_json(r#"{"not_a_coord": {"value": 1}}"#).unwrap_err();
         assert!(matches!(
             bad_coord,
             WasmErrorPayload::InspectionError { ref entity, .. } if entity == "not_a_coord"
         ));
 
-        // Non-object JSON, non-literal values, and trailing tokens fail with SpecificationError
-        for bad_json in [
-            "[]",
-            "null",
-            "123",
-            r#"{"T[r1, c1]": [1, 2]}"#,
-            r#"{"T[r1, c1]": {"nested": 1}}"#,
-            r#"{} trailing"#,
-        ] {
+        // Non-object JSON and trailing tokens fail with SpecificationError(table: None)
+        for bad_json in ["[]", "null", "123", r#"{} trailing"#] {
             assert!(
                 matches!(
                     parse_overrides_json(bad_json),
-                    Err(WasmErrorPayload::SpecificationError { .. })
+                    Err(WasmErrorPayload::SpecificationError { table: None, .. })
                 ),
-                "expected SpecificationError for {bad_json}"
+                "expected SpecificationError(table: None) for {bad_json}"
             );
         }
+
+        // Malformed or unknown-field wire values fail with SpecificationError(table: Some("T"))
+        for bad_val_json in [
+            r#"{"T[r1, c1]": [1, 2]}"#,
+            r#"{"T[r1, c1]": {"value": [1, 2]}}"#,
+            r#"{"T[r1, c1]": {"nested": 1}}"#,
+            r#"{"T[r1, c1]": {"value": 1, "extra": 2}}"#,
+            r#"{"T[r1, c1]": {"invalid": "bad", "extra": 2}}"#,
+            r#"{"T[r1, c1]": {}}"#,
+        ] {
+            assert!(
+                matches!(
+                    parse_overrides_json(bad_val_json),
+                    Err(WasmErrorPayload::SpecificationError {
+                        table: Some(ref t),
+                        ..
+                    }) if t == "T"
+                ),
+                "expected SpecificationError(table: Some(\"T\")) for {bad_val_json}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_overrides_json_error_precedence_and_table_attribution() {
+        // Malformed coordinate precedes invalid wire payload or raw non-literal -> InspectionError
+        for bad_json in [
+            r#"{"not_a_coord": {"invalid": "Numeric override value 'NaN' must be finite"}}"#,
+            r#"{"not_a_coord": [1]}"#,
+        ] {
+            let err = parse_overrides_json(bad_json).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    WasmErrorPayload::InspectionError { ref entity, .. } if entity == "not_a_coord"
+                ),
+                "expected InspectionError for {bad_json}, got {err:?}"
+            );
+        }
+
+        // Duplicate coordinate precedes invalid value on duplicate entry -> duplicate SpecificationError(table="T")
+        for dup_json in [
+            r#"{"T[\"r1\", \"c1\"]": {"value": 1}, "T[r1, c1]": {"invalid": "Numeric override value 'NaN' must be finite"}}"#,
+            r#"{"T[\"r1\", \"c1\"]": {"value": 1}, "T[r1, c1]": [1]}"#,
+        ] {
+            let err = parse_overrides_json(dup_json).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    WasmErrorPayload::SpecificationError {
+                        table: Some(ref t),
+                        ref message,
+                        ..
+                    } if t == "T" && message.contains("Duplicate override coordinate")
+                ),
+                "expected duplicate SpecificationError(table=\"T\") for {dup_json}, got {err:?}"
+            );
+        }
+
+        // Tagged invalid value for valid coordinate syntax preserves message and attributes table="T"
+        let tagged_invalid = parse_overrides_json(
+            r#"{"T[r1, c1]": {"invalid": "Numeric override value 'NaN' for 'T[r1, c1]' must be finite"}}"#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                tagged_invalid,
+                WasmErrorPayload::SpecificationError {
+                    table: Some(ref t),
+                    ref message,
+                    ref reason,
+                } if t == "T"
+                    && message == "Numeric override value 'NaN' for 'T[r1, c1]' must be finite"
+                    && reason == message
+            ),
+            "expected SpecificationError(table=\"T\") with reason, got {tagged_invalid:?}"
+        );
     }
 }

@@ -1,3 +1,5 @@
+/// <reference lib="esnext.disposable" preserve="true" />
+
 import { TableAuditor } from "./audit.js"
 import {
   EmissionError,
@@ -6,6 +8,11 @@ import {
   toF8Error,
 } from "./errors.js"
 import { stringifyStrict } from "./json.js"
+import {
+  describeValueKind,
+  parseFormattedOptions,
+  validateOptionObject,
+} from "./validation.js"
 import type {
   CellError,
   CellInspection,
@@ -20,6 +27,7 @@ import type {
   DependencyTree,
   EmissionOptions,
   ExcelErrorCode,
+  FormatDefaults,
   FormatPreset,
   FormattedOptions,
   ModelMarkdownDetail,
@@ -177,11 +185,20 @@ interface RawTableCellInfo {
   readonly currency: CurrencyCode | null
 }
 
+interface RawFormatDefaults {
+  readonly currency_decimals: number
+  readonly number_decimals: number
+  readonly percentage_decimals: number
+  readonly multiple_decimals: number
+  readonly basis_points_decimals: number
+}
+
 interface RawTableInspection {
   readonly table_id: string
   readonly title: string
   readonly subtitles?: readonly string[]
   readonly sheet: string
+  readonly format_defaults?: RawFormatDefaults
   readonly columns: readonly RawColumnInspection[]
   readonly rows: readonly RawRowInspection[]
   readonly cells: Readonly<Record<string, RawTableCellInfo>>
@@ -365,6 +382,16 @@ function mapTableCellInfo(cell: RawTableCellInfo): TableCellInfo {
   }
 }
 
+function mapFormatDefaults(raw?: RawFormatDefaults): FormatDefaults {
+  return {
+    currencyDecimals: raw?.currency_decimals ?? 0,
+    numberDecimals: raw?.number_decimals ?? 0,
+    percentageDecimals: raw?.percentage_decimals ?? 1,
+    multipleDecimals: raw?.multiple_decimals ?? 1,
+    basisPointsDecimals: raw?.basis_points_decimals ?? 0,
+  }
+}
+
 function mapTableInspection(raw: RawTableInspection): TableInspection {
   const cells: Record<string, TableCellInfo> = {}
   for (const [key, cell] of Object.entries(raw.cells ?? {})) {
@@ -375,6 +402,7 @@ function mapTableInspection(raw: RawTableInspection): TableInspection {
     title: raw.title,
     subtitles: raw.subtitles ?? [],
     sheet: raw.sheet,
+    formatDefaults: mapFormatDefaults(raw.format_defaults),
     columns: (raw.columns ?? []).map(mapColumnInspection),
     rows: (raw.rows ?? []).map(mapRowInspection),
     cells,
@@ -450,12 +478,6 @@ function mapDependencyTree(raw: RawDependencyTree): DependencyTree {
   }
 }
 
-declare global {
-  interface SymbolConstructor {
-    readonly dispose: unique symbol
-  }
-}
-
 function serializeOverrides(overrides: unknown): string {
   if (
     typeof overrides !== "object" ||
@@ -502,24 +524,124 @@ function serializeOverrides(overrides: unknown): string {
 
   const parts: string[] = []
   for (const [key, val] of Object.entries(overrides)) {
+    const keyJson = JSON.stringify(key)
     if (val === null || typeof val === "string" || typeof val === "boolean") {
-      parts.push(`${JSON.stringify(key)}:${JSON.stringify(val)}`)
+      parts.push(`${keyJson}:{"value":${JSON.stringify(val)}}`)
       continue
     }
     if (typeof val === "number") {
-      if (!Number.isFinite(val)) {
-        const msg = `Numeric override value '${String(val)}' for '${key}' must be finite`
-        throw new SpecificationError(msg, null, msg)
+      if (Number.isFinite(val)) {
+        parts.push(`${keyJson}:{"value":${JSON.stringify(val)}}`)
+        continue
       }
-      parts.push(`${JSON.stringify(key)}:${JSON.stringify(val)}`)
+      const msg = `Numeric override value '${String(val)}' for '${key}' must be finite`
+      parts.push(`${keyJson}:{"invalid":${JSON.stringify(msg)}}`)
       continue
     }
-    const kind = Array.isArray(val) ? "array" : typeof val
+    const kind = describeValueKind(val)
     const msg = `Invalid override value for '${key}' of type '${kind}': expected finite number, string, boolean, or null`
-    throw new SpecificationError(msg, null, msg)
+    parts.push(`${keyJson}:{"invalid":${JSON.stringify(msg)}}`)
   }
 
   return `{${parts.join(",")}}`
+}
+
+const ALLOWED_EMISSION_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "valuesOnly",
+  "omitFormulaCache",
+  "title",
+  "author",
+])
+
+const ALLOWED_MODEL_MARKDOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "detail",
+  "sheets",
+  "tables",
+  "showIds",
+])
+
+const ALLOWED_MODEL_MARKDOWN_OPTION_KEYS_WITHOUT_DETAIL: ReadonlySet<string> =
+  new Set(["sheets", "tables", "showIds"])
+
+const ALLOWED_DEPENDENCY_TRACE_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "recursive",
+])
+
+function resolveFormattedArgs(
+  arg2: unknown,
+  arg3: unknown,
+  arg4: unknown
+): {
+  readonly row: string | undefined
+  readonly col: string | undefined
+  readonly unit: string
+} {
+  if (typeof arg2 === "string") {
+    if (arg3 !== undefined && typeof arg3 !== "string") {
+      const msg = `Invalid formatted column argument of type '${describeValueKind(arg3)}': expected a string`
+      throw new SpecificationError(msg, null, msg)
+    }
+    return {
+      row: arg2,
+      col: arg3,
+      unit: parseFormattedOptions(arg4),
+    }
+  }
+  if (arg3 !== undefined || arg4 !== undefined) {
+    const msg = "Unexpected extra arguments to formatted(coordinate, options)"
+    throw new SpecificationError(msg, null, msg)
+  }
+  return {
+    row: undefined,
+    col: undefined,
+    unit: parseFormattedOptions(arg2),
+  }
+}
+
+function resolveDependencyTraceArgs(
+  arg2: unknown,
+  arg3: unknown,
+  arg4: unknown,
+  methodName: "precedentsOf" | "dependentsOf"
+): {
+  readonly row: string | undefined
+  readonly col: string | undefined
+  readonly recursive: boolean
+} {
+  let row: string | undefined
+  let col: string | undefined
+  let options: unknown
+
+  if (typeof arg2 === "string") {
+    row = arg2
+    if (arg3 !== undefined && typeof arg3 !== "string") {
+      const msg = `Invalid ${methodName} column argument of type '${describeValueKind(arg3)}': expected a string`
+      throw new SpecificationError(msg, null, msg)
+    }
+    col = arg3
+    options = arg4
+  } else {
+    if (arg3 !== undefined || arg4 !== undefined) {
+      const msg = `Unexpected extra arguments to ${methodName}(coordinate, options)`
+      throw new SpecificationError(msg, null, msg)
+    }
+    options = arg2
+  }
+
+  const validated = validateOptionObject(
+    options,
+    `${methodName} options`,
+    ALLOWED_DEPENDENCY_TRACE_OPTION_KEYS
+  )
+  if (validated === undefined) {
+    return { row, col, recursive: false }
+  }
+  const recursive = validated.recursive
+  if (recursive !== undefined && typeof recursive !== "boolean") {
+    const msg = `Invalid ${methodName} option 'recursive' of type '${describeValueKind(recursive)}': expected a boolean`
+    throw new SpecificationError(msg, null, msg)
+  }
+  return { row, col, recursive: recursive ?? false }
 }
 
 export interface ModelView {
@@ -538,9 +660,10 @@ export interface ModelView {
   ): string
 }
 
-export class RecomputedModel implements ModelView {
+export class RecomputedModel implements ModelView, Disposable {
   readonly #wasm: WasmRecomputedModelBinding
   #disposed = false
+  declare [Symbol.dispose]: () => void
 
   constructor(wasm: WasmRecomputedModelBinding) {
     this.#wasm = wasm
@@ -552,10 +675,6 @@ export class RecomputedModel implements ModelView {
     }
     this.#disposed = true
     this.#wasm.free()
-  }
-
-  [Symbol.dispose](): void {
-    this.dispose()
   }
 
   #ensureNotDisposed(): void {
@@ -622,19 +741,7 @@ export class RecomputedModel implements ModelView {
   ): string {
     this.#ensureNotDisposed()
     try {
-      let row: string | undefined
-      let col: string | undefined
-      let options: FormattedOptions | undefined
-
-      if (typeof arg2 === "string") {
-        row = arg2
-        col = arg3
-        options = arg4
-      } else {
-        options = arg2
-      }
-
-      const unit = options?.unit ?? ""
+      const { row, col, unit } = resolveFormattedArgs(arg2, arg3, arg4)
       return this.#wasm.formatted(target, row, col, unit)
     } catch (err) {
       throw toF8Error(err)
@@ -642,9 +749,10 @@ export class RecomputedModel implements ModelView {
   }
 }
 
-export class CompiledModel implements ModelView {
+export class CompiledModel implements ModelView, Disposable {
   readonly #wasm: WasmCompiledModelBinding
   #disposed = false
+  declare [Symbol.dispose]: () => void
 
   constructor(wasm: WasmCompiledModelBinding) {
     this.#wasm = wasm
@@ -658,10 +766,6 @@ export class CompiledModel implements ModelView {
     this.#wasm.free()
   }
 
-  [Symbol.dispose](): void {
-    this.dispose()
-  }
-
   #ensureNotDisposed(): void {
     if (this.#disposed) {
       throw new F8Error("CompiledModel has already been disposed")
@@ -671,14 +775,28 @@ export class CompiledModel implements ModelView {
   emitWorkbook(options?: EmissionOptions): Uint8Array {
     this.#ensureNotDisposed()
     try {
-      const rawOptions = options
-        ? stringifyStrict({
-            values_only: options.valuesOnly ?? false,
-            omit_formula_cache: options.omitFormulaCache ?? false,
-            title: options.title,
-            author: options.author,
-          })
-        : undefined
+      const validated = validateOptionObject(
+        options,
+        "emitWorkbook options",
+        ALLOWED_EMISSION_OPTION_KEYS
+      )
+      let rawOptions: string | undefined
+      if (validated !== undefined) {
+        const payload: Record<string, unknown> = {}
+        if (validated.valuesOnly !== undefined) {
+          payload.values_only = validated.valuesOnly
+        }
+        if (validated.omitFormulaCache !== undefined) {
+          payload.omit_formula_cache = validated.omitFormulaCache
+        }
+        if (validated.title !== undefined) {
+          payload.title = validated.title
+        }
+        if (validated.author !== undefined) {
+          payload.author = validated.author
+        }
+        rawOptions = stringifyStrict(payload)
+      }
       return this.#wasm.emitWorkbook(rawOptions)
     } catch (err) {
       throw toF8Error(err)
@@ -758,15 +876,28 @@ export class CompiledModel implements ModelView {
   ): string {
     this.#ensureNotDisposed()
 
-    let detail: ModelMarkdownDetail
-    let opts: Omit<ModelMarkdownOptions, "detail"> | undefined
+    let detail: unknown
+    let opts: Readonly<Record<string, unknown>> | undefined
 
     if (typeof arg1 === "string") {
       detail = arg1
-      opts = arg2
+      opts = validateOptionObject(
+        arg2,
+        "toMarkdown(detail, options)",
+        ALLOWED_MODEL_MARKDOWN_OPTION_KEYS_WITHOUT_DETAIL
+      )
     } else {
-      opts = arg1
-      detail = arg1?.detail ?? "values"
+      if (arg2 !== undefined) {
+        const msg =
+          "Unexpected second argument to toMarkdown(): pass options as a single object or pass a detail mode string first"
+        throw new SpecificationError(msg, null, msg)
+      }
+      opts = validateOptionObject(
+        arg1,
+        "toMarkdown options",
+        ALLOWED_MODEL_MARKDOWN_OPTION_KEYS
+      )
+      detail = opts?.detail === undefined ? "values" : opts.detail
     }
 
     if (detail !== "values" && detail !== "index" && detail !== "layout") {
@@ -776,14 +907,22 @@ export class CompiledModel implements ModelView {
     }
 
     try {
-      const rawOptions: Record<string, unknown> = {
-        detail,
-        show_ids: opts?.showIds ?? true,
+      const rawOptions: Record<string, unknown> = { detail }
+      if (opts?.showIds !== undefined) {
+        rawOptions.show_ids = opts.showIds
       }
       if (opts?.sheets !== undefined) {
+        if (!Array.isArray(opts.sheets)) {
+          const msg = `Invalid toMarkdown option 'sheets' of type '${describeValueKind(opts.sheets)}': expected an array of sheet names`
+          throw new SpecificationError(msg, null, msg)
+        }
         rawOptions.sheets = [...opts.sheets]
       }
       if (opts?.tables !== undefined) {
+        if (!Array.isArray(opts.tables)) {
+          const msg = `Invalid toMarkdown option 'tables' of type '${describeValueKind(opts.tables)}': expected an array of table IDs`
+          throw new SpecificationError(msg, null, msg)
+        }
         rawOptions.tables = [...opts.tables]
       }
       return this.#wasm.toMarkdown(stringifyStrict(rawOptions))
@@ -830,19 +969,7 @@ export class CompiledModel implements ModelView {
   ): string {
     this.#ensureNotDisposed()
     try {
-      let row: string | undefined
-      let col: string | undefined
-      let options: FormattedOptions | undefined
-
-      if (typeof arg2 === "string") {
-        row = arg2
-        col = arg3
-        options = arg4
-      } else {
-        options = arg2
-      }
-
-      const unit = options?.unit ?? ""
+      const { row, col, unit } = resolveFormattedArgs(arg2, arg3, arg4)
       return this.#wasm.formatted(target, row, col, unit)
     } catch (err) {
       throw toF8Error(err)
@@ -909,20 +1036,12 @@ export class CompiledModel implements ModelView {
   ): DependencyTree {
     this.#ensureNotDisposed()
     try {
-      let row: string | undefined
-      let col: string | undefined
-      let recursive = false
-
-      if (typeof arg2 === "string") {
-        row = arg2
-        col = arg3
-        if (arg4 && typeof arg4 === "object") {
-          recursive = arg4.recursive ?? false
-        }
-      } else if (arg2 && typeof arg2 === "object") {
-        recursive = arg2.recursive ?? false
-      }
-
+      const { row, col, recursive } = resolveDependencyTraceArgs(
+        arg2,
+        arg3,
+        arg4,
+        "precedentsOf"
+      )
       const raw = JSON.parse(
         this.#wasm.precedentsOf(target, row, col, recursive)
       ) as RawDependencyTree
@@ -950,20 +1069,12 @@ export class CompiledModel implements ModelView {
   ): DependencyTree {
     this.#ensureNotDisposed()
     try {
-      let row: string | undefined
-      let col: string | undefined
-      let recursive = false
-
-      if (typeof arg2 === "string") {
-        row = arg2
-        col = arg3
-        if (arg4 && typeof arg4 === "object") {
-          recursive = arg4.recursive ?? false
-        }
-      } else if (arg2 && typeof arg2 === "object") {
-        recursive = arg2.recursive ?? false
-      }
-
+      const { row, col, recursive } = resolveDependencyTraceArgs(
+        arg2,
+        arg3,
+        arg4,
+        "dependentsOf"
+      )
       const raw = JSON.parse(
         this.#wasm.dependentsOf(target, row, col, recursive)
       ) as RawDependencyTree
@@ -973,3 +1084,19 @@ export class CompiledModel implements ModelView {
     }
   }
 }
+
+function attachSymbolDispose<T extends { dispose(): void }>(proto: T): void {
+  if (typeof Symbol.dispose === "symbol") {
+    Object.defineProperty(proto, Symbol.dispose, {
+      value(this: T): void {
+        this.dispose()
+      },
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    })
+  }
+}
+
+attachSymbolDispose(RecomputedModel.prototype)
+attachSymbolDispose(CompiledModel.prototype)

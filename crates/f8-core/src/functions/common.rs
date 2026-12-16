@@ -93,7 +93,7 @@ impl NumericCollector {
                         }
                     }
                 }
-                FunctionArg::Lazy(_) | FunctionArg::Omitted => {}
+                FunctionArg::Lazy(_) | FunctionArg::Omitted => return Err(ExcelError::Value),
             }
         }
         Ok(())
@@ -188,7 +188,7 @@ impl LogicalCollector {
                         }
                     }
                 }
-                FunctionArg::Lazy(_) | FunctionArg::Omitted => {}
+                FunctionArg::Lazy(_) | FunctionArg::Omitted => return Err(ExcelError::Value),
             }
         }
 
@@ -244,6 +244,56 @@ pub fn scalar_bool(arg: &FunctionArg<'_>) -> Result<bool, ExcelError> {
         FunctionArg::Scalar(val) => val.strict_bool(),
         FunctionArg::Range { .. } | FunctionArg::Lazy(_) | FunctionArg::Omitted => {
             Err(ExcelError::Value)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expr::ast::Expr;
+
+    #[test]
+    fn test_numeric_collector_rejects_omitted_and_lazy_arguments() {
+        let lazy_expr = Expr::number(42.0);
+
+        for bad_args in [
+            vec![FunctionArg::Omitted],
+            vec![
+                FunctionArg::Scalar(CellValue::Number(10.0)),
+                FunctionArg::Omitted,
+            ],
+            vec![FunctionArg::Lazy(&lazy_expr)],
+            vec![
+                FunctionArg::Scalar(CellValue::Number(10.0)),
+                FunctionArg::Lazy(&lazy_expr),
+            ],
+        ] {
+            assert_eq!(NumericCollector::collect(&bad_args), Err(ExcelError::Value));
+            assert_eq!(
+                NumericCollector::collect_values(&bad_args),
+                Err(ExcelError::Value)
+            );
+        }
+    }
+
+    #[test]
+    fn test_logical_collector_rejects_omitted_and_lazy_arguments() {
+        let lazy_expr = Expr::boolean(true);
+
+        for bad_args in [
+            vec![
+                FunctionArg::Scalar(CellValue::Boolean(true)),
+                FunctionArg::Omitted,
+            ],
+            vec![
+                FunctionArg::Scalar(CellValue::Boolean(true)),
+                FunctionArg::Lazy(&lazy_expr),
+            ],
+            vec![FunctionArg::Omitted],
+            vec![FunctionArg::Lazy(&lazy_expr)],
+        ] {
+            assert_eq!(LogicalCollector::collect(&bad_args), Err(ExcelError::Value));
         }
     }
 }

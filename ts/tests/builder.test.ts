@@ -18,8 +18,14 @@ import {
   type BandSpecInput,
   Cell,
   type CellInputValue,
+  type CellOptions,
+  type CellValueDict,
   compile,
   CompiledModel,
+  type CurrencyCode,
+  type CurrencyCodeInput,
+  type ExcelErrorCode,
+  type ExcelErrorVariant,
   type HeaderFooterInput,
   type LaneInput,
   type LaneInputItem,
@@ -316,6 +322,47 @@ describe("TypeScript Fluent Builder DSL", () => {
     expect(() =>
       table.setCell("existing", "c2", { value: 10.0, expr: "10.0" })
     ).toThrow("cannot specify both 'value' and 'expr'")
+
+    // Non-plain and unsupported cell values fail eagerly on both populated and empty cells
+    const strictTbl = new Table("TStrictCell", "Strict Cell Table")
+    strictTbl.addColumn("c1", { header: "C1" })
+    strictTbl.addColumn("c2", { header: "C2" })
+    strictTbl.addRow("r1", { cells: { c1: 100.0 } })
+    const untypedStrictTbl = strictTbl as unknown as {
+      setCell(row: string, col: string, cell: unknown): Table
+      setCells(rows: unknown, cols: unknown, cell: unknown): Table
+    }
+
+    const unsupportedCells: readonly unknown[] = [
+      [1, 2],
+      new Date(0),
+      new Map(),
+      () => {},
+      undefined,
+      Symbol("bad"),
+      10n,
+    ]
+    for (const badCell of unsupportedCells) {
+      expect(() => untypedStrictTbl.setCell("r1", "c1", badCell)).toThrow()
+      expect(() => untypedStrictTbl.setCell("r1", "c2", badCell)).toThrow()
+      expect(() =>
+        untypedStrictTbl.setCells("r1", ["c1", "c2"], badCell)
+      ).toThrow()
+    }
+
+    // Non-scalar values inside Cell / DetailedCellInput fail eagerly too
+    const UntypedCellCtor = Cell as unknown as new (options: unknown) => Cell
+    for (const badVal of [[1, 2], new Date(0), new Map(), () => {}, 10n]) {
+      expect(() => new UntypedCellCtor({ value: badVal })).toThrow("Cell")
+      expect(() =>
+        untypedStrictTbl.setCell("r1", "c1", { value: badVal })
+      ).toThrow("Cell")
+    }
+
+    // All rejected overrides above left the populated cell intact
+    expect(strictTbl.toSpec().rows).toEqual([
+      { kind: "data", id: "r1", cells: { c1: 100.0 } },
+    ])
   })
 
   it("header specification validation", () => {
@@ -364,6 +411,16 @@ describe("TypeScript Fluent Builder DSL", () => {
     expect(() => model.addSheet("Sheet1")).toThrow(
       "Sheet 'Sheet1' already exists"
     )
+    expect(() => model.addSheet("sheet1")).toThrow(
+      "Sheet 'sheet1' already exists"
+    )
+    expect(() => model.addSheet("SHEET1")).toThrow(
+      "Sheet 'SHEET1' already exists"
+    )
+
+    // getSheet stays exact-match while addSheet enforces case-insensitive uniqueness
+    expect(model.getSheet("Sheet1")).toBe(sheet)
+    expect(() => model.getSheet("sheet1")).toThrow("Sheet 'sheet1' not found")
 
     const table = sheet.addTable("T1", "Table 1")
     expect(() => sheet.addTable("T1", "Duplicate Table")).toThrow(
@@ -485,22 +542,80 @@ describe("TypeScript Fluent Builder DSL", () => {
     expect(
       () => new Sheet("DirectInvalid", { freezePanes: { row: 2, col: -1 } })
     ).toThrow("freezePanes")
+
+    const UntypedSheetCtor = Sheet as unknown as new (
+      name: string,
+      options?: unknown
+    ) => Sheet
+    for (const badFreeze of [
+      { row: true, col: false },
+      { row: 1, col: true },
+      { row: 1.5, col: 0 },
+      { row: Number.NaN, col: 0 },
+      { row: 0, col: Number.POSITIVE_INFINITY },
+      { row: 1 },
+      {},
+    ]) {
+      expect(
+        () => new UntypedSheetCtor("BadFreeze", { freezePanes: badFreeze })
+      ).toThrow("freezePanes")
+    }
   })
 
-  it("normalizes currency codes to lowercase and unwraps pure Cell values in toSpec()", () => {
+  it("normalizes currency codes to lowercase across Table, addColumn, addRow, Cell, setCell, setCells and compiles cleanly", () => {
+    const tableCurr: CurrencyCodeInput = "USD"
+    const cellOpts: CellOptions = {
+      value: 50.0,
+      format: "currency",
+      currency: "CAD",
+    }
     const model = new Model()
     const sheet = model.addSheet("Sheet1")
-    const table = sheet.addTable("T1", "Table 1", { currency: "USD" })
-    table.addColumn("c1", { header: "Col 1", currency: "EUR" })
+    const table = sheet.addTable("T1", "Table 1", { currency: tableCurr })
+    table.addColumn("c1", {
+      header: "Col 1",
+      format: "currency",
+      currency: "EUR",
+    })
     table.addColumn("c2", { header: "Col 2" })
-    table.addColumn("c3", { header: "Col 3" })
+    table.addColumn("c3", { header: "Col 3", format: "currency" })
+    table.addColumn("c4", { header: "Col 4" })
     table.addRow("r1", {
       cells: {
-        c1: new Cell({ value: 100.0, currency: "GBP" }),
-        c2: { value: 50.0, currency: "CAD" },
+        c1: new Cell({ value: 100.0, format: "currency", currency: "GBP" }),
+        c2: cellOpts,
         c3: new Cell({ value: 25.0 }),
+        c4: 10.0,
       },
+      format: "currency",
       currency: "JPY",
+    })
+    table.addRow("r2", {
+      cells: {
+        c1: 10.0,
+        c2: 20.0,
+        c3: 30.0,
+        c4: 40.0,
+      },
+      format: "currency",
+    })
+    table.setCell("r2", "c1", {
+      value: 11.0,
+      format: "currency",
+      currency: "CHF",
+    })
+    table.setCells("r2", ["c2", "c3"], {
+      value: 22.0,
+      format: "currency",
+      currency: "AUD",
+    })
+    table.addRow("err_row", {
+      cells: {
+        c1: { expr: "1 / 0" },
+        c2: 0.0,
+        c3: 0.0,
+        c4: 0.0,
+      },
     })
 
     const { tables } = model.toSpec()
@@ -515,6 +630,7 @@ describe("TypeScript Fluent Builder DSL", () => {
           id: "c1",
           role: "measure",
           headers: ["Col 1"],
+          format: "currency",
           currency: "eur",
         },
         {
@@ -528,21 +644,81 @@ describe("TypeScript Fluent Builder DSL", () => {
           id: "c3",
           role: "measure",
           headers: ["Col 3"],
+          format: "currency",
+        },
+        {
+          kind: "data",
+          id: "c4",
+          role: "measure",
+          headers: ["Col 4"],
         },
       ],
       rows: [
         {
           kind: "data",
           id: "r1",
+          format: "currency",
           currency: "jpy",
           cells: {
-            c1: { value: 100.0, currency: "gbp" },
-            c2: { value: 50.0, currency: "cad" },
+            c1: { value: 100.0, format: "currency", currency: "gbp" },
+            c2: { value: 50.0, format: "currency", currency: "cad" },
             c3: 25.0,
+            c4: 10.0,
+          },
+        },
+        {
+          kind: "data",
+          id: "r2",
+          format: "currency",
+          cells: {
+            c1: { value: 11.0, format: "currency", currency: "chf" },
+            c2: { value: 22.0, format: "currency", currency: "aud" },
+            c3: { value: 22.0, format: "currency", currency: "aud" },
+            c4: 40.0,
+          },
+        },
+        {
+          kind: "data",
+          id: "err_row",
+          cells: {
+            c1: { expr: "1 / 0" },
+            c2: 0.0,
+            c3: 0.0,
+            c4: 0.0,
           },
         },
       ],
     })
+
+    // End-to-end compile succeeds and emits canonical lowercase CurrencyCode on inspections
+    const compiled = model.compile()
+    const c1Curr: CurrencyCode | null = compiled.inspectCell(
+      "T1",
+      "r1",
+      "c1"
+    ).currency
+    expect(c1Curr).toBe("gbp")
+    expect(compiled.inspectCell("T1", "r1", "c2").currency).toBe("cad")
+    expect(compiled.inspectCell("T1", "r1", "c4").currency).toBe("jpy")
+    expect(compiled.inspectCell("T1", "r2", "c1").currency).toBe("chf")
+    expect(compiled.inspectCell("T1", "r2", "c2").currency).toBe("aud")
+    expect(compiled.inspectCell("T1", "r2", "c4").currency).toBe("usd")
+
+    // Narrowed CellValueDict uses ExcelErrorVariant while CellError.error uses ExcelErrorCode
+    const errVal: CellValueDict = compiled.inspectCell(
+      "T1",
+      "err_row",
+      "c1"
+    ).evaluatedValue
+    expect(errVal).toEqual({ Error: "Div0" })
+    if (typeof errVal === "object" && "Error" in errVal) {
+      const variant: ExcelErrorVariant = errVal.Error
+      expect(variant).toBe("Div0")
+    } else {
+      expect.unreachable("Expected Error CellValueDict")
+    }
+    const errCode: ExcelErrorCode | undefined = compiled.errors()[0]?.error
+    expect(errCode).toBe("#DIV/0!")
   })
 
   it("custom theme dictionary and URL resolution on Model initialization", () => {
@@ -1341,6 +1517,146 @@ describe("TypeScript Fluent Builder DSL", () => {
       id: "r1",
       cells: { c1: 10.0 },
     })
+
+    // Unknown slice selector keys and non-selector values fail eagerly
+    const untypedTable = table as unknown as {
+      setCells(rows: unknown, cols: unknown, cell: unknown): unknown
+    }
+    expect(() =>
+      untypedTable.setCells({ start: "r1", stop: "r2", step: 2 }, "c1", 1.0)
+    ).toThrow("step")
+    expect(() =>
+      untypedTable.setCells("r1", { start: "c1", stop: "c2", step: 2 }, 1.0)
+    ).toThrow("step")
+    expect(() =>
+      untypedTable.setCells({ start: "r1", stop: "r2", bogus: 1 }, "c1", 1.0)
+    ).toThrow("bogus")
+    expect(() => untypedTable.setCells(123, "c1", 1.0)).toThrow("Row selector")
+    expect(() => untypedTable.setCells(null, "c1", 1.0)).toThrow("Row selector")
+    expect(() => untypedTable.setCells(new Date(0), "c1", 1.0)).toThrow(
+      "Row selector"
+    )
+    expect(() => untypedTable.setCells("r1", new Date(0), 1.0)).toThrow(
+      "Column selector"
+    )
+  })
+
+  it("rejects unknown keys and non-plain objects in setBands, freezePanes, and builder option bags", () => {
+    const model = new Model({ name: "StrictBuilder" })
+    const sheet = model.addSheet("Main")
+    const t1 = sheet.addTable("T1", "Table 1")
+    t1.addColumn("c1", { header: "C1" })
+    t1.addRow("r1", { cells: { c1: 1.0 } })
+
+    const untypedSheet = sheet as unknown as {
+      setBands(bands: unknown): unknown
+    }
+    // BandInput & LaneInput unknown/snake_case keys and non-plain objects
+    expect(() => untypedSheet.setBands([{ lanes: [t1], lane_gap: 2 }])).toThrow(
+      "lane_gap"
+    )
+    expect(() =>
+      untypedSheet.setBands([{ lanes: [t1], page_break_before: true }])
+    ).toThrow("page_break_before")
+    expect(() => untypedSheet.setBands([{ lanes: [t1], bogus: 1 }])).toThrow(
+      "bogus"
+    )
+    expect(() =>
+      untypedSheet.setBands([{ lanes: [{ tables: [t1], table_gap: 1 }] }])
+    ).toThrow("table_gap")
+    expect(() =>
+      untypedSheet.setBands([{ lanes: [{ tables: [t1], gap: 1 }] }])
+    ).toThrow("gap")
+    expect(() => untypedSheet.setBands([new Date(0)])).toThrow("BandInput")
+    expect(() => untypedSheet.setBands([{ lanes: [new Date(0)] }])).toThrow(
+      "LaneInput"
+    )
+
+    // Sheet freezePanes unknown keys & non-plain objects
+    const UntypedSheetCtor = Sheet as unknown as new (
+      name: string,
+      options?: unknown
+    ) => Sheet
+    expect(
+      () =>
+        new UntypedSheetCtor("S", {
+          freezePanes: { row: 1, col: 1, extra: 2 },
+        })
+    ).toThrow("extra")
+    expect(() => new UntypedSheetCtor("S", { freezePanes: null })).toThrow(
+      "freezePanes"
+    )
+    expect(() => new UntypedSheetCtor("S", { freezePanes: [1, 1] })).toThrow(
+      "freezePanes"
+    )
+    expect(() => new UntypedSheetCtor("S", { freezePanes: "B2" })).toThrow(
+      "freezePanes"
+    )
+
+    // Builder option bags reject unknown keys and non-plain objects uniformly
+    const UntypedModelCtor = Model as unknown as new (
+      options?: unknown
+    ) => Model
+    const UntypedCellCtor = Cell as unknown as new (options: unknown) => Cell
+    const untypedModel = model as unknown as {
+      addSheet(name: string, options?: unknown): Sheet
+    }
+    const untypedT1 = t1 as unknown as {
+      addColumn(id: string, options?: unknown): Table
+      addRow(id: string, options?: unknown): Table
+      addSectionHeader(title: string, options?: unknown): Table
+      setCell(row: string, col: string, cell: unknown): Table
+      setCells(rows: unknown, cols: unknown, cell: unknown): Table
+    }
+
+    expect(() => new UntypedModelCtor({ modelName: "Wrong" })).toThrow(
+      "modelName"
+    )
+    expect(() => new UntypedModelCtor(123)).toThrow("Model options")
+    expect(() => untypedModel.addSheet("S2", { tab_color: "#fff" })).toThrow(
+      "tab_color"
+    )
+    expect(() => untypedModel.addSheet("S2", 123)).toThrow("Sheet options")
+    expect(() => untypedModel.addSheet("S2", { model })).toThrow("model")
+    expect(() => new UntypedSheetCtor("S3", { show_gridlines: true })).toThrow(
+      "show_gridlines"
+    )
+    expect(() =>
+      (
+        sheet as unknown as {
+          addTable(id: string, title: string, opts?: unknown): Table
+        }
+      ).addTable("T2", "T2", { subtitles: ["Sub"] })
+    ).toThrow("subtitles")
+    expect(() => untypedT1.addColumn("c2", { bogus: 1 })).toThrow("bogus")
+    expect(() => untypedT1.addRow("r2", { bogus: 1 })).toThrow("bogus")
+    expect(() => untypedT1.addRow("r2", { cells: "not_an_object" })).toThrow(
+      "cells"
+    )
+    expect(() => untypedT1.addSectionHeader("Sec", { bogus: 1 })).toThrow(
+      "bogus"
+    )
+    expect(() => new UntypedCellCtor({ value: 1, bogus: 1 })).toThrow("bogus")
+    expect(() => new UntypedCellCtor(123)).toThrow("Cell options")
+    expect(() => untypedT1.setCell("r1", "c1", { value: 2, bogus: 1 })).toThrow(
+      "bogus"
+    )
+    expect(() =>
+      untypedT1.setCells("r1", "c1", { value: 2, bogus: 1 })
+    ).toThrow("bogus")
+    expect(() =>
+      untypedT1.addRow("r_bad_cell", {
+        cells: { c1: { value: 10, bogus: 1 } },
+      })
+    ).toThrow("bogus")
+    expect(() =>
+      untypedT1.addRow("r_bad_undef_cell", {
+        cells: { c1: { value: 10, bogus: undefined } },
+      })
+    ).toThrow("bogus")
+    expect(() =>
+      untypedT1.setCell("r1", "c1", { value: 2, bogus: undefined })
+    ).toThrow("bogus")
   })
 
   it("active table selector DSL (@table)", () => {
@@ -1634,7 +1950,7 @@ describe("TypeScript Fluent Builder DSL", () => {
                 c1: {
                   value: undefined,
                   expr: "18.5",
-                  currency: "USD",
+                  currency: "usd",
                   note: "Direct formula",
                 },
                 c2: { value: null, note: "Direct empty" },
@@ -2206,6 +2522,45 @@ describe("TypeScript Fluent Builder DSL", () => {
           } as unknown as SheetPrintOverrideInput,
         })
     ).toThrow("Unknown print configuration key")
+
+    // Empty or all-undefined header/footer objects fail eagerly
+    expect(
+      () =>
+        new Model({
+          print: { paperSize: "a4", header: {} },
+        })
+    ).toThrow("at least one")
+    expect(
+      () =>
+        new Model({
+          print: { paperSize: "a4", footer: {} },
+        })
+    ).toThrow("at least one")
+    expect(
+      () =>
+        new Model({
+          print: { paperSize: "a4", header: { left: undefined } },
+        })
+    ).toThrow("at least one")
+    expect(
+      () =>
+        new Sheet("EmptyHdrSheet", {
+          print: { paperSize: "a4", header: {} },
+        })
+    ).toThrow("at least one")
+    expect(
+      () =>
+        new Sheet("EmptyFtrSheet", {
+          print: {
+            paperSize: "a4",
+            footer: { left: undefined, center: undefined, right: undefined },
+          },
+        })
+    ).toThrow("at least one")
+    const printBaseModel = new Model({ print: { paperSize: "a4" } })
+    expect(() =>
+      printBaseModel.addSheet("EmptyOverrideHdr", { print: { header: {} } })
+    ).toThrow("at least one")
 
     // No-op "none" opt-outs when unset
     const noPrintSheet = new Sheet("NoPrint", { print: "none" })

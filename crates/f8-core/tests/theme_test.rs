@@ -337,7 +337,7 @@ fn test_scenario_8_rejection_of_nonexistent_theme() {
 }
 
 #[test]
-fn test_scenario_9_manifest_theme_default_fallback() {
+fn test_scenario_9_manifest_theme_default_and_strict_name_resolution() {
     // 1. Manifest with omitted theme deserializes to ThemeSpec::Name("corporate_navy")
     let json = r#"{
         "model_name": "Test Model",
@@ -353,20 +353,25 @@ fn test_scenario_9_manifest_theme_default_fallback() {
     let resolved = manifest
         .resolve_theme()
         .expect("failed to resolve theme from manifest");
-    assert_eq!(resolved.name, "corporate_navy");
+    assert_eq!(resolved, Theme::corporate_navy());
 
-    // 2. Manifest with empty theme string also falls back to "corporate_navy"
-    let json_empty = r#"{
-        "model_name": "Test Model",
-        "theme": "",
-        "sheets": []
-    }"#;
-    let manifest_empty: ProjectManifest =
-        serde_json::from_str(json_empty).expect("failed to deserialize manifest with empty theme");
-    let resolved_empty = manifest_empty
-        .resolve_theme()
-        .expect("failed to resolve empty theme from manifest");
-    assert_eq!(resolved_empty.name, "corporate_navy");
+    // 2. Empty, whitespace-only, and whitespace-padded theme names fail with ThemeNotFound
+    for raw_name in ["", "   ", " corporate_navy "] {
+        let json_named = serde_json::json!({
+            "model_name": "Test Model",
+            "theme": raw_name,
+            "sheets": []
+        })
+        .to_string();
+        let manifest_named: ProjectManifest = serde_json::from_str(&json_named)
+            .expect("failed to deserialize manifest with named theme");
+        assert_eq!(manifest_named.theme, ThemeSpec::Name(raw_name.to_string()));
+        let err = manifest_named.resolve_theme().unwrap_err();
+        assert!(
+            matches!(err, ModelError::ThemeNotFound { ref name } if name == raw_name),
+            "expected ThemeNotFound for {raw_name:?}, got {err:?}"
+        );
+    }
 
     // 3. Manifest with invalid custom theme fails resolve_theme()
     let mut bad_theme = Theme::corporate_navy();

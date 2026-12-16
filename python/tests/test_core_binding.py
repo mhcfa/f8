@@ -1,34 +1,45 @@
+import inspect
 import io
 import math
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import cast
 
 import f8
+import f8._core as core_module
 import pytest
 from f8 import (
+    BandSpecDict,
+    CellError,
+    CellValueDict,
     CompiledModel,
+    CurrencyCode,
     CycleDetectedError,
     EmissionError,
+    ExcelErrorCode,
+    ExcelErrorVariant,
     F8Error,
     FormulaParseError,
     InspectionError,
+    LaneSpecDict,
+    ManifestInput,
+    ProjectManifestDict,
+    RecomputedModel,
     ReferenceResolutionError,
     SpecificationError,
-)
-from f8._core import compile as core_compile
-from f8.types import (
-    BandSpecDict,
-    LaneSpecDict,
-    ProjectManifestDict,
+    TableInput,
     TableSpecDict,
 )
+from f8._core import compile as core_compile
 
-type SampleModelFixture = tuple[dict[str, object], list[dict[str, object]]]
+type SampleModelFixture = tuple[ProjectManifestDict, list[TableSpecDict]]
 
 
 @pytest.fixture
 def sample_model() -> SampleModelFixture:
-    manifest: dict[str, object] = {
+    manifest: ProjectManifestDict = {
         "model_name": "TestModel",
         "theme": "corporate_navy",
         "sheets": [
@@ -39,7 +50,7 @@ def sample_model() -> SampleModelFixture:
         ],
     }
 
-    tables: list[dict[str, object]] = [
+    tables: list[TableSpecDict] = [
         {
             "id": "OPERATIONS",
             "title": "Operations Summary",
@@ -213,12 +224,12 @@ def test_scenario_5_model_and_sheet_summary_inspection(
 
 
 def test_scenario_6_cyclic_dependency_error() -> None:
-    manifest: dict[str, object] = {
+    manifest: ProjectManifestDict = {
         "model_name": "CycleModel",
         "theme": "corporate_navy",
         "sheets": [{"name": "S", "bands": [{"lanes": [{"tables": ["T"]}]}]}],
     }
-    tables: list[dict[str, object]] = [
+    tables: list[TableSpecDict] = [
         {
             "id": "T",
             "title": "Cycle Table",
@@ -257,12 +268,12 @@ def test_scenario_6_cyclic_dependency_error() -> None:
 
 
 def test_scenario_7_reference_resolution_error() -> None:
-    manifest: dict[str, object] = {
+    manifest: ProjectManifestDict = {
         "model_name": "RefModel",
         "theme": "corporate_navy",
         "sheets": [{"name": "S", "bands": [{"lanes": [{"tables": ["T"]}]}]}],
     }
-    tables: list[dict[str, object]] = [
+    tables: list[TableSpecDict] = [
         {
             "id": "T",
             "title": "Table",
@@ -293,12 +304,12 @@ def test_scenario_7_reference_resolution_error() -> None:
 
 
 def test_scenario_8_formula_syntax_parse_error() -> None:
-    manifest: dict[str, object] = {
+    manifest: ProjectManifestDict = {
         "model_name": "ParseErrorModel",
         "theme": "corporate_navy",
         "sheets": [{"name": "S", "bands": [{"lanes": [{"tables": ["T"]}]}]}],
     }
-    tables: list[dict[str, object]] = [
+    tables: list[TableSpecDict] = [
         {
             "id": "T",
             "title": "Table",
@@ -333,12 +344,12 @@ def test_scenario_8_formula_syntax_parse_error() -> None:
 
 def test_scenario_9_specification_error() -> None:
     # Duplicate row ID
-    manifest: dict[str, object] = {
+    manifest: ProjectManifestDict = {
         "model_name": "SpecErrorModel",
         "theme": "corporate_navy",
         "sheets": [{"name": "S", "bands": [{"lanes": [{"tables": ["T"]}]}]}],
     }
-    tables: list[dict[str, object]] = [
+    tables: list[TableSpecDict] = [
         {
             "id": "T",
             "title": "Table",
@@ -372,7 +383,7 @@ def test_scenario_9_specification_error() -> None:
     assert "duplicate" in err.reason.lower()
 
     # Empty column group raises SpecificationError with table attribute
-    empty_group_tables: list[dict[str, object]] = [
+    empty_group_tables: list[TableSpecDict] = [
         {
             "id": "T",
             "title": "Table",
@@ -607,7 +618,7 @@ def test_scenario_14_manifest_theme_resolution_and_validation(
     manifest, tables = sample_model
 
     # 1. Omitted theme defaults to corporate_navy
-    omitted_manifest: dict[str, object] = {
+    omitted_manifest: ProjectManifestDict = {
         "model_name": "OmittedThemeModel",
         "sheets": manifest["sheets"],
     }
@@ -615,7 +626,7 @@ def test_scenario_14_manifest_theme_resolution_and_validation(
     assert compiled_omitted.summary()["theme_name"] == "corporate_navy"
 
     # 2. Unknown built-in theme raises SpecificationError
-    unknown_manifest: dict[str, object] = {
+    unknown_manifest: ProjectManifestDict = {
         **manifest,
         "theme": "nonexistent_theme",
     }
@@ -695,7 +706,7 @@ def test_scenario_14_manifest_theme_resolution_and_validation(
             },
         },
     }
-    custom_manifest: dict[str, object] = {
+    custom_manifest: ProjectManifestDict = {
         **manifest,
         "theme": custom_theme,
     }
@@ -731,7 +742,7 @@ def test_scenario_14_manifest_theme_resolution_and_validation(
         "total_border_color": "#1B365D",
     }
     bad_theme: dict[str, object] = {**custom_theme, "palette": palette_dict}
-    bad_manifest: dict[str, object] = {**manifest, "theme": bad_theme}
+    bad_manifest: ProjectManifestDict = {**manifest, "theme": bad_theme}
     with pytest.raises(SpecificationError, match="table_title_fill"):
         core_compile(bad_manifest, tables)
 
@@ -744,24 +755,24 @@ def test_scenario_14_manifest_theme_resolution_and_validation(
         "max_col_width": 10.0,
     }
     inverted_theme: dict[str, object] = {**custom_theme, "metrics": inverted_metrics}
-    inverted_manifest: dict[str, object] = {**manifest, "theme": inverted_theme}
+    inverted_manifest: ProjectManifestDict = {**manifest, "theme": inverted_theme}
     with pytest.raises(SpecificationError, match="max_col_width"):
         core_compile(inverted_manifest, tables)
 
     # Rejection of removed shade_accent_fill in theme palette
-    accent_palette = {
+    accent_palette: dict[str, object] = {
         **palette_dict,
         "table_title_fill": "#1B365D",
         "shade_accent_fill": "#EFF6FF",
     }
-    accent_theme = {**custom_theme, "palette": accent_palette}
-    accent_manifest = {**manifest, "theme": accent_theme}
+    accent_theme: dict[str, object] = {**custom_theme, "palette": accent_palette}
+    accent_manifest: ProjectManifestDict = {**manifest, "theme": accent_theme}
     with pytest.raises(SpecificationError, match="shade_accent_fill"):
         core_compile(accent_manifest, tables)
 
 
 def test_band_lane_pass1_validation_and_unknown_fields_spec_scenario_7() -> None:
-    def make_table(tid: str) -> dict[str, object]:
+    def make_table(tid: str) -> TableSpecDict:
         return {
             "id": tid,
             "title": tid,
@@ -773,7 +784,7 @@ def test_band_lane_pass1_validation_and_unknown_fields_spec_scenario_7() -> None
     t2 = make_table("T2")
 
     # (a) Empty band
-    empty_band_manifest: dict[str, object] = {
+    empty_band_manifest: ProjectManifestDict = {
         "model_name": "M",
         "sheets": [{"name": "S1", "bands": [{"lanes": []}]}],
     }
@@ -782,7 +793,7 @@ def test_band_lane_pass1_validation_and_unknown_fields_spec_scenario_7() -> None
     assert exc.value.table is None
 
     # (b) Empty lane
-    empty_lane_manifest: dict[str, object] = {
+    empty_lane_manifest: ProjectManifestDict = {
         "model_name": "M",
         "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": []}]}]}],
     }
@@ -876,7 +887,10 @@ def test_band_lane_pass1_validation_and_unknown_fields_spec_scenario_7() -> None
     # (g) Legacy SheetSpec.tables and TableSpec.placement rejected
     with pytest.raises(SpecificationError, match="tables"):
         f8.compile(
-            {"model_name": "M", "sheets": [{"name": "S1", "tables": ["T1"]}]},
+            cast(
+                ManifestInput,
+                cast(object, {"model_name": "M", "sheets": [{"name": "S1", "tables": ["T1"]}]}),
+            ),
             [t1],
         )
     with pytest.raises(SpecificationError, match="placement"):
@@ -885,40 +899,58 @@ def test_band_lane_pass1_validation_and_unknown_fields_spec_scenario_7() -> None
                 "model_name": "M",
                 "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
             },
-            [{**t1, "placement": {"kind": "stack", "gap": 2}}],
+            [cast(TableInput, cast(object, {**t1, "placement": {"kind": "stack", "gap": 2}}))],
         )
 
     # (h) Unknown fields on SheetSpec, BandSpec, LaneSpec, TableSpec rejected
-    bogus_sheet_manifest: dict[str, object] = {
-        "model_name": "M",
-        "sheets": [{"name": "S1", "bands": [], "bogus_sheet": True}],
-    }
+    bogus_sheet_manifest = cast(
+        ManifestInput,
+        cast(
+            object,
+            {
+                "model_name": "M",
+                "sheets": [{"name": "S1", "bands": [], "bogus_sheet": True}],
+            },
+        ),
+    )
     with pytest.raises(SpecificationError, match="bogus_sheet"):
         f8.compile(bogus_sheet_manifest, [])
     with pytest.raises(SpecificationError, match="bogus_band"):
         f8.compile(
-            {
-                "model_name": "M",
-                "sheets": [
+            cast(
+                ManifestInput,
+                cast(
+                    object,
                     {
-                        "name": "S1",
-                        "bands": [{"lanes": [{"tables": ["T1"]}], "bogus_band": 1}],
-                    }
-                ],
-            },
+                        "model_name": "M",
+                        "sheets": [
+                            {
+                                "name": "S1",
+                                "bands": [{"lanes": [{"tables": ["T1"]}], "bogus_band": 1}],
+                            }
+                        ],
+                    },
+                ),
+            ),
             [t1],
         )
     with pytest.raises(SpecificationError, match="bogus_lane"):
         f8.compile(
-            {
-                "model_name": "M",
-                "sheets": [
+            cast(
+                ManifestInput,
+                cast(
+                    object,
                     {
-                        "name": "S1",
-                        "bands": [{"lanes": [{"tables": ["T1"], "bogus_lane": 1}]}],
-                    }
-                ],
-            },
+                        "model_name": "M",
+                        "sheets": [
+                            {
+                                "name": "S1",
+                                "bands": [{"lanes": [{"tables": ["T1"], "bogus_lane": 1}]}],
+                            }
+                        ],
+                    },
+                ),
+            ),
             [t1],
         )
     with pytest.raises(SpecificationError, match="bogus_table"):
@@ -927,7 +959,7 @@ def test_band_lane_pass1_validation_and_unknown_fields_spec_scenario_7() -> None
                 "model_name": "M",
                 "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
             },
-            [{**t1, "bogus_table": True}],
+            [cast(TableInput, cast(object, {**t1, "bogus_table": True}))],
         )
 
 
@@ -2506,3 +2538,583 @@ def test_scenario_25_financial_tvm_quintet() -> None:
         with pytest.raises(F8Error) as exc_info:
             err_model.compile()
         assert type(exc_info.value) is F8Error
+
+
+def test_strict_deny_unknown_fields_across_manifest_table_and_emission_options(
+    tmp_path: Path,
+) -> None:
+    from f8.types import EmissionOptions
+
+    valid_manifest: ProjectManifestDict = {
+        "model_name": "StrictSchema",
+        "sheets": [
+            {
+                "name": "S1",
+                "bands": [{"lanes": [{"tables": ["T1"]}]}],
+            }
+        ],
+    }
+    valid_table: TableSpecDict = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+
+    with pytest.raises(SpecificationError, match="unknown field"):
+        f8.compile(
+            cast(ManifestInput, cast(object, {**valid_manifest, "extra_root": True})),
+            [valid_table],
+        )
+
+    with pytest.raises(SpecificationError, match="unknown field"):
+        f8.compile(
+            cast(
+                ManifestInput,
+                cast(
+                    object,
+                    {
+                        "model_name": "StrictSchema",
+                        "sheets": [
+                            {
+                                "name": "S1",
+                                "freeze_panes": {"row": 1, "col": 1, "extra": 0},
+                                "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                            }
+                        ],
+                    },
+                ),
+            ),
+            [valid_table],
+        )
+
+    for bad_col in (
+        {"kind": "data", "id": "c1", "header": "C1"},
+        {"kind": "gutter", "id": "g1"},
+    ):
+        with pytest.raises(SpecificationError, match="unknown field"):
+            f8.compile(
+                valid_manifest,
+                [
+                    cast(
+                        TableInput,
+                        cast(
+                            object,
+                            {
+                                **valid_table,
+                                "columns": [bad_col, *valid_table["columns"]],
+                            },
+                        ),
+                    )
+                ],
+            )
+
+    for bad_row in (
+        {"kind": "data", "id": "r2", "formula": "1 + 1"},
+        {"kind": "section_header", "title": "Sec", "style": "bold"},
+        {"kind": "gutter", "title": "G"},
+    ):
+        with pytest.raises(SpecificationError, match="unknown field"):
+            f8.compile(
+                valid_manifest,
+                [
+                    cast(
+                        TableInput,
+                        cast(object, {**valid_table, "rows": [*valid_table["rows"], bad_row]}),
+                    )
+                ],
+            )
+
+    compiled = f8.compile(valid_manifest, [valid_table])
+    bad_opts = cast(EmissionOptions, cast(object, {"valuesOnly": True}))
+    with pytest.raises(SpecificationError, match="unknown field"):
+        compiled.emit_workbook(bad_opts)
+    with pytest.raises(SpecificationError, match="unknown field"):
+        compiled.save(tmp_path / "bad_opts.xlsx", bad_opts)
+
+
+def test_pyerr_setattr_failure_propagates_without_swallowing(
+    sample_model: SampleModelFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    manifest, tables = sample_model
+    compiled = core_compile(manifest, tables)
+
+    def _readonly(_self: object) -> str:
+        return "readonly"
+
+    monkeypatch.setattr(InspectionError, "entity", property(_readonly), raising=False)
+    with pytest.raises(AttributeError):
+        compiled.inspect_table("NOPE")
+
+    blocked_dir = tmp_path / "dir_blocked"
+    blocked_dir.mkdir()
+    monkeypatch.setattr(EmissionError, "message", property(_readonly), raising=False)
+    with pytest.raises(AttributeError) as emission_exc:
+        compiled.save(blocked_dir)
+    assert emission_exc.value.__cause__ is None
+
+    monkeypatch.setattr(SpecificationError, "reason", property(_readonly), raising=False)
+    with pytest.raises(AttributeError) as spec_exc:
+        compiled.recompute({("OPERATIONS", "revenue", "2024E"): 10**400})
+    assert spec_exc.value.__cause__ is None
+
+
+def test_pyo3_class_and_exception_module_metadata() -> None:
+    exported_types: tuple[type[object], ...] = (
+        CompiledModel,
+        RecomputedModel,
+        F8Error,
+        CycleDetectedError,
+        ReferenceResolutionError,
+        SpecificationError,
+        FormulaParseError,
+        InspectionError,
+        EmissionError,
+    )
+    for cls in exported_types:
+        assert cls.__module__ == "f8._core", f"{cls.__name__}.__module__ was {cls.__module__!r}"
+        assert inspect.getmodule(cls) is core_module, (
+            f"inspect.getmodule({cls.__name__}) was {inspect.getmodule(cls)!r}"
+        )
+
+
+def test_concurrent_inspection_and_dag_queries_thread_safe(
+    sample_model: SampleModelFixture,
+) -> None:
+    manifest, tables = sample_model
+    compiled = core_compile(manifest, tables)
+    recomputed = compiled.recompute({("OPERATIONS", "revenue", "2024E"): 150.0})
+
+    expected_summary = compiled.summary()
+    expected_cell = compiled.inspect_cell("OPERATIONS", "gross_profit", "2024E")
+    expected_table = compiled.inspect_table("OPERATIONS")
+    expected_sheet = compiled.inspect_sheet("Operations")
+    expected_precedents = compiled.precedents_of("OPERATIONS", "ebitda", "2024E", recursive=True)
+    expected_dependents = compiled.dependents_of("OPERATIONS", "revenue", "2024E", recursive=True)
+    expected_recomputed_errors = recomputed.errors()
+    expected_recomputed_gp = recomputed.num("OPERATIONS", "gross_profit", "2024E")
+
+    workers = 6
+    rounds = 12
+    barrier = threading.Barrier(workers)
+
+    def _run_worker(worker_idx: int) -> None:
+        barrier.wait()
+        for step in range(rounds):
+            slot = (worker_idx + step) % 6
+            if slot == 0:
+                assert compiled.summary() == expected_summary
+            elif slot == 1:
+                assert compiled.inspect_cell("OPERATIONS", "gross_profit", "2024E") == expected_cell
+                with pytest.raises(InspectionError):
+                    compiled.inspect_cell("OPERATIONS", "missing", "2024E")
+            elif slot == 2:
+                assert compiled.inspect_table("OPERATIONS") == expected_table
+                with pytest.raises(InspectionError):
+                    compiled.inspect_table("MISSING_TABLE")
+            elif slot == 3:
+                assert compiled.inspect_sheet("Operations") == expected_sheet
+                with pytest.raises(InspectionError):
+                    compiled.inspect_sheet("MissingSheet")
+            elif slot == 4:
+                assert (
+                    compiled.precedents_of("OPERATIONS", "ebitda", "2024E", recursive=True)
+                    == expected_precedents
+                )
+                with pytest.raises(InspectionError):
+                    compiled.precedents_of("OPERATIONS", "missing", "2024E", recursive=True)
+            else:
+                assert (
+                    compiled.dependents_of("OPERATIONS", "revenue", "2024E", recursive=True)
+                    == expected_dependents
+                )
+                with pytest.raises(InspectionError):
+                    compiled.dependents_of("OPERATIONS", "missing", "2024E", recursive=True)
+            assert recomputed.errors() == expected_recomputed_errors
+            assert recomputed.num("OPERATIONS", "gross_profit", "2024E") == expected_recomputed_gp
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(_run_worker, idx) for idx in range(workers)]
+        for future in futures:
+            future.result()
+
+
+def test_compile_large_integer_i128_u128_literals_and_invalid_cell_inputs() -> None:
+    manifest: ProjectManifestDict = {
+        "model_name": "LargeIntModel",
+        "sheets": [{"name": "Main", "bands": [{"lanes": [{"tables": ["T"]}]}]}],
+    }
+
+    def _compile_single_cell(
+        cell: object,
+        *,
+        kind_last: bool = False,
+    ) -> CompiledModel:
+        row: dict[str, object] = (
+            {"id": "r1", "cells": {"c1": cell}, "kind": "data"}
+            if kind_last
+            else {"kind": "data", "id": "r1", "cells": {"c1": cell}}
+        )
+        raw_table = cast(
+            TableInput,
+            cast(
+                object,
+                {
+                    "id": "T",
+                    "title": "Large Ints",
+                    "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                    "rows": [row],
+                },
+            ),
+        )
+        return f8.compile(manifest, [raw_table])
+
+    large_cases: tuple[int, ...] = (
+        10**20,
+        -(10**20),
+        2**128 - 1,
+        -(2**127),
+        2**64,
+        -(2**63) - 1,
+    )
+
+    for value in large_cases:
+        expected = float(value)
+
+        compiled_bare = _compile_single_cell(value)
+        assert compiled_bare.num("T", "r1", "c1") == expected
+
+        compiled_detailed = _compile_single_cell({"value": value, "note": "large int"})
+        assert compiled_detailed.num("T", "r1", "c1") == expected
+
+        compiled_kind_last_bare = _compile_single_cell(value, kind_last=True)
+        assert compiled_kind_last_bare.num("T", "r1", "c1") == expected
+
+        compiled_kind_last_detailed = _compile_single_cell(
+            {"value": value, "note": "out-of-order row"},
+            kind_last=True,
+        )
+        assert compiled_kind_last_detailed.num("T", "r1", "c1") == expected
+
+    # Formula referencing bare and detailed i128/u128 inputs evaluates cleanly end-to-end.
+    formula_tables: list[TableSpecDict] = [
+        {
+            "id": "T",
+            "title": "Large Int Formula",
+            "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+            "rows": [
+                {"kind": "data", "id": "pos", "cells": {"c1": 10**20}},
+                {"kind": "data", "id": "neg", "cells": {"c1": {"value": -(10**20)}}},
+                {
+                    "kind": "data",
+                    "id": "sum",
+                    "expr": 'T["pos", @col] + T["neg", @col]',
+                },
+            ],
+        }
+    ]
+    compiled_formula = f8.compile(manifest, formula_tables)
+    assert compiled_formula.num("T", "pos", "c1") == float(10**20)
+    assert compiled_formula.num("T", "neg", "c1") == float(-(10**20))
+    assert compiled_formula.num("T", "sum", "c1") == 0.0
+
+    # Out-of-range integers (> u128::MAX or < i128::MIN) still raise SpecificationError.
+    for overflow_val in (10**400, -(10**400), 2**128, -(2**127) - 1):
+        with pytest.raises(SpecificationError):
+            _compile_single_cell(overflow_val)
+        with pytest.raises(SpecificationError):
+            _compile_single_cell({"value": overflow_val})
+
+    # Unknown fields in DetailedCellInput still fail strictly with SpecificationError.
+    with pytest.raises(SpecificationError, match="unknown field"):
+        _compile_single_cell({"value": 10.0, "unknown_key": True})
+    with pytest.raises(SpecificationError, match="unknown field"):
+        _compile_single_cell({"formula": "1 + 1"})
+
+    # Non-finite floats still fail with SpecificationError (both bare and detailed).
+    for non_finite in (math.nan, math.inf, -math.inf):
+        with pytest.raises(SpecificationError):
+            _compile_single_cell(non_finite)
+        with pytest.raises(SpecificationError):
+            _compile_single_cell({"value": non_finite})
+
+    # Invalid cell payload types (e.g. list) still fail with SpecificationError.
+    with pytest.raises(SpecificationError):
+        _compile_single_cell([1, 2])
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": [1, 2]})
+
+    # Out-of-order row specs with unknown fields still fail strictly.
+    for bad_row in (
+        {"id": "r1", "formula": "1 + 1", "kind": "data"},
+        {"style": "bold", "title": "Sec", "kind": "section_header"},
+        {"title": "G", "kind": "gutter"},
+    ):
+        bad_row_table = cast(
+            TableInput,
+            cast(
+                object,
+                {
+                    "id": "T",
+                    "title": "Bad Row",
+                    "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                    "rows": [bad_row],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError, match="unknown field"):
+            f8.compile(manifest, [bad_row_table])
+
+    def _compile_raw_row(row: object) -> CompiledModel:
+        raw_table = cast(
+            TableInput,
+            cast(
+                object,
+                {
+                    "id": "T",
+                    "title": "Raw Row",
+                    "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                    "rows": [row],
+                },
+            ),
+        )
+        return f8.compile(manifest, [raw_table])
+
+    # Row `kind` must be a string tag, never externally-tagged dict syntax or bytes.
+    for bad_kind_row in (
+        {"kind": {"data": None}, "id": "r1", "cells": {"c1": 1}},
+        {"kind": {"data": 123}, "id": "r1", "cells": {"c1": 1}},
+        {"kind": {"gutter": None}},
+        {"kind": b"data", "id": "r1", "cells": {"c1": 1}},
+    ):
+        with pytest.raises(SpecificationError):
+            _compile_raw_row(bad_kind_row)
+
+    # Multi-key or empty enum maps on row fields are rejected regardless of `kind` position.
+    for bad_enum_row in (
+        {"kind": "data", "id": "r1", "style": {"total": None, "extra": 1}, "cells": {"c1": 1}},
+        {"id": "r1", "style": {"total": None, "extra": 1}, "cells": {"c1": 1}, "kind": "data"},
+        {"kind": "data", "id": "r1", "style": {}, "cells": {"c1": 1}},
+        {"id": "r1", "style": {}, "cells": {"c1": 1}, "kind": "data"},
+    ):
+        with pytest.raises(SpecificationError):
+            _compile_raw_row(bad_enum_row)
+
+    # Python `bytes` are rejected in row IDs, cell keys, detailed cell keys, and cell values
+    # regardless of whether `kind` is first or last.
+    for bytes_row in (
+        {"kind": "data", "id": b"r1", "cells": {"c1": 1}},
+        {"id": b"r1", "cells": {"c1": 1}, "kind": "data"},
+        {"kind": "data", "id": "r1", "cells": {b"c1": 1}},
+        {"id": "r1", "cells": {b"c1": 1}, "kind": "data"},
+        {"kind": "data", "id": "r1", "cells": {"c1": {b"value": 1}}},
+        {"id": "r1", "cells": {"c1": {b"value": 1}}, "kind": "data"},
+        {"kind": "data", "id": "r1", "cells": {"c1": b"text"}},
+        {"id": "r1", "cells": {"c1": b"text"}, "kind": "data"},
+    ):
+        with pytest.raises(SpecificationError):
+            _compile_raw_row(bytes_row)
+
+    # Strict typing is enforced symmetrically regardless of `kind` position on DataRowSpec,
+    # SectionHeaderRowSpec, and nested DetailedCellInput (no Python bool/int/truthy coercion,
+    # no non-unit enum payloads, no integer-keyed enum/struct maps).
+    strict_rows: tuple[dict[str, object], ...] = (
+        {"id": "r1", "highlight": "yes", "cells": {"c1": 1}},
+        {"id": "r1", "highlight": 1, "cells": {"c1": 1}},
+        {"id": "r1", "decimals": True, "cells": {"c1": 1}},
+        {"id": "r1", "style": {"total": 123}, "cells": {"c1": 1}},
+        {"id": "r1", "style": {3: None}, "cells": {"c1": 1}},
+        {"id": "r1", "format": {0: None}, "cells": {"c1": 1}},
+        {"id": "r1", "currency": {1: None}, "cells": {"c1": 1}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "highlight": "yes"}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "highlight": 1}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "decimals": True}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "indent": True}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "style": {"total": 123}}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "style": {3: None}}}},
+        {"id": "r1", "cells": {"c1": {0: 10.0}}},
+    )
+    for base_row in strict_rows:
+        with pytest.raises(SpecificationError):
+            _compile_raw_row({"kind": "data", **base_row})
+        with pytest.raises(SpecificationError):
+            _compile_raw_row({**base_row, "kind": "data"})
+
+    for section_row in (
+        {"kind": "section_header", "title": "Sec", "indent": True},
+        {"title": "Sec", "indent": True, "kind": "section_header"},
+    ):
+        with pytest.raises(SpecificationError):
+            _compile_raw_row(section_row)
+
+
+def test_raw_compile_canonical_lowercase_currency_public_exports_and_cell_value_narrowing() -> None:
+    # 1. Verify spec TypedDicts, CellValueDict variants, ExcelErrorVariant, and CurrencyCodeInput
+    #    are exported publicly from `f8` (`__all__`).
+    expected_exports = (
+        "AutoSheetLayoutSpecDict",
+        "BandSpecDict",
+        "BooleanCellValueDict",
+        "CellOptionsDict",
+        "CellValueDict",
+        "ColumnSpecDict",
+        "CurrencyCode",
+        "CurrencyCodeInput",
+        "DataColumnSpecDict",
+        "DataRowSpecDict",
+        "DetailedCellDict",
+        "ErrorCellValueDict",
+        "ExcelErrorCode",
+        "ExcelErrorVariant",
+        "FreezePanesDict",
+        "GridSheetLayoutSpecDict",
+        "GutterColumnSpecDict",
+        "GutterRowSpecDict",
+        "LaneSpecDict",
+        "ManifestInput",
+        "NumberCellValueDict",
+        "ProjectManifestDict",
+        "RowSpecDict",
+        "SectionHeaderRowSpecDict",
+        "SheetLayoutSpecDict",
+        "SheetSpecDict",
+        "TableInput",
+        "TableSpecDict",
+        "TextCellValueDict",
+    )
+    for name in expected_exports:
+        assert name in f8.__all__, f"{name} missing from f8.__all__"
+        assert hasattr(f8, name), f"{name} missing from f8 module"
+
+    # 2. Raw f8.compile() accepts canonical lowercase ISO currency codes and rejects uppercase ones.
+    manifest: ProjectManifestDict = {
+        "model_name": "CanonicalCurrency",
+        "sheets": [{"name": "FX", "bands": [{"lanes": [{"tables": ["FX"]}]}]}],
+    }
+    valid_fx: TableSpecDict = {
+        "id": "FX",
+        "title": "FX Rates",
+        "currency": "usd",
+        "columns": [
+            {"kind": "data", "id": "c1", "format": "currency", "currency": "eur"},
+            {"kind": "data", "id": "c2"},
+        ],
+        "rows": [
+            {
+                "kind": "data",
+                "id": "r_num",
+                "currency": "gbp",
+                "cells": {
+                    "c1": {"value": 100.0, "format": "currency", "currency": "cad"},
+                    "c2": {"value": 200.0, "format": "currency"},
+                },
+            },
+            {
+                "kind": "data",
+                "id": "r_types",
+                "cells": {
+                    "c1": "label",
+                    "c2": True,
+                },
+            },
+            {
+                "kind": "data",
+                "id": "r_empty_err",
+                "cells": {
+                    "c1": None,
+                    "c2": {"expr": "1 / 0"},
+                },
+            },
+        ],
+    }
+    compiled = f8.compile(manifest, [valid_fx])
+    c1_curr: CurrencyCode | None = compiled.inspect_cell("FX", "r_num", "c1")["currency"]
+    assert c1_curr == "cad"
+    assert compiled.inspect_cell("FX", "r_num", "c2")["currency"] == "gbp"
+
+    # Reject uppercase currency codes at table, column, row, and cell levels in raw f8.compile()
+    uppercase_tables: tuple[dict[str, object], ...] = (
+        {
+            "id": "FX",
+            "title": "Table Upper",
+            "currency": "USD",
+            "columns": [{"kind": "data", "id": "c1", "format": "currency"}],
+            "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 100.0}}],
+        },
+        {
+            "id": "FX",
+            "title": "Column Upper",
+            "columns": [{"kind": "data", "id": "c1", "format": "currency", "currency": "EUR"}],
+            "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 100.0}}],
+        },
+        {
+            "id": "FX",
+            "title": "Row Upper",
+            "columns": [{"kind": "data", "id": "c1"}],
+            "rows": [
+                {
+                    "kind": "data",
+                    "id": "r1",
+                    "format": "currency",
+                    "currency": "GBP",
+                    "cells": {"c1": 100.0},
+                }
+            ],
+        },
+        {
+            "id": "FX",
+            "title": "Cell Upper",
+            "columns": [{"kind": "data", "id": "c1"}],
+            "rows": [
+                {
+                    "kind": "data",
+                    "id": "r1",
+                    "cells": {"c1": {"value": 100.0, "format": "currency", "currency": "CAD"}},
+                }
+            ],
+        },
+    )
+    for bad_table in uppercase_tables:
+        with pytest.raises(SpecificationError):
+            f8.compile(manifest, [cast(TableInput, cast(object, bad_table))])
+
+    # 3. Discriminated CellValueDict narrowing under pyright strict across all 5 variants
+    def describe_cell_value(val: CellValueDict) -> str:
+        if val == "Empty":
+            return "empty"
+        if "Number" in val:
+            num_v: float = val["Number"]
+            return f"num:{num_v}"
+        if "Text" in val:
+            text_v: str = val["Text"]
+            return f"text:{text_v}"
+        if "Boolean" in val:
+            bool_v: bool = val["Boolean"]
+            return f"bool:{bool_v}"
+        err_v: ExcelErrorVariant = val["Error"]
+        return f"err:{err_v}"
+
+    assert describe_cell_value(compiled.inspect_cell("FX", "r_num", "c1")["evaluated_value"]) == (
+        "num:100.0"
+    )
+    assert describe_cell_value(compiled.inspect_cell("FX", "r_types", "c1")["evaluated_value"]) == (
+        "text:label"
+    )
+    assert describe_cell_value(compiled.inspect_cell("FX", "r_types", "c2")["evaluated_value"]) == (
+        "bool:True"
+    )
+    assert (
+        describe_cell_value(compiled.inspect_cell("FX", "r_empty_err", "c1")["evaluated_value"])
+        == "empty"
+    )
+    assert (
+        describe_cell_value(compiled.inspect_cell("FX", "r_empty_err", "c2")["evaluated_value"])
+        == "err:Div0"
+    )
+
+    errs: list[CellError] = compiled.errors()
+    assert len(errs) == 1
+    err_code: ExcelErrorCode = errs[0]["error"]
+    assert err_code == "#DIV/0!"

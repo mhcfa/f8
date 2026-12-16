@@ -9,7 +9,7 @@ pub mod theme;
 use unicode_width::UnicodeWidthStr;
 
 pub use error::ModelError;
-pub use format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
+pub use format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION, SemanticStyle, Shade};
 pub use id::{ColId, RowId, SheetId, TableId};
 pub use manifest::{
     BandSpec, DEFAULT_HORIZONTAL_TABLE_GAP, DEFAULT_VERTICAL_TABLE_GAP, FreezePanes, LaneSpec,
