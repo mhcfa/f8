@@ -28,7 +28,7 @@ use crate::value::{CellValue, normalize_zero};
 
 /// Configuration options for OpenXML workbook emission.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct EmissionOptions {
     /// When true, emits evaluated values instead of formulas (frozen audit workbook).
     pub values_only: bool,

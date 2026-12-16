@@ -49,11 +49,30 @@ impl AxisRole {
 }
 
 /// Column definition within a table specification: either a calculable data column or a blank spacing gutter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ColumnSpec {
     Data(DataColumnSpec),
     Gutter,
+}
+
+impl<'de> Deserialize<'de> for ColumnSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum ColumnSpecDe {
+            Data(DataColumnSpec),
+            Gutter {},
+        }
+
+        match ColumnSpecDe::deserialize(deserializer)? {
+            ColumnSpecDe::Data(d) => Ok(Self::Data(d)),
+            ColumnSpecDe::Gutter {} => Ok(Self::Gutter),
+        }
+    }
 }
 
 impl ColumnSpec {
@@ -209,6 +228,7 @@ impl From<DataColumnSpec> for ColumnSpec {
 
 /// Calculable data column definition within a table specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DataColumnSpec {
     pub id: ColId,
     #[serde(default)]
@@ -643,12 +663,33 @@ impl From<bool> for CellInput {
 }
 
 /// Row definition within a table specification: calculable data row, visual section header, or blank spacing gutter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RowSpec {
     Data(DataRowSpec),
     SectionHeader(SectionHeaderRowSpec),
     Gutter,
+}
+
+impl<'de> Deserialize<'de> for RowSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum RowSpecDe {
+            Data(DataRowSpec),
+            SectionHeader(SectionHeaderRowSpec),
+            Gutter {},
+        }
+
+        match RowSpecDe::deserialize(deserializer)? {
+            RowSpecDe::Data(d) => Ok(Self::Data(d)),
+            RowSpecDe::SectionHeader(h) => Ok(Self::SectionHeader(h)),
+            RowSpecDe::Gutter {} => Ok(Self::Gutter),
+        }
+    }
 }
 
 impl RowSpec {
@@ -762,6 +803,7 @@ impl From<SectionHeaderRowSpec> for RowSpec {
 
 /// Calculable data row definition within a table specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DataRowSpec {
     pub id: RowId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -855,6 +897,7 @@ impl DataRowSpec {
 
 /// Visual section header row specification without calculable cells.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SectionHeaderRowSpec {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

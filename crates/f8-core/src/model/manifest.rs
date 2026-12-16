@@ -66,6 +66,7 @@ fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
 
 /// Root workbook manifest defining model metadata, theme, and sheet ordering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectManifest {
     pub model_name: String,
     #[serde(default)]
@@ -292,6 +293,7 @@ impl ProjectManifest {
 
 /// Freeze panes coordinate configuration for a worksheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FreezePanes {
     pub row: u32,
     pub col: u32,

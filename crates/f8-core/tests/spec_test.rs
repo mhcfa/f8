@@ -599,7 +599,6 @@ fn test_table_with_semantic_formatting_json_deserialization() {
             {
                 "kind": "data",
                 "id": "net_income",
-                "role": "measure",
                 "style": "total",
                 "highlight": true,
                 "decimals": 2,
@@ -2037,4 +2036,56 @@ fn test_sheet_print_spec_serde_and_pass1_validation_scenario_7() {
         short_compiled,
         r#"&L&8&KAABBCC&"Aptos,Regular"M&&A Confidential&R&8&KAABBCC&"Aptos,Regular"Page &P of &N (&D)"#
     );
+}
+
+#[test]
+fn test_strict_deny_unknown_fields_across_all_input_and_option_schemas() {
+    use f8_core::compiler::emission::EmissionOptions;
+    use f8_core::model::{DataColumnSpec, DataRowSpec};
+
+    // 1. ProjectManifest rejects unknown fields
+    assert!(
+        serde_json::from_str::<ProjectManifest>(
+            r#"{"model_name": "M", "sheets": [], "extra": true}"#
+        )
+        .is_err()
+    );
+
+    // 2. FreezePanes rejects unknown fields (standalone and nested in SheetSpec)
+    assert!(serde_json::from_str::<FreezePanes>(r#"{"row": 1, "col": 1, "extra": 0}"#).is_err());
+    assert!(
+        serde_json::from_str::<SheetSpec>(
+            r#"{"name": "S", "freeze_panes": {"row": 1, "col": 1, "extra": 0}, "bands": []}"#
+        )
+        .is_err()
+    );
+
+    // 3. ColumnSpec (data & gutter) and standalone DataColumnSpec reject unknown fields
+    assert!(serde_json::from_str::<DataColumnSpec>(r#"{"id": "c1", "header": "C1"}"#).is_err());
+    assert!(
+        serde_json::from_str::<ColumnSpec>(r#"{"kind": "data", "id": "c1", "header": "C1"}"#)
+            .is_err()
+    );
+    assert!(serde_json::from_str::<ColumnSpec>(r#"{"kind": "gutter", "id": "g1"}"#).is_err());
+
+    // 4. RowSpec (data, section_header, & gutter), DataRowSpec, and SectionHeaderRowSpec reject unknown fields
+    assert!(serde_json::from_str::<DataRowSpec>(r#"{"id": "r1", "role": "measure"}"#).is_err());
+    assert!(
+        serde_json::from_str::<SectionHeaderRowSpec>(r#"{"title": "Sec", "style": "bold"}"#)
+            .is_err()
+    );
+    assert!(
+        serde_json::from_str::<RowSpec>(r#"{"kind": "data", "id": "r1", "formula": "1 + 1"}"#)
+            .is_err()
+    );
+    assert!(
+        serde_json::from_str::<RowSpec>(
+            r#"{"kind": "section_header", "title": "Sec", "style": "bold"}"#
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_str::<RowSpec>(r#"{"kind": "gutter", "title": "G"}"#).is_err());
+
+    // 5. EmissionOptions rejects unknown fields (e.g. camelCase typo)
+    assert!(serde_json::from_str::<EmissionOptions>(r#"{"valuesOnly": true}"#).is_err());
 }

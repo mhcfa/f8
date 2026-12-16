@@ -2,6 +2,7 @@ import io
 import math
 import zipfile
 from pathlib import Path
+from typing import cast
 
 import f8
 import pytest
@@ -2506,3 +2507,76 @@ def test_scenario_25_financial_tvm_quintet() -> None:
         with pytest.raises(F8Error) as exc_info:
             err_model.compile()
         assert type(exc_info.value) is F8Error
+
+
+def test_strict_deny_unknown_fields_across_manifest_table_and_emission_options(
+    tmp_path: Path,
+) -> None:
+    from f8.types import EmissionOptions
+
+    valid_manifest: dict[str, object] = {
+        "model_name": "StrictSchema",
+        "sheets": [
+            {
+                "name": "S1",
+                "bands": [{"lanes": [{"tables": ["T1"]}]}],
+            }
+        ],
+    }
+    valid_table: dict[str, object] = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+
+    with pytest.raises(SpecificationError, match="unknown field"):
+        f8.compile({**valid_manifest, "extra_root": True}, [valid_table])
+
+    with pytest.raises(SpecificationError, match="unknown field"):
+        f8.compile(
+            {
+                "model_name": "StrictSchema",
+                "sheets": [
+                    {
+                        "name": "S1",
+                        "freeze_panes": {"row": 1, "col": 1, "extra": 0},
+                        "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                    }
+                ],
+            },
+            [valid_table],
+        )
+
+    for bad_col in (
+        {"kind": "data", "id": "c1", "header": "C1"},
+        {"kind": "gutter", "id": "g1"},
+    ):
+        with pytest.raises(SpecificationError, match="unknown field"):
+            f8.compile(
+                valid_manifest,
+                [
+                    {
+                        **valid_table,
+                        "columns": [bad_col, *cast(list[object], valid_table["columns"])],
+                    }
+                ],
+            )
+
+    for bad_row in (
+        {"kind": "data", "id": "r2", "formula": "1 + 1"},
+        {"kind": "section_header", "title": "Sec", "style": "bold"},
+        {"kind": "gutter", "title": "G"},
+    ):
+        with pytest.raises(SpecificationError, match="unknown field"):
+            f8.compile(
+                valid_manifest,
+                [{**valid_table, "rows": [*cast(list[object], valid_table["rows"]), bad_row]}],
+            )
+
+    compiled = f8.compile(valid_manifest, [valid_table])
+    bad_opts = cast(EmissionOptions, cast(object, {"valuesOnly": True}))
+    with pytest.raises(SpecificationError, match="unknown field"):
+        compiled.emit_workbook(bad_opts)
+    with pytest.raises(SpecificationError, match="unknown field"):
+        compiled.save(tmp_path / "bad_opts.xlsx", bad_opts)
