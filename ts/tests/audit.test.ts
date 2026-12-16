@@ -1620,4 +1620,78 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
       compiled.dispose()
     }
   })
+
+  it("enforces maximum decimal precision bounds in WASM formatCellValue", () => {
+    const makeSynthetic = (
+      decimals: number | null,
+      currencyDecimals: number
+    ) => ({
+      tableId: "T",
+      title: "T",
+      subtitles: [],
+      sheet: "S1",
+      formatDefaults: {
+        currencyDecimals,
+        numberDecimals: 0,
+        percentageDecimals: 1,
+        multipleDecimals: 1,
+        basisPointsDecimals: 0,
+      },
+      columns: [
+        {
+          id: "c1",
+          group: null,
+          headers: ["C1"],
+          isGutter: false,
+          isDescriptor: false,
+          style: "data" as const,
+          shade: null,
+        },
+      ],
+      rows: [
+        {
+          id: "r1",
+          sectionTitle: null,
+          isSectionHeader: false,
+          isGutter: false,
+          indent: 0,
+          style: "data" as const,
+          shade: null,
+        },
+      ],
+      cells: {
+        'T["r1", "c1"]': {
+          row: "r1",
+          col: "c1",
+          value: { Number: 1.0 },
+          formattedValue: null,
+          isFormula: false,
+          formulaExpr: null,
+          excelFormula: null,
+          physicalA1: "B2",
+          format: "currency" as const,
+          decimals,
+          currency: "usd" as const,
+        },
+      },
+    })
+
+    // Boundary precision 14 succeeds
+    const okAuditor = new TableAuditor(makeSynthetic(14, 0))
+    expect(okAuditor.formatted("r1", "c1", { unit: "M" })).toBe(
+      "$1.00000000000000M"
+    )
+
+    // Explicit cell decimals > 14 reject with SpecificationError
+    const badCellAuditor = new TableAuditor(makeSynthetic(15, 0))
+    expect(() => badCellAuditor.formatted("r1", "c1", { unit: "M" })).toThrow(
+      SpecificationError
+    )
+
+    // Out-of-bounds formatDefaults reject with SpecificationError
+    const badDefaultsAuditor = new TableAuditor(makeSynthetic(null, 15))
+    expect(() =>
+      badDefaultsAuditor.formatted("r1", "c1", { unit: "M" })
+    ).toThrow(SpecificationError)
+  })
 })

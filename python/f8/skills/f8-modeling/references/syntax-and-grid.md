@@ -74,7 +74,7 @@ compiled = f8.compile(manifest: ManifestInput, tables: Sequence[TableInput]) -> 
 ```
 
 - `Model`:
-  - `add_sheet(...) -> Sheet`: Appends worksheet (duplicate `name`, negative `freeze_panes`, invalid `layout`, `col_width` with `"auto"`, or `col_width` outside `1.0..=255.0` raises `ValueError`; `bool`/non-numeric `col_width` raises `TypeError`).
+  - `add_sheet(...) -> Sheet`: Appends worksheet (case-insensitive duplicate `name`, wrong-length/negative `freeze_panes`, invalid `layout`, `col_width` with `"auto"`, or `col_width` outside `1.0..=255.0` raises `ValueError`; non-tuple/`bool`/non-int `freeze_panes` or `bool`/non-numeric `col_width` raises `TypeError`).
   - `get_sheet(name) -> Sheet` / `get_table(id) -> Table`: Lookup across model (`KeyError` if absent).
   - `sheets: list[Sheet]` / `tables: list[Table]`: Ordered containers across model.
   - `compile() -> CompiledModel`: Runs all compiler passes and returns inspection/emission facade.

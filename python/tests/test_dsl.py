@@ -288,6 +288,57 @@ def test_scenario_5_point_cell_override_via_set_cell() -> None:
     ):
         bad_table.set_cells("r_empty", "c1", style="bold")
 
+    # Unknown or non-string cell dict keys fail eagerly on add_row, set_cell, and set_cells
+    from types import MappingProxyType
+
+    strict_tbl = Table("TStrictKeys", title="Strict Keys")
+    strict_tbl.add_column("c1", header="Col 1")
+    strict_tbl.add_row("r1", cells={"c1": 10.0})
+
+    with pytest.raises(ValueError, match="Unknown cell options key 'bogus'"):
+        strict_tbl.add_row(
+            "r_bad", cells={"c1": cast(CellOptionsDict, {"value": 10.0, "bogus": 1})}
+        )
+    with pytest.raises(ValueError, match="Unknown cell options key 'bogus'"):
+        strict_tbl.set_cell("r1", "c1", cast(CellOptionsDict, {"value": 20.0, "bogus": 1}))
+    with pytest.raises(ValueError, match="Unknown cell options key 'bogus'"):
+        strict_tbl.set_cells("r1", "c1", cast(CellOptionsDict, {"value": 20.0, "bogus": 1}))
+    with pytest.raises(ValueError, match="Unknown cell options key 123"):
+        strict_tbl.set_cell("r1", "c1", cast(CellOptionsDict, {"value": 20.0, 123: "bad"}))
+
+    # Read-only Mapping cell overrides normalize currency and reject unknown keys
+    with pytest.raises(ValueError, match="Unknown cell options key 'bogus'"):
+        strict_tbl.add_row(
+            "r_proxy_bad",
+            cells={"c1": cast(CellOptionsDict, MappingProxyType({"value": 10.0, "bogus": 1}))},
+        )
+    strict_tbl.add_row(
+        "r_proxy",
+        cells={
+            "c1": cast(
+                CellOptionsDict,
+                MappingProxyType({"value": 15.0, "format": "currency", "currency": "USD"}),
+            )
+        },
+    )
+    strict_tbl.set_cell("r_proxy", "c1", style="bold")
+    spec_rows = strict_tbl.__f8_spec__()["rows"]
+    assert spec_rows == [
+        {"kind": "data", "id": "r1", "cells": {"c1": 10.0}},
+        {
+            "kind": "data",
+            "id": "r_proxy",
+            "cells": {
+                "c1": {
+                    "value": 15.0,
+                    "style": "bold",
+                    "format": "currency",
+                    "currency": "usd",
+                }
+            },
+        },
+    ]
+
 
 def test_scenario_6_header_specification_validation() -> None:
     table = Table("T1", title="Table 1")

@@ -2,14 +2,18 @@ pub mod error;
 pub mod model;
 
 use f8_core::compiler::Compiler;
-use f8_core::model::format::{CurrencyCode, FormatPreset};
+use f8_core::compiler::error::CompilerError;
+use f8_core::model::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION};
 use f8_core::model::manifest::ProjectManifest;
 use f8_core::model::table::TableSpec;
 use f8_core::model::theme::{FormatDefaults, Theme};
 use f8_core::value::{CellValue, format_cell_value_with_unit};
 use pyo3::prelude::*;
+use pyo3::types::PyBool;
 
-use crate::error::{map_compiler_error, map_pythonize_error, register_exceptions};
+use crate::error::{
+    make_specification_error, map_compiler_error, map_pythonize_error, register_exceptions,
+};
 use crate::model::{PyCompiledModel, PyRecomputedModel};
 
 /// Formats a Serde-tagged `CellValue` using core typed accounting formatting and an optional unit suffix.
@@ -19,7 +23,7 @@ pub fn format_cell_value<'py>(
     py: Python<'py>,
     value: &Bound<'py, PyAny>,
     format: Option<&Bound<'py, PyAny>>,
-    decimals: Option<u32>,
+    decimals: Option<&Bound<'py, PyAny>>,
     currency: Option<&Bound<'py, PyAny>>,
     unit: &str,
     format_defaults: Option<&Bound<'py, PyAny>>,
@@ -35,6 +39,24 @@ pub fn format_cell_value<'py>(
         ),
         _ => None,
     };
+    let dec = match decimals {
+        Some(d) if !d.is_none() => {
+            if d.is_instance_of::<PyBool>() {
+                let msg = "invalid type: boolean, expected u32".to_string();
+                return Err(make_specification_error(py, msg.clone(), None, msg)?);
+            }
+            let parsed =
+                pythonize::depythonize::<u32>(d).map_err(|e| map_pythonize_error(py, e))?;
+            if parsed > MAX_DECIMAL_PRECISION {
+                let msg = format!(
+                    "Decimal precision ({parsed}) exceeds maximum supported precision ({MAX_DECIMAL_PRECISION})"
+                );
+                return Err(make_specification_error(py, msg.clone(), None, msg)?);
+            }
+            Some(parsed)
+        }
+        _ => None,
+    };
     let curr = match currency {
         Some(c) if !c.is_none() => Some(
             pythonize::depythonize::<CurrencyCode>(c).map_err(|e| map_pythonize_error(py, e))?,
@@ -42,13 +64,18 @@ pub fn format_cell_value<'py>(
         _ => None,
     };
     let defaults = match format_defaults {
-        Some(d) if !d.is_none() => Some(
-            pythonize::depythonize::<FormatDefaults>(d).map_err(|e| map_pythonize_error(py, e))?,
-        ),
+        Some(d) if !d.is_none() => {
+            let parsed = pythonize::depythonize::<FormatDefaults>(d)
+                .map_err(|e| map_pythonize_error(py, e))?;
+            parsed
+                .validate()
+                .map_err(|e| map_compiler_error(py, &CompilerError::Model(e)))?;
+            Some(parsed)
+        }
         _ => None,
     };
     let effective_decimals =
-        decimals.or_else(|| fmt.and_then(|f| defaults.as_ref()?.default_decimals(f)));
+        dec.or_else(|| fmt.and_then(|f| defaults.as_ref()?.default_decimals(f)));
     Ok(format_cell_value_with_unit(
         &cell_val,
         fmt,

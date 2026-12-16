@@ -5,7 +5,7 @@ use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 
 use super::error::ModelError;
-use super::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
+use super::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION, SemanticStyle, Shade};
 use super::id::{ColId, RowId, TableId};
 use crate::expr::parser::is_unsigned_sci_word;
 
@@ -1461,13 +1461,13 @@ impl TableSpec {
             }
 
             if let Some(decimals) = data_col.decimals
-                && decimals > 14
+                && decimals > MAX_DECIMAL_PRECISION
             {
                 return Err(ModelError::PrecisionOutOfBounds {
                     table: self.id.clone(),
                     context: format!("column '{}'", data_col.id),
                     decimals,
-                    max: 14,
+                    max: MAX_DECIMAL_PRECISION,
                 });
             }
 
@@ -1524,13 +1524,13 @@ impl TableSpec {
             }
 
             if let Some(decimals) = data_row.decimals
-                && decimals > 14
+                && decimals > MAX_DECIMAL_PRECISION
             {
                 return Err(ModelError::PrecisionOutOfBounds {
                     table: self.id.clone(),
                     context: format!("row '{}'", data_row.id),
                     decimals,
-                    max: 14,
+                    max: MAX_DECIMAL_PRECISION,
                 });
             }
 
@@ -1625,13 +1625,13 @@ impl TableSpec {
                         });
                     }
                     if let Some(decimals) = d.decimals
-                        && decimals > 14
+                        && decimals > MAX_DECIMAL_PRECISION
                     {
                         return Err(ModelError::PrecisionOutOfBounds {
                             table: self.id.clone(),
                             context: format!("row '{}', column '{}' cell", data_row.id, col_id),
                             decimals,
-                            max: 14,
+                            max: MAX_DECIMAL_PRECISION,
                         });
                     }
                     if let (Some(format), Some(currency)) = (d.format, d.currency)

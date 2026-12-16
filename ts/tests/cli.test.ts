@@ -1,15 +1,17 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 import { afterEach, describe, expect, it } from "vitest"
@@ -18,6 +20,7 @@ import {
   getPackageRoot,
   getSkillResourceDir,
   GUIDE_TOPICS,
+  isSelfCopy,
   main,
 } from "../src/cli.js"
 import { defaultTheme, ensureInitSync, Model, VERSION } from "../src/index.js"
@@ -298,6 +301,91 @@ describe("TypeScript CLI and module runner entrypoints", () => {
     const exitCode2 = main(["agent", "init", "--dest", skillSrcDir], cap2.io)
     expect(exitCode2).toBe(1)
     expect(cap2.err()).toContain(
+      "Destination path resolves to package resource directory"
+    )
+  })
+
+  it("self-copy guard resolves symlinked ancestors and symlink loops without failing open", () => {
+    const tmpDir = makeTempDir()
+    const fakePkg = join(tmpDir, "fake_f8")
+    const fakeSkill = join(fakePkg, "skills", "f8-modeling")
+    mkdirSync(fakeSkill, { recursive: true })
+    writeFileSync(join(fakeSkill, "SKILL.md"), "# skill\n", "utf-8")
+
+    const checkSelfCopy = (
+      dest: string,
+      skillDir: string = fakeSkill,
+      pkgRoot: string = fakePkg
+    ): boolean =>
+      isSelfCopy(
+        dest,
+        `${dest}${sep}.agents${sep}skills${sep}f8-modeling`,
+        skillDir,
+        pkgRoot
+      )
+
+    // 1. Symlink loop inside pkgRoot passed directly as --dest
+    const destLoop = join(fakePkg, "loop")
+    symlinkSync(destLoop, destLoop)
+    expect(checkSelfCopy(destLoop)).toBe(true)
+
+    // 2. Symlink loop at pkgRoot/.agents (targetDir hits loop, dest is pkgRoot)
+    const agentsLoop = join(fakePkg, ".agents")
+    symlinkSync(agentsLoop, agentsLoop)
+    expect(checkSelfCopy(fakePkg)).toBe(true)
+
+    // 3. Symlinked alias to pkgRoot combined with symlink loop child or non-existent leaf
+    const pkgAlias = join(tmpDir, "pkg_alias")
+    symlinkSync(fakePkg, pkgAlias)
+    expect(checkSelfCopy(join(pkgAlias, "loop"))).toBe(true)
+    expect(checkSelfCopy(join(pkgAlias, "nonexistent_leaf"))).toBe(true)
+
+    // 3b. Symlink traversal via '..' into a symlink loop inside pkgRoot
+    const pkgSub = join(fakePkg, "sub")
+    mkdirSync(pkgSub)
+    const elsewhere = join(tmpDir, "elsewhere")
+    mkdirSync(elsewhere)
+    const linkToSub = join(elsewhere, "link_to_sub")
+    symlinkSync(pkgSub, linkToSub)
+    expect(checkSelfCopy(`${linkToSub}${sep}..${sep}loop`)).toBe(true)
+
+    // 3c. External symlink pointing directly to a symlink loop inside pkgRoot
+    const linkToLoop = join(elsewhere, "link_to_loop")
+    symlinkSync(destLoop, linkToLoop)
+    expect(checkSelfCopy(linkToLoop)).toBe(true)
+
+    // 3d. External workspace whose .agents symlink points to a symlink loop inside pkgRoot
+    const wsLoopAgents = join(tmpDir, "ws_loop_agents")
+    mkdirSync(wsLoopAgents)
+    symlinkSync(destLoop, join(wsLoopAgents, ".agents"))
+    expect(checkSelfCopy(wsLoopAgents)).toBe(true)
+
+    // 4. Target directory resolves via symlinked ancestor to a subdirectory inside skillDir
+    const standaloneSrc = join(tmpDir, "standalone_skill")
+    const nestedSrcDir = join(standaloneSrc, "nested")
+    mkdirSync(nestedSrcDir, { recursive: true })
+    writeFileSync(join(standaloneSrc, "SKILL.md"), "# standalone\n", "utf-8")
+
+    const workspace = join(tmpDir, "workspace")
+    mkdirSync(workspace)
+    symlinkSync(nestedSrcDir, join(workspace, ".agents"))
+    expect(checkSelfCopy(workspace, standaloneSrc, fakePkg)).toBe(true)
+
+    // 5. Clean workspace outside pkgRoot and skillDir is not a self-copy
+    const cleanWorkspace = join(tmpDir, "clean_workspace")
+    expect(checkSelfCopy(cleanWorkspace)).toBe(false)
+
+    // 6. End-to-end main() rejects symlinked ancestor pointing into real package root
+    const realPkgAlias = join(tmpDir, "real_pkg_alias")
+    symlinkSync(getPackageRoot(), realPkgAlias)
+    const capAlias = createCaptureIo()
+    expect(
+      main(
+        ["agent", "init", "--dest", join(realPkgAlias, "nonexistent_sub")],
+        capAlias.io
+      )
+    ).toBe(1)
+    expect(capAlias.err()).toContain(
       "Destination path resolves to package resource directory"
     )
   })

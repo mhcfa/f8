@@ -80,6 +80,78 @@ type CellInputValue = CellValueLiteral | Cell | DetailedCellDict | CellOptionsDi
 type AxisSelector = str | Iterable[str] | slice
 
 
+_ALLOWED_CELL_KEYS: frozenset[str] = frozenset(
+    {
+        "value",
+        "expr",
+        "style",
+        "highlight",
+        "shade",
+        "format",
+        "decimals",
+        "currency",
+        "indent",
+        "note",
+    }
+)
+
+
+def _validate_cell_mapping_keys(mapping: Mapping[object, object]) -> None:
+    """Rejects unknown or non-string keys in a 0D cell options mapping."""
+    for key in mapping:
+        if not isinstance(key, str) or key not in _ALLOWED_CELL_KEYS:
+            msg = f"Unknown cell options key {key!r}"
+            raise ValueError(msg)
+
+
+@dataclass(frozen=True)
+class _ExtractedCellFields:
+    value: CellValueLiteral | _Unset = _UNSET
+    expr: str | None = None
+    style: SemanticStyle | None = None
+    highlight: bool | None = None
+    shade: Shade | None = None
+    format: FormatPreset | None = None
+    decimals: int | None = None
+    currency: CurrencyCodeInput | None = None
+    indent: int | None = None
+    note: str | None = None
+
+
+def _extract_cell_fields(cell: CellInputValue | _Unset) -> _ExtractedCellFields:
+    if isinstance(cell, _Unset):
+        return _ExtractedCellFields()
+    if isinstance(cell, Cell):
+        return _ExtractedCellFields(
+            value=cell.value,
+            expr=cell.expr,
+            style=cell.style,
+            highlight=cell.highlight,
+            shade=cell.shade,
+            format=cell.format,
+            decimals=cell.decimals,
+            currency=cell.currency,
+            indent=cell.indent,
+            note=cell.note,
+        )
+    if isinstance(cell, Mapping):
+        mapping = cast(Mapping[object, object], cell)
+        _validate_cell_mapping_keys(mapping)
+        return _ExtractedCellFields(
+            value=cast(CellValueLiteral | _Unset, mapping.get("value", _UNSET)),
+            expr=cast(str | None, mapping.get("expr", None)),
+            style=cast(SemanticStyle | None, mapping.get("style", None)),
+            highlight=cast(bool | None, mapping.get("highlight", None)),
+            shade=cast(Shade | None, mapping.get("shade", None)),
+            format=cast(FormatPreset | None, mapping.get("format", None)),
+            decimals=cast(int | None, mapping.get("decimals", None)),
+            currency=cast(CurrencyCodeInput | None, mapping.get("currency", None)),
+            indent=cast(int | None, mapping.get("indent", None)),
+            note=cast(str | None, mapping.get("note", None)),
+        )
+    return _ExtractedCellFields(value=cell)
+
+
 def _normalize_currency(currency: CurrencyCodeInput) -> CurrencyCode:
     """Normalizes an authoring currency code to canonical lowercase ISO representation."""
     return cast(CurrencyCode, currency.lower())
@@ -126,18 +198,14 @@ def _serialize_cell_input(
             return cell.value
         return None
 
-    if isinstance(cell, dict):
-        curr = cell.get("currency")
+    if isinstance(cell, Mapping):
+        mapping = cast(Mapping[object, object], cell)
+        _validate_cell_mapping_keys(mapping)
+        out: dict[str, object] = dict(cast(Mapping[str, object], mapping))
+        curr = out.get("currency")
         if isinstance(curr, str):
-            norm_dict = cast(
-                DetailedCellDict,
-                {
-                    **cell,
-                    "currency": _normalize_currency(curr),
-                },
-            )
-            return norm_dict
-        return cast(DetailedCellDict, cell)
+            out["currency"] = _normalize_currency(cast(CurrencyCodeInput, curr))
+        return cast(DetailedCellDict, out)
 
     return cell
 
@@ -288,7 +356,17 @@ class Table:
         if id in self._row_ids:
             raise ValueError(f"Row '{id}' already exists in table '{self.id}'")
 
-        stored_cells = dict(cells) if cells is not None else {}
+        stored_cells: dict[str, CellInputValue] = {}
+        if cells is not None:
+            for col_id, cell_val in cells.items():
+                if isinstance(cell_val, Mapping):
+                    mapping = cast(Mapping[object, object], cell_val)
+                    _validate_cell_mapping_keys(mapping)
+                    stored_cells[col_id] = cast(
+                        CellOptionsDict, dict(cast(Mapping[str, object], mapping))
+                    )
+                else:
+                    stored_cells[col_id] = cell_val
         row = _DataRow(
             id=id,
             cells=stored_cells,
@@ -409,86 +487,16 @@ class Table:
     ) -> Cell:
         target_row = self._data_rows[row]
         has_existing = col in target_row.cells
-
-        existing_val: CellValueLiteral | _Unset = _UNSET
-        existing_expr: str | None = None
-        existing_style: SemanticStyle | None = None
-        existing_highlight: bool | None = None
-        existing_shade: Shade | None = None
-        existing_format: FormatPreset | None = None
-        existing_decimals: int | None = None
-        existing_currency: CurrencyCodeInput | None = None
-        existing_indent: int | None = None
-        existing_note: str | None = None
-
-        if has_existing:
-            existing_cell = target_row.cells[col]
-            if isinstance(existing_cell, Cell):
-                existing_val = existing_cell.value
-                existing_expr = existing_cell.expr
-                existing_style = existing_cell.style
-                existing_highlight = existing_cell.highlight
-                existing_shade = existing_cell.shade
-                existing_format = existing_cell.format
-                existing_decimals = existing_cell.decimals
-                existing_currency = existing_cell.currency
-                existing_indent = existing_cell.indent
-                existing_note = existing_cell.note
-            elif isinstance(existing_cell, dict):
-                existing_val = existing_cell.get("value", _UNSET)
-                existing_expr = existing_cell.get("expr", None)
-                existing_style = existing_cell.get("style", None)
-                existing_highlight = existing_cell.get("highlight", None)
-                existing_shade = existing_cell.get("shade", None)
-                existing_format = existing_cell.get("format", None)
-                existing_decimals = existing_cell.get("decimals", None)
-                existing_currency = existing_cell.get("currency", None)
-                existing_indent = existing_cell.get("indent", None)
-                existing_note = existing_cell.get("note", None)
-            else:
-                existing_val = existing_cell
-
-        base_val: CellValueLiteral | _Unset = _UNSET
-        base_expr: str | None = None
-        base_style: SemanticStyle | None = None
-        base_highlight: bool | None = None
-        base_shade: Shade | None = None
-        base_format: FormatPreset | None = None
-        base_decimals: int | None = None
-        base_currency: CurrencyCodeInput | None = None
-        base_indent: int | None = None
-        base_note: str | None = None
-
-        if isinstance(cell, Cell):
-            base_val = cell.value
-            base_expr = cell.expr
-            base_style = cell.style
-            base_highlight = cell.highlight
-            base_shade = cell.shade
-            base_format = cell.format
-            base_decimals = cell.decimals
-            base_currency = cell.currency
-            base_indent = cell.indent
-            base_note = cell.note
-        elif isinstance(cell, dict):
-            base_val = cell.get("value", _UNSET)
-            base_expr = cell.get("expr", None)
-            base_style = cell.get("style", None)
-            base_highlight = cell.get("highlight", None)
-            base_shade = cell.get("shade", None)
-            base_format = cell.get("format", None)
-            base_decimals = cell.get("decimals", None)
-            base_currency = cell.get("currency", None)
-            base_indent = cell.get("indent", None)
-            base_note = cell.get("note", None)
-        elif cell is not _UNSET:
-            base_val = cell
+        existing = (
+            _extract_cell_fields(target_row.cells[col]) if has_existing else _ExtractedCellFields()
+        )
+        base = _extract_cell_fields(cell)
 
         kw_val_specified = value is not _UNSET
         kw_expr_specified = expr is not None
 
-        input_val = value if kw_val_specified else base_val
-        input_expr = expr if kw_expr_specified else base_expr
+        input_val = value if kw_val_specified else base.value
+        input_expr = expr if kw_expr_specified else base.expr
 
         has_input_payload = (input_val is not _UNSET) or (input_expr is not None)
 
@@ -502,20 +510,20 @@ class Table:
             final_val = input_val
             final_expr = input_expr
         elif has_existing:
-            if existing_val is not _UNSET and existing_expr is not None:
+            if existing.value is not _UNSET and existing.expr is not None:
                 msg = (
                     f"Cell override for row '{row}', col '{col}' "
                     "cannot specify both 'value' and 'expr'"
                 )
                 raise ValueError(msg)
-            if existing_val is _UNSET and existing_expr is None:
+            if existing.value is _UNSET and existing.expr is None:
                 msg = (
                     f"Cell override for row '{row}', col '{col}' "
                     "must specify either 'value' or 'expr'"
                 )
                 raise ValueError(msg)
-            final_val = existing_val
-            final_expr = existing_expr
+            final_val = existing.value
+            final_expr = existing.expr
         else:
             msg = (
                 f"Cell override for row '{row}', col '{col}' must specify either 'value' or 'expr'"
@@ -525,40 +533,40 @@ class Table:
         final_style = (
             style
             if style is not None
-            else (base_style if base_style is not None else existing_style)
+            else (base.style if base.style is not None else existing.style)
         )
         final_highlight = (
             highlight
             if highlight is not None
-            else (base_highlight if base_highlight is not None else existing_highlight)
+            else (base.highlight if base.highlight is not None else existing.highlight)
         )
         final_shade = (
             shade
             if shade is not None
-            else (base_shade if base_shade is not None else existing_shade)
+            else (base.shade if base.shade is not None else existing.shade)
         )
         final_format = (
             format
             if format is not None
-            else (base_format if base_format is not None else existing_format)
+            else (base.format if base.format is not None else existing.format)
         )
         final_decimals = (
             decimals
             if decimals is not None
-            else (base_decimals if base_decimals is not None else existing_decimals)
+            else (base.decimals if base.decimals is not None else existing.decimals)
         )
         final_currency = (
             currency
             if currency is not None
-            else (base_currency if base_currency is not None else existing_currency)
+            else (base.currency if base.currency is not None else existing.currency)
         )
         final_indent = (
             indent
             if indent is not None
-            else (base_indent if base_indent is not None else existing_indent)
+            else (base.indent if base.indent is not None else existing.indent)
         )
         final_note = (
-            note if note is not None else (base_note if base_note is not None else existing_note)
+            note if note is not None else (base.note if base.note is not None else existing.note)
         )
 
         return Cell(

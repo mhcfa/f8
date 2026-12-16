@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::error::ModelError;
-use super::format::{CurrencyCode, FormatPreset};
+use super::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION};
 
 /// Theme specification inside a project manifest: either a built-in theme name or an inline custom theme.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -426,6 +426,26 @@ impl FormatDefaults {
             FormatPreset::Date | FormatPreset::Text | FormatPreset::Integer => None,
         }
     }
+
+    /// Validates that all configured preset default precisions stay within [`MAX_DECIMAL_PRECISION`].
+    pub fn validate(&self) -> Result<(), ModelError> {
+        for (preset, decimals) in [
+            (FormatPreset::Currency, self.currency_decimals),
+            (FormatPreset::Number, self.number_decimals),
+            (FormatPreset::Percentage, self.percentage_decimals),
+            (FormatPreset::Multiple, self.multiple_decimals),
+            (FormatPreset::BasisPoints, self.basis_points_decimals),
+        ] {
+            if decimals > MAX_DECIMAL_PRECISION {
+                return Err(ModelError::ThemePrecisionOutOfBounds {
+                    preset,
+                    decimals,
+                    max: MAX_DECIMAL_PRECISION,
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 impl NumberFormatsConfig {
@@ -454,17 +474,7 @@ impl NumberFormatsConfig {
             return Err(ModelError::MissingCurrencySymbolPlaceholder);
         }
 
-        for (preset, _) in numeric_templates {
-            if let Some(decimals) = self.default_decimals(preset)
-                && decimals > 14
-            {
-                return Err(ModelError::ThemePrecisionOutOfBounds {
-                    preset,
-                    decimals,
-                    max: 14,
-                });
-            }
-        }
+        self.defaults.validate()?;
 
         Ok(())
     }
@@ -509,11 +519,11 @@ impl Theme {
         let dec = decimals
             .or_else(|| self.number_formats.default_decimals(preset))
             .unwrap_or(0);
-        if dec > 14 {
+        if dec > MAX_DECIMAL_PRECISION {
             return Err(ModelError::ThemePrecisionOutOfBounds {
                 preset,
                 decimals: dec,
-                max: 14,
+                max: MAX_DECIMAL_PRECISION,
             });
         }
 

@@ -1328,3 +1328,40 @@ def test_typed_unit_suffix_preserves_text_errors_booleans_and_dates() -> None:
     assert compiled.formatted("T", "near_zero_neg", "curr", unit="M") == "$0M"
     assert auditor.formatted("near_zero_neg", "curr", unit="M") == "$0M"
     assert standalone_auditor.formatted("near_zero_neg", "curr", unit="M") == "$0M"
+
+
+def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals() -> None:
+    from typing import cast
+
+    import f8._core as core
+    from f8 import FormatDefaults, SpecificationError
+
+    # Boundary precision 14 succeeds
+    assert core.format_cell_value({"Number": 1.0}, "number", decimals=14) == "1.00000000000000"
+
+    # Explicit decimals > 14 fail fast with SpecificationError
+    with pytest.raises(SpecificationError, match="maximum supported precision"):
+        core.format_cell_value({"Number": 1.0}, "number", decimals=15)
+    with pytest.raises(SpecificationError, match="maximum supported precision"):
+        core.format_cell_value({"Number": 1.0}, None, decimals=100)
+
+    # Boolean decimals are rejected instead of coercing True -> 1 / False -> 0
+    with pytest.raises(SpecificationError, match="boolean"):
+        core.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, True))
+    with pytest.raises(SpecificationError, match="boolean"):
+        core.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, False))
+
+    # Out-of-bounds format_defaults fail fast with SpecificationError
+    bad_defaults: FormatDefaults = {
+        "currency_decimals": 15,
+        "number_decimals": 0,
+        "percentage_decimals": 1,
+        "multiple_decimals": 1,
+        "basis_points_decimals": 0,
+    }
+    with pytest.raises(SpecificationError, match="maximum supported precision"):
+        core.format_cell_value(
+            {"Number": 1.0},
+            "currency",
+            format_defaults=bad_defaults,
+        )

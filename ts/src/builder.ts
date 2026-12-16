@@ -166,6 +166,7 @@ function normalizeCurrency(currency: CurrencyCodeInput): CurrencyCode {
 }
 
 function normalizeBuilderCellObject(cell: CellOptions): DetailedCellInput {
+  assertPlainObjectKeys(cell, "Cell options", ALLOWED_CELL_KEYS)
   const normCell: Record<string, unknown> = {}
   let modified = false
   for (const [key, val] of Object.entries(cell)) {
@@ -493,9 +494,15 @@ export class Table {
       throw new Error(`Row '${id}' already exists in table '${this.id}'`)
     }
 
-    const storedCells: Record<string, CellInputValue> = options?.cells
-      ? { ...options.cells }
-      : {}
+    const storedCells: Record<string, CellInputValue> = {}
+    if (options?.cells !== undefined) {
+      for (const [colId, cellVal] of Object.entries(options.cells)) {
+        if (isPlainObject(cellVal)) {
+          assertPlainObjectKeys(cellVal, "Cell options", ALLOWED_CELL_KEYS)
+        }
+        storedCells[colId] = cellVal
+      }
+    }
     const row: DataRowItem = {
       kind: "data",
       id,

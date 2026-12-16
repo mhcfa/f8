@@ -1644,6 +1644,19 @@ describe("TypeScript Fluent Builder DSL", () => {
     expect(() =>
       untypedT1.setCells("r1", "c1", { value: 2, bogus: 1 })
     ).toThrow("bogus")
+    expect(() =>
+      untypedT1.addRow("r_bad_cell", {
+        cells: { c1: { value: 10, bogus: 1 } },
+      })
+    ).toThrow("bogus")
+    expect(() =>
+      untypedT1.addRow("r_bad_undef_cell", {
+        cells: { c1: { value: 10, bogus: undefined } },
+      })
+    ).toThrow("bogus")
+    expect(() =>
+      untypedT1.setCell("r1", "c1", { value: 2, bogus: undefined })
+    ).toThrow("bogus")
   })
 
   it("active table selector DSL (@table)", () => {
