@@ -64,7 +64,7 @@ const sheet: Sheet = model.addSheet(name: string, options?: {
 })
 const table: Table = sheet.addTable(id: string, title: string, options?: {
   subtitle?: string | readonly string[]
-  currency?: CurrencyCode
+  currency?: CurrencyCodeInput
   collapsible?: boolean // default false
 })
 const compiled = compile(manifest: ProjectManifestInput, tables: readonly TableSpecInput[])
@@ -100,7 +100,7 @@ table.addColumn(id: string, options?: {
   shade?: Shade
   format?: FormatPreset
   decimals?: number
-  currency?: CurrencyCode
+  currency?: CurrencyCodeInput
   expr?: string
 }): this
 
@@ -112,7 +112,7 @@ table.addRow(id: string, options?: {
   shade?: Shade
   format?: FormatPreset
   decimals?: number
-  currency?: CurrencyCode
+  currency?: CurrencyCodeInput
 }): this
 ```
 
@@ -126,7 +126,7 @@ table.addRow(id: string, options?: {
 ## 4. 0D Cell Overrides (`Cell`, `setCell`, `setCells`)
 
 ```ts
-export interface DetailedCellInput {
+export interface CellOptions {
   readonly value?: CellValueLiteral
   readonly expr?: string
   readonly style?: SemanticStyle
@@ -134,22 +134,22 @@ export interface DetailedCellInput {
   readonly shade?: Shade
   readonly format?: FormatPreset
   readonly decimals?: number
-  readonly currency?: CurrencyCode
+  readonly currency?: CurrencyCodeInput
   readonly indent?: number
   readonly note?: string
 }
 
 export type CellValueLiteral = number | string | boolean | null
-export type CellInputValue = CellValueLiteral | Cell | DetailedCellInput
+export type CellInputValue = CellValueLiteral | Cell | CellOptions
 export interface AxisSlice { readonly start: string; readonly stop: string }
 export type AxisSelector = string | Iterable<string> | AxisSlice
 
-const cell = new Cell(options: DetailedCellInput)
+const cell = new Cell(options: CellOptions)
 table.setCell(row: string, col: string, cell: CellInputValue): this
 table.setCells(rows: AxisSelector, cols: AxisSelector, cell: CellInputValue): this
 ```
 
-- Payload exclusivity: `new Cell(options)` and `DetailedCellInput` on new cells must set `value` XOR `expr` (`Error` at construction, `SpecificationError` at compile). `value: null` (or literal `null`) creates an explicit empty cell.
+- Payload exclusivity: `new Cell(options)` and `CellOptions` / `DetailedCellInput` on new cells must set `value` XOR `expr` (`Error` at construction, `SpecificationError` at compile). `value: null` (or literal `null`) creates an explicit empty cell.
 - Attribute constraints (`SpecificationError`):
   - `indent`: Integer `0..=255`; `> 0` valid only on `descriptor` cells (rejected on `measure`).
   - `currency`: Cannot pair with non-`"currency"` `format` on the same spec level; resolves to `null` when effective `format !== "currency"` or on `descriptor` columns.

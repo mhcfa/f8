@@ -279,9 +279,9 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
       expect(dependents.directCount).toBe(1)
     })
 
-    it("normalizes uppercase ISO currency codes across table, column, row, and cell inputs", () => {
+    it("enforces canonical lowercase ISO currency codes on raw compile() and rejects uppercase inputs", () => {
       const currencyManifest: ProjectManifestInput = {
-        modelName: "CurrencyNormalizationModel",
+        modelName: "CurrencyCanonicalModel",
         theme: "corporate_navy",
         sheets: [
           { name: "Currencies", bands: [{ lanes: [{ tables: ["FX"] }] }] },
@@ -291,27 +291,27 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
       const fxTable: TableSpecInput = {
         id: "FX",
         title: "FX Rates",
-        currency: "USD",
+        currency: "usd",
         columns: [
-          { kind: "data", id: "usd_col", currency: "USD" },
-          { kind: "data", id: "eur_col", currency: "EUR" },
-          { kind: "data", id: "gbp_col", currency: "GBP" },
+          { kind: "data", id: "usd_col", currency: "usd" },
+          { kind: "data", id: "eur_col", currency: "eur" },
+          { kind: "data", id: "gbp_col", currency: "gbp" },
         ],
         rows: [
           {
             kind: "data",
             id: "r1",
-            currency: "EUR",
+            currency: "eur",
             cells: {
-              usd_col: { value: 100, currency: "USD", format: "currency" },
-              eur_col: { value: 200, currency: "EUR", format: "currency" },
-              gbp_col: { value: 300, currency: "GBP", format: "currency" },
+              usd_col: { value: 100, currency: "usd", format: "currency" },
+              eur_col: { value: 200, currency: "eur", format: "currency" },
+              gbp_col: { value: 300, currency: "gbp", format: "currency" },
             },
           },
           {
             kind: "data",
             id: "r2",
-            currency: "GBP",
+            currency: "gbp",
             cells: {
               usd_col: { expr: 'FX["r1", "usd_col"] * 2' },
               eur_col: { expr: 'FX["r1", "eur_col"] * 2' },
@@ -331,6 +331,59 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
 
       const cell = model.inspectCell("FX", "r1", "usd_col")
       expect(cell.currency).toBe("usd")
+
+      // Raw compile() must reject uppercase currency codes at every spec tier
+      const uppercaseTables: readonly TableSpecInput[] = [
+        {
+          id: "FX",
+          title: "Table Upper",
+          currency: "USD",
+          columns: [{ kind: "data", id: "c1", format: "currency" }],
+          rows: [{ kind: "data", id: "r1", cells: { c1: 100 } }],
+        },
+        {
+          id: "FX",
+          title: "Column Upper",
+          columns: [
+            { kind: "data", id: "c1", format: "currency", currency: "EUR" },
+          ],
+          rows: [{ kind: "data", id: "r1", cells: { c1: 100 } }],
+        },
+        {
+          id: "FX",
+          title: "Row Upper",
+          columns: [{ kind: "data", id: "c1" }],
+          rows: [
+            {
+              kind: "data",
+              id: "r1",
+              format: "currency",
+              currency: "GBP",
+              cells: { c1: 100 },
+            },
+          ],
+        },
+        {
+          id: "FX",
+          title: "Cell Upper",
+          columns: [{ kind: "data", id: "c1" }],
+          rows: [
+            {
+              kind: "data",
+              id: "r1",
+              cells: {
+                c1: { value: 100, format: "currency", currency: "CAD" },
+              },
+            },
+          ],
+        },
+      ] as unknown as readonly TableSpecInput[]
+
+      for (const badTable of uppercaseTables) {
+        expect(() => compile(currencyManifest, [badTable])).toThrow(
+          SpecificationError
+        )
+      }
     })
   })
 
@@ -3179,6 +3232,229 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
         expect(
           caught instanceof F8Error && caught.constructor === F8Error
         ).toBe(true)
+      }
+    })
+
+    it("rejects unknown option/manifest keys and non-object options strictly", () => {
+      const t1: TableSpecInput = {
+        id: "T1",
+        title: "Strict Options Table",
+        columns: [
+          {
+            kind: "data",
+            id: "c1",
+            role: "measure",
+            headers: ["C1"],
+            format: "currency",
+            decimals: 1,
+          },
+        ],
+        rows: [
+          { kind: "data", id: "r1", cells: { c1: 100.0 } },
+          { kind: "data", id: "r2", expr: 'T1["r1", @col] * 2' },
+        ],
+      }
+
+      const validManifest: ProjectManifestInput = {
+        modelName: "M",
+        sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+      }
+
+      const compileUntyped = compile as (
+        manifest: unknown,
+        tables: unknown
+      ) => ReturnType<typeof compile>
+
+      // Root manifest unknown keys, duplicate camelCase/snake_case keys, and non-plain objects
+      expect(() =>
+        compileUntyped({ ...validManifest, extra_root: true }, [t1])
+      ).toThrow(SpecificationError)
+      expect(() =>
+        compileUntyped({ ...validManifest, extra_root: true }, [t1])
+      ).toThrow(/extra_root/)
+      expect(() =>
+        compileUntyped({ ...validManifest, model_name: "M2" }, [t1])
+      ).toThrow(SpecificationError)
+      expect(() =>
+        compileUntyped(
+          {
+            modelName: "M",
+            sheets: [
+              {
+                name: "S1",
+                tabColor: "#111111",
+                tab_color: "#222222",
+                bands: [{ lanes: [{ tables: ["T1"] }] }],
+              },
+            ],
+          },
+          [t1]
+        )
+      ).toThrow(SpecificationError)
+      expect(() => compileUntyped(new Date(0), [t1])).toThrow(
+        SpecificationError
+      )
+
+      const compiled = compile(validManifest, [t1])
+      const recomputed = compiled.recompute({ 'T1["r1", "c1"]': 150.0 })
+      const tempDir = mkdtempSync(join(tmpdir(), "f8-strict-opts-"))
+      const savePath = join(tempDir, "nested", "out.xlsx")
+
+      try {
+        const untypedCompiled = compiled as unknown as {
+          emitWorkbook(options?: unknown): Uint8Array
+          save(path: string, options?: unknown): void
+          toMarkdown(arg1?: unknown, arg2?: unknown): string
+          precedentsOf(
+            target: string,
+            arg2?: unknown,
+            arg3?: unknown,
+            arg4?: unknown
+          ): unknown
+          dependentsOf(
+            target: string,
+            arg2?: unknown,
+            arg3?: unknown,
+            arg4?: unknown
+          ): unknown
+          formatted(
+            target: string,
+            arg2?: unknown,
+            arg3?: unknown,
+            arg4?: unknown
+          ): string
+        }
+        const untypedRecomputed = recomputed as unknown as {
+          formatted(
+            target: string,
+            arg2?: unknown,
+            arg3?: unknown,
+            arg4?: unknown
+          ): string
+        }
+
+        // emitWorkbook & save
+        for (const badEmitOpt of [
+          { bogus: true },
+          { values_only: true },
+          { omit_formula_cache: true },
+          { [Symbol("extra")]: true },
+          123,
+          null,
+          false,
+          "",
+          [],
+          new Date(0),
+        ]) {
+          expect(() => untypedCompiled.emitWorkbook(badEmitOpt)).toThrow(
+            SpecificationError
+          )
+        }
+        expect(() => untypedCompiled.save(savePath, { bogus: true })).toThrow(
+          SpecificationError
+        )
+        expect(() => untypedCompiled.save(savePath, 123)).toThrow(
+          SpecificationError
+        )
+        expect(existsSync(savePath)).toBe(false)
+
+        // CompiledModel.toMarkdown
+        for (const badMdOpt of [
+          { bogus: 1 },
+          { show_ids: false },
+          { [Symbol("extra")]: 1 },
+          123,
+          null,
+          false,
+          [],
+          new Date(0),
+          { sheets: "S1" },
+          { tables: 123 },
+          { sheets: null },
+          { showIds: "false" },
+          { showIds: null },
+        ]) {
+          expect(() => untypedCompiled.toMarkdown(badMdOpt)).toThrow(
+            SpecificationError
+          )
+        }
+        expect(() =>
+          untypedCompiled.toMarkdown("values", { detail: "layout" })
+        ).toThrow(SpecificationError)
+        expect(() =>
+          untypedCompiled.toMarkdown("values", { bogus: 1 })
+        ).toThrow(SpecificationError)
+        expect(() => untypedCompiled.toMarkdown("values", 123)).toThrow(
+          SpecificationError
+        )
+        expect(() =>
+          untypedCompiled.toMarkdown({ detail: "values" }, { showIds: false })
+        ).toThrow(SpecificationError)
+
+        // precedentsOf & dependentsOf
+        const coord = 'T1["r2", "c1"]'
+        for (const badTraceOpt of [
+          true,
+          false,
+          123,
+          null,
+          [],
+          new Date(0),
+          { recusive: true },
+          { [Symbol("recursive")]: true },
+          { recursive: "false" },
+          { recursive: 1 },
+          { recursive: null },
+        ]) {
+          expect(() =>
+            untypedCompiled.precedentsOf(coord, badTraceOpt)
+          ).toThrow(SpecificationError)
+          expect(() =>
+            untypedCompiled.precedentsOf("T1", "r2", "c1", badTraceOpt)
+          ).toThrow(SpecificationError)
+          expect(() =>
+            untypedCompiled.dependentsOf(coord, badTraceOpt)
+          ).toThrow(SpecificationError)
+          expect(() =>
+            untypedCompiled.dependentsOf("T1", "r1", "c1", badTraceOpt)
+          ).toThrow(SpecificationError)
+        }
+
+        // CompiledModel.formatted & RecomputedModel.formatted
+        for (const badFmtOpt of [
+          { units: "M" },
+          { [Symbol("unit")]: "M" },
+          { unit: 123 },
+          { unit: null },
+          123,
+          null,
+          true,
+          [],
+          new Date(0),
+        ]) {
+          expect(() =>
+            untypedCompiled.formatted('T1["r1", "c1"]', badFmtOpt)
+          ).toThrow(SpecificationError)
+          expect(() =>
+            untypedCompiled.formatted("T1", "r1", "c1", badFmtOpt)
+          ).toThrow(SpecificationError)
+          expect(() =>
+            untypedRecomputed.formatted('T1["r1", "c1"]', badFmtOpt)
+          ).toThrow(SpecificationError)
+          expect(() =>
+            untypedRecomputed.formatted("T1", "r1", "c1", badFmtOpt)
+          ).toThrow(SpecificationError)
+        }
+        expect(() => untypedCompiled.formatted("T1", "r1", "c1", "M")).toThrow(
+          SpecificationError
+        )
+        expect(() =>
+          untypedRecomputed.formatted("T1", "r1", "c1", "M")
+        ).toThrow(SpecificationError)
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true })
+        recomputed.dispose()
+        compiled.dispose()
       }
     })
   })

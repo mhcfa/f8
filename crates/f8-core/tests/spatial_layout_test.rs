@@ -4052,3 +4052,154 @@ fn test_cjk_display_width_grid_layout_spans_and_measure_header_validation() {
         "Expected GridMeasureHeaderTooWide(15.0 > 12.0), got {err:?}"
     );
 }
+
+#[test]
+fn test_pass5_missing_grid_cell_fails_fast_in_auto_and_grid_modes() {
+    use f8_core::compiler::ir::cell::{CellGrid, CellNode, CellPayload};
+    use f8_core::compiler::ir::id::CellId;
+    use f8_core::compiler::{CompilerError, ErrorDiagnostic};
+    use f8_core::model::format::Shade;
+    use f8_core::model::manifest::SheetLayoutSpec;
+
+    let theme = create_test_theme();
+
+    // 1. Conflicting row/col shades on a cell missing from CellGrid must fail fast with
+    //    LayoutError::MissingCell instead of synthesizing a fallback StyleRole.
+    let mut conflict_table = TableSpec::new("ConflictTable", "Conflict Table");
+    conflict_table
+        .columns
+        .push(ColumnSpec::descriptor("item", "Item"));
+    conflict_table.columns.push(
+        ColumnSpec::new("val")
+            .with_header("Value")
+            .with_shade(Some(Shade::Alt)),
+    );
+    conflict_table.rows.push(
+        RowSpec::new("r1")
+            .with_shade(Some(Shade::Muted))
+            .with_cell("item", "Row 1")
+            .with_cell("val", 42.0),
+    );
+
+    let missing_conflict_cell = CellId::new("ConflictTable", "r1", "val");
+    let mut partial_conflict_grid = CellGrid::new();
+    partial_conflict_grid
+        .insert(CellNode::new(
+            CellId::new("ConflictTable", "r1", "item"),
+            SheetId::from("Sheet1"),
+            CellPayload::Literal(ValueLiteral::String("Row 1".into())),
+        ))
+        .unwrap();
+
+    for layout_spec in [SheetLayoutSpec::Auto, SheetLayoutSpec::grid()] {
+        let manifest = ProjectManifest {
+            model_name: "MissingConflictCell".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: "Sheet1".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: layout_spec,
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("ConflictTable")]),
+            }],
+        };
+
+        let err = LayoutPlanner::plan(
+            &manifest,
+            std::slice::from_ref(&conflict_table),
+            &partial_conflict_grid,
+            &theme,
+            None,
+        )
+        .expect_err("missing CellNode must fail fast instead of synthesizing fallback style");
+
+        assert_eq!(
+            err,
+            LayoutError::MissingCell {
+                cell: missing_conflict_cell.clone(),
+            },
+            "expected MissingCell for layout={layout_spec:?}"
+        );
+        assert!(
+            matches!(
+                CompilerError::from(err).diagnostic(),
+                ErrorDiagnostic::SpecificationError {
+                    table: Some(ref t),
+                    ..
+                } if t == "ConflictTable"
+            ),
+            "expected SpecificationError preserving table for MissingCell"
+        );
+    }
+
+    // 2. Partial CellGrid derived from Pass 2 (missing one cell) fails fast with both
+    //    evaluated = None and evaluated = Some(&evaluated) across Auto and Grid modes.
+    let mut eval_table = TableSpec::new("EvalTable", "Eval Table");
+    eval_table
+        .columns
+        .push(ColumnSpec::descriptor("item", "Item"));
+    eval_table
+        .columns
+        .push(ColumnSpec::new("val").with_header("Value"));
+    eval_table.rows.push(
+        RowSpec::new("r1")
+            .with_cell("item", "First")
+            .with_cell("val", 10.0),
+    );
+    eval_table.rows.push(
+        RowSpec::new("r2")
+            .with_cell("item", "Second")
+            .with_cell("val", 20.0),
+    );
+
+    let missing_eval_cell = CellId::new("EvalTable", "r2", "val");
+
+    for layout_spec in [SheetLayoutSpec::Auto, SheetLayoutSpec::grid()] {
+        let manifest = ProjectManifest {
+            model_name: "MissingEvalCell".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: "Sheet1".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: layout_spec,
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("EvalTable")]),
+            }],
+        };
+
+        let (_sym, full_grid) =
+            ir::expand_workbook(&manifest, std::slice::from_ref(&eval_table)).unwrap();
+        let evaluated = Compiler::evaluate(&manifest, std::slice::from_ref(&eval_table)).unwrap();
+
+        let mut partial_grid = CellGrid::new();
+        for (id, node) in &full_grid {
+            if id != &missing_eval_cell {
+                partial_grid.insert(node.clone()).unwrap();
+            }
+        }
+
+        for eval_opt in [None, Some(&evaluated)] {
+            let err = LayoutPlanner::plan(
+                &manifest,
+                std::slice::from_ref(&eval_table),
+                &partial_grid,
+                &theme,
+                eval_opt,
+            )
+            .expect_err("partial CellGrid must fail fast with LayoutError::MissingCell");
+
+            assert_eq!(
+                err,
+                LayoutError::MissingCell {
+                    cell: missing_eval_cell.clone(),
+                },
+                "expected MissingCell for layout={layout_spec:?}, evaluated={}",
+                eval_opt.is_some()
+            );
+        }
+    }
+}

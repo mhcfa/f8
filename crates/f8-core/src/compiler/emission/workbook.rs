@@ -12,7 +12,9 @@ use super::format::{CellFormatKey, FormatCache, SpanEdge, parse_hex_color};
 use crate::compiler::eval::EvaluatedModel;
 use crate::compiler::ir::cell::{CellGrid, CellPayload};
 use crate::compiler::ir::id::CellId;
-use crate::compiler::layout::{LayoutMap, StyleRole};
+use crate::compiler::layout::{
+    HeaderCellContent, HeaderTierPosition, LayoutMap, StyleRole, resolve_header_tiers,
+};
 use crate::compiler::lowering::LoweredFormulaMap;
 use crate::model::format::SemanticStyle;
 use crate::model::id::SheetId;
@@ -28,7 +30,7 @@ use crate::value::{CellValue, normalize_zero};
 
 /// Configuration options for OpenXML workbook emission.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct EmissionOptions {
     /// When true, emits evaluated values instead of formulas (frozen audit workbook).
     pub values_only: bool,
@@ -305,128 +307,98 @@ impl WorkbookEmitter {
                 }
 
                 // Multi-Tier Column Headers
-                if let Some((header_start_row, header_end_row)) = placement.header_row_range {
-                    let total_tiers = (header_end_row - header_start_row + 1) as usize;
-                    for t in 0..total_tiers {
-                        let tier_row = header_start_row + t as u32;
-                        let is_bottom_tier = t == total_tiers - 1;
-
-                        // Step A (t == 0 Group Banners): CenterAcross contiguous runs with identical group label
-                        if t == 0 {
-                            let mut col_idx = 0;
-                            while let Some(col_spec) = table.columns.get(col_idx) {
-                                let group_opt = match col_spec {
-                                    ColumnSpec::Data(d) => d.group.as_deref(),
-                                    ColumnSpec::Gutter => None,
-                                };
-
-                                if let Some(label) = group_opt {
-                                    let start_c = col_idx;
-                                    let mut end_c = col_idx;
-                                    while let Some(next_spec) = table.columns.get(end_c + 1) {
-                                        let next_group = match next_spec {
-                                            ColumnSpec::Data(d) => d.group.as_deref(),
-                                            ColumnSpec::Gutter => None,
-                                        };
-                                        if next_group == Some(label) {
-                                            end_c += 1;
-                                        } else {
-                                            break;
+                let header_tiers = resolve_header_tiers(table, placement).ok_or_else(|| {
+                    EmissionError::MissingTable {
+                        table: table.id.clone(),
+                    }
+                })?;
+                for tier in &header_tiers {
+                    let tier_row = tier.physical_row;
+                    let emit_empty_cells = tier.position == HeaderTierPosition::Bottom
+                        || format_cache.has_col_header_fill();
+                    for cell in &tier.cells {
+                        match cell.content {
+                            HeaderCellContent::Gutter => {
+                                // Gutter column: continue header bottom border and fill across gutter
+                                if emit_empty_cells {
+                                    let fmt = match tier.position {
+                                        HeaderTierPosition::Bottom => {
+                                            format_cache.col_header_format(false)
                                         }
-                                    }
-
-                                    let &(group_start_col, _) = placement
-                                        .col_spans
-                                        .get(start_c)
-                                        .ok_or_else(|| EmissionError::MissingTable {
-                                            table: table.id.clone(),
-                                        })?;
-                                    let &(_, group_end_col) = placement
-                                        .col_spans
-                                        .get(end_c)
-                                        .ok_or_else(|| EmissionError::MissingTable {
-                                            table: table.id.clone(),
-                                        })?;
-                                    write_literal_string(
-                                        worksheet,
-                                        tier_row,
-                                        excel_col_u16(group_start_col)?,
-                                        label,
-                                        &format_cache.super_header_format(),
-                                    )?;
-                                    for phys_col in (group_start_col + 1)..=group_end_col {
+                                        HeaderTierPosition::Upper => {
+                                            format_cache.col_header_upper_format(false)
+                                        }
+                                    };
+                                    for phys_col in cell.phys_start..=cell.phys_end {
                                         worksheet.write_blank(
                                             tier_row,
                                             excel_col_u16(phys_col)?,
-                                            &format_cache.super_header_format(),
+                                            &fmt,
                                         )?;
                                     }
-
-                                    col_idx = end_c + 1;
-                                } else {
-                                    col_idx += 1;
                                 }
                             }
-                        }
-
-                        // Step B (Per-column stacked headers across all t in 0..total_tiers)
-                        for (c_idx, col_spec) in table.columns.iter().enumerate() {
-                            let &(phys_start, phys_end) = placement
-                                .col_spans
-                                .get(c_idx)
-                                .ok_or_else(|| EmissionError::MissingTable {
-                                    table: table.id.clone(),
-                                })?;
-                            let col_idx = excel_col_u16(phys_start)?;
-                            match col_spec {
-                                ColumnSpec::Gutter => {
-                                    // Gutter column: continue header bottom border and fill across gutter
-                                    if is_bottom_tier || format_cache.has_col_header_fill() {
-                                        let fmt = if is_bottom_tier {
-                                            format_cache.col_header_format(false)
-                                        } else {
-                                            format_cache.col_header_upper_format(false)
-                                        };
-                                        for phys_col in phys_start..=phys_end {
-                                            worksheet.write_blank(
-                                                tier_row,
-                                                excel_col_u16(phys_col)?,
-                                                &fmt,
-                                            )?;
-                                        }
-                                    }
+                            HeaderCellContent::GroupBannerAnchor { col: _, label } => {
+                                let super_fmt = format_cache.super_header_format();
+                                write_literal_string(
+                                    worksheet,
+                                    tier_row,
+                                    excel_col_u16(cell.phys_start)?,
+                                    label,
+                                    &super_fmt,
+                                )?;
+                                for phys_col in (cell.phys_start + 1)..=cell.phys_end {
+                                    worksheet.write_blank(
+                                        tier_row,
+                                        excel_col_u16(phys_col)?,
+                                        &super_fmt,
+                                    )?;
                                 }
-                                ColumnSpec::Data(d) => {
-                                    if t == 0 && d.group.is_some() {
-                                        continue;
-                                    }
-                                    let k_len = d.headers.len();
-                                    let first_hdr_tier = total_tiers.saturating_sub(k_len);
-                                    let is_desc = d.role.is_descriptor();
-                                    let fmt = if is_bottom_tier {
+                            }
+                            HeaderCellContent::GroupBannerContinuation { col: _ } => {
+                                let super_fmt = format_cache.super_header_format();
+                                for phys_col in cell.phys_start..=cell.phys_end {
+                                    worksheet.write_blank(
+                                        tier_row,
+                                        excel_col_u16(phys_col)?,
+                                        &super_fmt,
+                                    )?;
+                                }
+                            }
+                            HeaderCellContent::ColumnHeader { col, label } => {
+                                let is_desc = col.role.is_descriptor();
+                                let fmt = match tier.position {
+                                    HeaderTierPosition::Bottom => {
                                         format_cache.col_header_format(is_desc)
-                                    } else {
-                                        format_cache.col_header_upper_format(is_desc)
-                                    };
-
-                                    if let Some(label) =
-                                        t.checked_sub(first_hdr_tier).and_then(|k| d.headers.get(k))
-                                    {
-                                        write_literal_string(
-                                            worksheet, tier_row, col_idx, label, &fmt,
-                                        )?;
-                                    } else if is_bottom_tier || format_cache.has_col_header_fill() {
-                                        worksheet.write_blank(tier_row, col_idx, &fmt)?;
                                     }
+                                    HeaderTierPosition::Upper => {
+                                        format_cache.col_header_upper_format(is_desc)
+                                    }
+                                };
 
-                                    if is_bottom_tier || format_cache.has_col_header_fill() {
-                                        for phys_col in (phys_start + 1)..=phys_end {
-                                            worksheet.write_blank(
-                                                tier_row,
-                                                excel_col_u16(phys_col)?,
-                                                &fmt,
-                                            )?;
-                                        }
+                                if let Some(text) = label {
+                                    write_literal_string(
+                                        worksheet,
+                                        tier_row,
+                                        excel_col_u16(cell.phys_start)?,
+                                        text,
+                                        &fmt,
+                                    )?;
+                                } else if emit_empty_cells {
+                                    worksheet.write_blank(
+                                        tier_row,
+                                        excel_col_u16(cell.phys_start)?,
+                                        &fmt,
+                                    )?;
+                                }
+
+                                if emit_empty_cells {
+                                    for phys_col in (cell.phys_start + 1)..=cell.phys_end {
+                                        worksheet.write_blank(
+                                            tier_row,
+                                            excel_col_u16(phys_col)?,
+                                            &fmt,
+                                        )?;
                                     }
                                 }
                             }

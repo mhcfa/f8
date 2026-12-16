@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import zipfile
 from importlib.resources import files
 from pathlib import Path
 
 import f8
+import f8.cli as cli_module
 import pytest
 from f8._core import default_theme
 from f8.cli import GUIDE_TOPICS, main
@@ -208,6 +210,99 @@ def test_agent_init_prevents_self_copy(capsys: pytest.CaptureFixture[str]) -> No
     assert exit_code_src == 1
     captured_src = capsys.readouterr()
     assert "Destination path resolves to package resource directory" in captured_src.err
+
+
+def test_agent_init_self_copy_rejects_symlink_loops_and_src_subdirectories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Self-copy detection must not fail open on symlink loops or miss target subdirs of src."""
+    fake_pkg = tmp_path / "fake_f8"
+    fake_skill = fake_pkg / "skills" / "f8-modeling"
+    fake_skill.mkdir(parents=True)
+    (fake_skill / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+
+    def _fake_files(_pkg: str) -> Path:
+        return fake_pkg
+
+    monkeypatch.setattr(cli_module, "files", _fake_files)
+
+    # 1. Symlink loop inside pkg_root passed directly as --dest
+    dest_loop = fake_pkg / "loop"
+    dest_loop.symlink_to(dest_loop)
+    assert main(["agent", "init", "--dest", str(dest_loop)]) == 1
+    assert "Destination path resolves to package resource directory" in capsys.readouterr().err
+
+    # 2. Symlink loop at pkg_root / ".agents" (target_dir fails resolve, dest is pkg_root)
+    agents_loop = fake_pkg / ".agents"
+    agents_loop.symlink_to(agents_loop)
+    assert main(["agent", "init", "--dest", str(fake_pkg)]) == 1
+    assert "Destination path resolves to package resource directory" in capsys.readouterr().err
+
+    # 3. Symlinked alias to pkg_root combined with symlink loop child
+    pkg_alias = tmp_path / "pkg_alias"
+    pkg_alias.symlink_to(fake_pkg)
+    assert main(["agent", "init", "--dest", str(pkg_alias / "loop")]) == 1
+    assert "Destination path resolves to package resource directory" in capsys.readouterr().err
+
+    # 3b. Symlink traversal via '..' into a symlink loop inside pkg_root
+    pkg_sub = fake_pkg / "sub"
+    pkg_sub.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link_to_sub = elsewhere / "link_to_sub"
+    link_to_sub.symlink_to(pkg_sub)
+    assert main(["agent", "init", "--dest", str(link_to_sub / ".." / "loop")]) == 1
+    assert "Destination path resolves to package resource directory" in capsys.readouterr().err
+
+    # 3c. External symlink pointing directly to a symlink loop inside pkg_root
+    link_to_loop = elsewhere / "link_to_loop"
+    link_to_loop.symlink_to(dest_loop)
+    assert main(["agent", "init", "--dest", str(link_to_loop)]) == 1
+    assert "Destination path resolves to package resource directory" in capsys.readouterr().err
+
+    # 3d. External workspace whose .agents symlink points to a symlink loop inside pkg_root
+    ws_loop_agents = tmp_path / "ws_loop_agents"
+    ws_loop_agents.mkdir()
+    (ws_loop_agents / ".agents").symlink_to(dest_loop)
+    assert main(["agent", "init", "--dest", str(ws_loop_agents)]) == 1
+    assert "Destination path resolves to package resource directory" in capsys.readouterr().err
+
+    # 4. Target directory resolves to a subdirectory inside src (outside pkg_root)
+    standalone_src = tmp_path / "standalone_skill"
+    nested_src_dir = standalone_src / "nested"
+    nested_src_dir.mkdir(parents=True)
+    (standalone_src / "SKILL.md").write_text("# standalone\n", encoding="utf-8")
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / ".agents").symlink_to(nested_src_dir)
+
+    def _standalone_skill() -> Path:
+        return standalone_src
+
+    with monkeypatch.context() as mp:
+        mp.setattr(cli_module, "_get_skill_resource", _standalone_skill)
+        assert main(["agent", "init", "--dest", str(workspace)]) == 1
+        assert "Destination path resolves to package resource directory" in capsys.readouterr().err
+
+    # 5. Non-filesystem Traversable (zipimport) without .resolve scaffolds cleanly
+    archive_path = tmp_path / "pkg.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("f8/skills/f8-modeling/SKILL.md", "# zipped\n")
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        zip_pkg = zipfile.Path(zf, "f8/")
+
+        def _zip_files(_pkg: str) -> zipfile.Path:
+            return zip_pkg
+
+        with monkeypatch.context() as mp:
+            mp.setattr(cli_module, "files", _zip_files)
+            outside = tmp_path / "clean_workspace"
+            assert main(["agent", "init", "--dest", str(outside)]) == 0
+            skill_md = outside / ".agents" / "skills" / "f8-modeling" / "SKILL.md"
+            assert skill_md.read_text(encoding="utf-8") == "# zipped\n"
 
 
 def test_module_runner_subprocess_execution() -> None:

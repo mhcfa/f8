@@ -112,8 +112,11 @@ pub fn find_match_index(
     match_mode: MatchMode,
     search_mode: SearchMode,
 ) -> Result<Option<usize>, ExcelError> {
-    if let CellValue::Error(err) = lookup_val {
-        return Err(*err);
+    match lookup_val {
+        CellValue::Error(err) => return Err(*err),
+        CellValue::Empty => return Err(ExcelError::Value),
+        CellValue::Number(n) if !n.is_finite() => return Err(ExcelError::Num),
+        CellValue::Number(_) | CellValue::Text(_) | CellValue::Boolean(_) => {}
     }
 
     validate_lookup_array(slice, search_mode)?;
@@ -156,17 +159,17 @@ where
         if matches!(cell, CellValue::Empty | CellValue::Error(_)) {
             continue;
         }
-        match cell.compare_relational(lookup_val) {
-            Ok(Ordering::Equal) => return Ok(Some(i)),
-            Ok(ord) if Some(ord) == target_ord => match best_approx {
+        match cell.compare_relational(lookup_val)? {
+            Ordering::Equal => return Ok(Some(i)),
+            ord if Some(ord) == target_ord => match best_approx {
                 None => best_approx = Some((i, cell)),
                 Some((_, best_val)) => {
-                    if cell.compare_relational(best_val) == Ok(ord.reverse()) {
+                    if cell.compare_relational(best_val)? == ord.reverse() {
                         best_approx = Some((i, cell));
                     }
                 }
             },
-            Ok(_) | Err(_) => {}
+            Ordering::Less | Ordering::Greater => {}
         }
     }
 
@@ -664,5 +667,125 @@ mod tests {
     fn test_strict_modes() {
         assert_eq!(MatchMode::from_mode_int(2), Err(ExcelError::Value));
         assert_eq!(SearchMode::from_mode_int(99), Err(ExcelError::Value));
+    }
+
+    #[test]
+    fn test_find_match_index_validates_lookup_val_on_empty_and_sparse_slices() {
+        let all_match_modes = [
+            MatchMode::Exact,
+            MatchMode::ExactOrNextSmaller,
+            MatchMode::ExactOrNextLarger,
+        ];
+        let all_search_modes = [
+            SearchMode::FirstToLast,
+            SearchMode::LastToFirst,
+            SearchMode::BinaryAscending,
+            SearchMode::BinaryDescending,
+        ];
+
+        for match_mode in all_match_modes {
+            for search_mode in all_search_modes {
+                assert_eq!(
+                    find_match_index(&CellValue::Empty, &[], match_mode, search_mode),
+                    Err(ExcelError::Value),
+                    "Empty lookup_val on empty slice: match={match_mode:?} search={search_mode:?}"
+                );
+                for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    assert_eq!(
+                        find_match_index(
+                            &CellValue::Number(non_finite),
+                            &[],
+                            match_mode,
+                            search_mode
+                        ),
+                        Err(ExcelError::Num),
+                        "non-finite {non_finite} lookup_val on empty slice: match={match_mode:?} search={search_mode:?}"
+                    );
+                }
+                assert_eq!(
+                    find_match_index(
+                        &CellValue::Error(ExcelError::Div0),
+                        &[],
+                        match_mode,
+                        search_mode
+                    ),
+                    Err(ExcelError::Div0),
+                    "Error lookup_val on empty slice: match={match_mode:?} search={search_mode:?}"
+                );
+            }
+        }
+
+        // Sparse all-Empty slice under linear search also rejects invalid lookup_val
+        let only_empty = [CellValue::Empty];
+        for search_mode in [SearchMode::FirstToLast, SearchMode::LastToFirst] {
+            assert_eq!(
+                find_match_index(
+                    &CellValue::Empty,
+                    &only_empty,
+                    MatchMode::Exact,
+                    search_mode
+                ),
+                Err(ExcelError::Value)
+            );
+            assert_eq!(
+                find_match_index(
+                    &CellValue::Number(f64::NAN),
+                    &only_empty,
+                    MatchMode::Exact,
+                    search_mode
+                ),
+                Err(ExcelError::Num)
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_linear_propagates_compare_relational_errors() {
+        let all_match_modes = [
+            MatchMode::Exact,
+            MatchMode::ExactOrNextSmaller,
+            MatchMode::ExactOrNextLarger,
+        ];
+        let linear_modes = [SearchMode::FirstToLast, SearchMode::LastToFirst];
+
+        // Non-finite slice elements propagate #NUM! across all linear match/search modes
+        for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let items = [CellValue::Number(non_finite)];
+            for match_mode in all_match_modes {
+                for search_mode in linear_modes {
+                    assert_eq!(
+                        find_match_index(&CellValue::Number(10.0), &items, match_mode, search_mode),
+                        Err(ExcelError::Num),
+                        "non-finite {non_finite} slice element: match={match_mode:?} search={search_mode:?}"
+                    );
+                }
+            }
+        }
+
+        // Cross-type slice elements propagate #VALUE! across all linear match/search modes
+        let cross_type_items = [CellValue::Number(5.0), CellValue::Text("bad".into())];
+        for match_mode in all_match_modes {
+            for search_mode in linear_modes {
+                assert_eq!(
+                    find_match_index(
+                        &CellValue::Number(10.0),
+                        &cross_type_items,
+                        match_mode,
+                        search_mode
+                    ),
+                    Err(ExcelError::Value),
+                    "cross-type slice element: match={match_mode:?} search={search_mode:?}"
+                );
+            }
+        }
+
+        // Direct find_linear call with Empty lookup_val propagates #VALUE! rather than swallowing
+        let nums = [CellValue::Number(10.0)];
+        for match_mode in all_match_modes {
+            assert_eq!(
+                find_linear(&CellValue::Empty, &nums, 0..nums.len(), match_mode),
+                Err(ExcelError::Value)
+            );
+        }
     }
 }

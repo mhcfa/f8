@@ -17,7 +17,7 @@ pub use compiled::{
     DependencyNode, DependencyTree, InspectionError, ModelMarkdownDetail, ModelMarkdownOptions,
     ModelSummary, RecomputedModel, RowInspection, SheetCellInspection, SheetCellKind,
     SheetInspection, SheetRowInspection, SheetSummary, TableCellInfo, TableInspection,
-    TableSummary, apply_unit_suffix, parse_coordinate_tokens,
+    TableSummary, parse_coordinate_tokens,
 };
 pub use emission::{
     CellFormatKey, EmissionError, EmissionOptions, FormatCache, SpanEdge, WorkbookEmitter,

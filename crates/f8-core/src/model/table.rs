@@ -1,10 +1,11 @@
 use std::fmt;
+use std::marker::PhantomData;
 
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 
 use super::error::ModelError;
-use super::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
+use super::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION, SemanticStyle, Shade};
 use super::id::{ColId, RowId, TableId};
 use crate::expr::parser::is_unsigned_sci_word;
 
@@ -49,11 +50,30 @@ impl AxisRole {
 }
 
 /// Column definition within a table specification: either a calculable data column or a blank spacing gutter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ColumnSpec {
     Data(DataColumnSpec),
     Gutter,
+}
+
+impl<'de> Deserialize<'de> for ColumnSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum ColumnSpecDe {
+            Data(DataColumnSpec),
+            Gutter {},
+        }
+
+        match ColumnSpecDe::deserialize(deserializer)? {
+            ColumnSpecDe::Data(d) => Ok(Self::Data(d)),
+            ColumnSpecDe::Gutter {} => Ok(Self::Gutter),
+        }
+    }
 }
 
 impl ColumnSpec {
@@ -209,6 +229,7 @@ impl From<DataColumnSpec> for ColumnSpec {
 
 /// Calculable data column definition within a table specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DataColumnSpec {
     pub id: ColId,
     #[serde(default)]
@@ -404,6 +425,14 @@ impl<'de> Deserialize<'de> for ValueLiteral {
                 Ok(ValueLiteral::Number(v as f64))
             }
 
+            fn visit_i128<E: serde::de::Error>(self, v: i128) -> Result<Self::Value, E> {
+                Ok(ValueLiteral::Number(v as f64))
+            }
+
+            fn visit_u128<E: serde::de::Error>(self, v: u128) -> Result<Self::Value, E> {
+                Ok(ValueLiteral::Number(v as f64))
+            }
+
             fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
                 Ok(ValueLiteral::Number(v))
             }
@@ -483,11 +512,82 @@ pub struct DetailedCellInput {
 }
 
 /// Cell input definition: raw literal, formula expression, or detailed override.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum CellInput {
     Literal(ValueLiteral),
     Detailed(DetailedCellInput),
+}
+
+impl<'de> Deserialize<'de> for CellInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct CellInputVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for CellInputVisitor {
+            type Value = CellInput;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(
+                    "a literal value (number, string, boolean, or null) or a detailed cell map",
+                )
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::Boolean(v)))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::Number(v as f64)))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::Number(v as f64)))
+            }
+
+            fn visit_i128<E: serde::de::Error>(self, v: i128) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::Number(v as f64)))
+            }
+
+            fn visit_u128<E: serde::de::Error>(self, v: u128) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::Number(v as f64)))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::Number(v)))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::String(v.to_string())))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::String(v)))
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::Null))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(CellInput::Literal(ValueLiteral::Null))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let detailed = DetailedCellInput::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(CellInput::Detailed(detailed))
+            }
+        }
+
+        deserializer.deserialize_any(CellInputVisitor)
+    }
 }
 
 impl CellInput {
@@ -643,12 +743,329 @@ impl From<bool> for CellInput {
 }
 
 /// Row definition within a table specification: calculable data row, visual section header, or blank spacing gutter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RowSpec {
     Data(DataRowSpec),
     SectionHeader(SectionHeaderRowSpec),
     Gutter,
+}
+
+impl<'de> Deserialize<'de> for RowSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        enum RowKind {
+            Data,
+            SectionHeader,
+            Gutter,
+        }
+
+        // Strict lossless buffer for row entries, preserving i128/u128 while enforcing
+        // uniform key-order symmetry and strict string map keys across all row variants
+        // (Serde's internal ContentVisitor used by `#[serde(tag = "kind")]` rejects 128-bit ints).
+        enum BufferedValue {
+            Bool(bool),
+            I64(i64),
+            U64(u64),
+            I128(i128),
+            U128(u128),
+            F64(f64),
+            String(String),
+            Unit,
+            Seq(Vec<BufferedValue>),
+            Map(Vec<(String, BufferedValue)>),
+        }
+
+        impl<'de> Deserialize<'de> for BufferedValue {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                struct BufferedVisitor;
+
+                impl<'de> serde::de::Visitor<'de> for BufferedVisitor {
+                    type Value = BufferedValue;
+
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str("any row field value")
+                    }
+
+                    fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::Bool(v))
+                    }
+
+                    fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::I64(v))
+                    }
+
+                    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::U64(v))
+                    }
+
+                    fn visit_i128<E: serde::de::Error>(self, v: i128) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::I128(v))
+                    }
+
+                    fn visit_u128<E: serde::de::Error>(self, v: u128) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::U128(v))
+                    }
+
+                    fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::F64(v))
+                    }
+
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::String(v.to_string()))
+                    }
+
+                    fn visit_string<E: serde::de::Error>(
+                        self,
+                        v: String,
+                    ) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::String(v))
+                    }
+
+                    fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::Unit)
+                    }
+
+                    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                        Ok(BufferedValue::Unit)
+                    }
+
+                    fn visit_some<D3>(self, deserializer: D3) -> Result<Self::Value, D3::Error>
+                    where
+                        D3: serde::Deserializer<'de>,
+                    {
+                        BufferedValue::deserialize(deserializer)
+                    }
+
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                        while let Some(elem) = seq.next_element()? {
+                            items.push(elem);
+                        }
+                        Ok(BufferedValue::Seq(items))
+                    }
+
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                        while let Some((key, value)) = map.next_entry::<String, BufferedValue>()? {
+                            entries.push((key, value));
+                        }
+                        Ok(BufferedValue::Map(entries))
+                    }
+                }
+
+                deserializer.deserialize_any(BufferedVisitor)
+            }
+        }
+
+        struct BufferedDeserializer<E> {
+            value: BufferedValue,
+            _error: PhantomData<E>,
+        }
+
+        impl<E> BufferedDeserializer<E> {
+            fn new(value: BufferedValue) -> Self {
+                Self {
+                    value,
+                    _error: PhantomData,
+                }
+            }
+        }
+
+        impl<'de, E: serde::de::Error> serde::de::IntoDeserializer<'de, E> for BufferedDeserializer<E> {
+            type Deserializer = Self;
+
+            fn into_deserializer(self) -> Self::Deserializer {
+                self
+            }
+        }
+
+        impl<'de, E: serde::de::Error> serde::Deserializer<'de> for BufferedDeserializer<E> {
+            type Error = E;
+
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                match self.value {
+                    BufferedValue::Bool(v) => visitor.visit_bool(v),
+                    BufferedValue::I64(v) => visitor.visit_i64(v),
+                    BufferedValue::U64(v) => visitor.visit_u64(v),
+                    BufferedValue::I128(v) => visitor.visit_i128(v),
+                    BufferedValue::U128(v) => visitor.visit_u128(v),
+                    BufferedValue::F64(v) => visitor.visit_f64(v),
+                    BufferedValue::String(v) => visitor.visit_string(v),
+                    BufferedValue::Unit => visitor.visit_unit(),
+                    BufferedValue::Seq(items) => {
+                        let iter = items.into_iter().map(Self::new);
+                        serde::de::value::SeqDeserializer::new(iter).deserialize_any(visitor)
+                    }
+                    BufferedValue::Map(entries) => {
+                        let iter = entries.into_iter().map(|(k, v)| (k, Self::new(v)));
+                        serde::de::value::MapDeserializer::new(iter).deserialize_any(visitor)
+                    }
+                }
+            }
+
+            fn deserialize_option<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                match self.value {
+                    BufferedValue::Unit => visitor.visit_none(),
+                    other @ (BufferedValue::Bool(_)
+                    | BufferedValue::I64(_)
+                    | BufferedValue::U64(_)
+                    | BufferedValue::I128(_)
+                    | BufferedValue::U128(_)
+                    | BufferedValue::F64(_)
+                    | BufferedValue::String(_)
+                    | BufferedValue::Seq(_)
+                    | BufferedValue::Map(_)) => visitor.visit_some(Self::new(other)),
+                }
+            }
+
+            fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
+                self,
+                _name: &'static str,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_newtype_struct(self)
+            }
+
+            fn deserialize_enum<V: serde::de::Visitor<'de>>(
+                self,
+                _name: &'static str,
+                _variants: &'static [&'static str],
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                match self.value {
+                    BufferedValue::String(variant) => {
+                        visitor.visit_enum(serde::de::IntoDeserializer::into_deserializer(variant))
+                    }
+                    BufferedValue::Map(entries) => {
+                        let mut iter = entries.into_iter();
+                        let Some((variant, value)) = iter.next() else {
+                            return Err(serde::de::Error::invalid_value(
+                                serde::de::Unexpected::Map,
+                                &"map with a single key",
+                            ));
+                        };
+                        if iter.next().is_some() {
+                            return Err(serde::de::Error::invalid_value(
+                                serde::de::Unexpected::Map,
+                                &"map with a single key",
+                            ));
+                        }
+                        visitor.visit_enum(serde::de::value::MapAccessDeserializer::new(
+                            serde::de::value::MapDeserializer::new(std::iter::once((
+                                variant,
+                                Self::new(value),
+                            ))),
+                        ))
+                    }
+                    other @ (BufferedValue::Bool(_)
+                    | BufferedValue::I64(_)
+                    | BufferedValue::U64(_)
+                    | BufferedValue::I128(_)
+                    | BufferedValue::U128(_)
+                    | BufferedValue::F64(_)
+                    | BufferedValue::Unit
+                    | BufferedValue::Seq(_)) => Self::new(other).deserialize_any(visitor),
+                }
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
+                identifier ignored_any
+            }
+        }
+
+        struct RowSpecVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RowSpecVisitor {
+            type Value = RowSpec;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a row specification map with a 'kind' tag")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entries: Vec<(String, BufferedValue)> =
+                    Vec::with_capacity(map.size_hint().unwrap_or(0));
+                let mut kind: Option<RowKind> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "kind" {
+                        if kind.is_some() {
+                            return Err(serde::de::Error::duplicate_field("kind"));
+                        }
+                        let raw_kind = map.next_value::<String>()?;
+                        kind = Some(match raw_kind.as_str() {
+                            "data" => RowKind::Data,
+                            "section_header" => RowKind::SectionHeader,
+                            "gutter" => RowKind::Gutter,
+                            other => {
+                                return Err(serde::de::Error::unknown_variant(
+                                    other,
+                                    &["data", "section_header", "gutter"],
+                                ));
+                            }
+                        });
+                        continue;
+                    }
+                    let value = map.next_value::<BufferedValue>()?;
+                    entries.push((key, value));
+                }
+
+                let Some(kind) = kind else {
+                    return Err(serde::de::Error::missing_field("kind"));
+                };
+
+                match kind {
+                    RowKind::Data => {
+                        let iter = entries
+                            .into_iter()
+                            .map(|(k, v)| (k, BufferedDeserializer::<A::Error>::new(v)));
+                        DataRowSpec::deserialize(serde::de::value::MapDeserializer::new(iter))
+                            .map(RowSpec::Data)
+                    }
+                    RowKind::SectionHeader => {
+                        let iter = entries
+                            .into_iter()
+                            .map(|(k, v)| (k, BufferedDeserializer::<A::Error>::new(v)));
+                        SectionHeaderRowSpec::deserialize(serde::de::value::MapDeserializer::new(
+                            iter,
+                        ))
+                        .map(RowSpec::SectionHeader)
+                    }
+                    RowKind::Gutter => {
+                        if let Some((extra_key, _)) = entries.into_iter().next() {
+                            return Err(serde::de::Error::unknown_field(&extra_key, &["kind"]));
+                        }
+                        Ok(RowSpec::Gutter)
+                    }
+                }
+            }
+        }
+
+        deserializer.deserialize_map(RowSpecVisitor)
+    }
 }
 
 impl RowSpec {
@@ -762,6 +1179,7 @@ impl From<SectionHeaderRowSpec> for RowSpec {
 
 /// Calculable data row definition within a table specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DataRowSpec {
     pub id: RowId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -855,6 +1273,7 @@ impl DataRowSpec {
 
 /// Visual section header row specification without calculable cells.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SectionHeaderRowSpec {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1042,13 +1461,13 @@ impl TableSpec {
             }
 
             if let Some(decimals) = data_col.decimals
-                && decimals > 14
+                && decimals > MAX_DECIMAL_PRECISION
             {
                 return Err(ModelError::PrecisionOutOfBounds {
                     table: self.id.clone(),
                     context: format!("column '{}'", data_col.id),
                     decimals,
-                    max: 14,
+                    max: MAX_DECIMAL_PRECISION,
                 });
             }
 
@@ -1105,13 +1524,13 @@ impl TableSpec {
             }
 
             if let Some(decimals) = data_row.decimals
-                && decimals > 14
+                && decimals > MAX_DECIMAL_PRECISION
             {
                 return Err(ModelError::PrecisionOutOfBounds {
                     table: self.id.clone(),
                     context: format!("row '{}'", data_row.id),
                     decimals,
-                    max: 14,
+                    max: MAX_DECIMAL_PRECISION,
                 });
             }
 
@@ -1206,13 +1625,13 @@ impl TableSpec {
                         });
                     }
                     if let Some(decimals) = d.decimals
-                        && decimals > 14
+                        && decimals > MAX_DECIMAL_PRECISION
                     {
                         return Err(ModelError::PrecisionOutOfBounds {
                             table: self.id.clone(),
                             context: format!("row '{}', column '{}' cell", data_row.id, col_id),
                             decimals,
-                            max: 14,
+                            max: MAX_DECIMAL_PRECISION,
                         });
                     }
                     if let (Some(format), Some(currency)) = (d.format, d.currency)

@@ -1,6 +1,8 @@
+import { SpecificationError } from "./errors.js"
 import type {
   CellScalarValue,
   ColumnInspection,
+  FormatDefaults,
   FormattedOptions,
   RowInspection,
   SplitDict,
@@ -10,22 +12,71 @@ import type {
   TableOrient,
   TableViewMode,
 } from "./types.js"
+import {
+  describeValueKind,
+  isPlainObject,
+  parseFormattedOptions,
+  validateOptionObject,
+} from "./validation.js"
+import { formatCellValue } from "./wasm.js"
 
-const EXCEL_ERROR_MAP: Readonly<Record<string, string>> = {
-  Div0: "#DIV/0!",
-  Value: "#VALUE!",
-  Ref: "#REF!",
-  Num: "#NUM!",
-  Na: "#N/A",
-  Name: "#NAME?",
+const ALLOWED_TABLE_MARKDOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "view",
+  "rows",
+  "cols",
+  "includeSectionHeaders",
+  "showIds",
+  "compact",
+])
+
+const ALLOWED_TABLE_MARKDOWN_OPTION_KEYS_WITHOUT_VIEW: ReadonlySet<string> =
+  new Set(["rows", "cols", "includeSectionHeaders", "showIds", "compact"])
+
+function parseOptionalStringArray(
+  value: unknown,
+  optionName: "rows" | "cols",
+  itemLabel: string
+): readonly string[] | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(value)) {
+    const msg = `Invalid toMarkdown option '${optionName}': expected an array of ${itemLabel}`
+    throw new SpecificationError(msg, null, msg)
+  }
+  const result: string[] = []
+  for (let i = 0; i < value.length; i++) {
+    const item: unknown = value[i]
+    if (typeof item !== "string") {
+      const msg = `Invalid toMarkdown option '${optionName}': expected an array of ${itemLabel}`
+      throw new SpecificationError(msg, null, msg)
+    }
+    result.push(item)
+  }
+  return result
 }
 
+const EXCEL_ERROR_MAP: ReadonlyMap<string, string> = new Map([
+  ["Div0", "#DIV/0!"],
+  ["Value", "#VALUE!"],
+  ["Ref", "#REF!"],
+  ["Num", "#NUM!"],
+  ["Na", "#N/A"],
+  ["Name", "#NAME?"],
+])
+
+/**
+ * Unboxes a Serde-tagged or raw cell value into an idiomatic scalar.
+ *
+ * Matches exact `"Empty"` (Rust Serde `CellValue::Empty`) and tagged plain objects; returns
+ * `null` for unrecognized values or invalid numeric payloads.
+ */
 export function unboxCellValue(val: unknown): CellScalarValue {
   if (val === null || val === undefined) {
     return null
   }
   if (typeof val === "string") {
-    if (val.toLowerCase() === "empty") {
+    if (val === "Empty") {
       return null
     }
     return val
@@ -36,17 +87,16 @@ export function unboxCellValue(val: unknown): CellScalarValue {
   if (typeof val === "number") {
     return val
   }
-  if (typeof val === "object") {
-    const mapping = val as Record<string, unknown>
-    if ("Number" in mapping) {
-      const num = mapping.Number
+  if (isPlainObject(val)) {
+    if ("Number" in val) {
+      const num = val.Number
       if (typeof num === "number") {
         return num
       }
       return null
     }
-    if ("Text" in mapping) {
-      const text = mapping.Text
+    if ("Text" in val) {
+      const text = val.Text
       if (typeof text === "string") {
         return text
       }
@@ -55,35 +105,22 @@ export function unboxCellValue(val: unknown): CellScalarValue {
       }
       return ""
     }
-    if ("Boolean" in mapping) {
-      return Boolean(mapping.Boolean)
+    if ("Boolean" in val) {
+      return Boolean(val.Boolean)
     }
-    if ("Empty" in mapping) {
+    if ("Empty" in val) {
       return null
     }
-    if ("Error" in mapping) {
-      const err = mapping.Error
+    if ("Error" in val) {
+      const err = val.Error
       if (typeof err === "string") {
-        return EXCEL_ERROR_MAP[err] ?? `#${err}!`
+        return EXCEL_ERROR_MAP.get(err) ?? `#${err}!`
       }
       return "#ERROR!"
     }
     return null
   }
-  if (typeof val === "bigint") {
-    return String(val)
-  }
   return null
-}
-
-export function formatWithUnit(formatted: string, unit = ""): string {
-  if (!formatted || !unit) {
-    return formatted
-  }
-  if (formatted.endsWith(")")) {
-    return `${formatted.slice(0, -1)}${unit})`
-  }
-  return `${formatted}${unit}`
 }
 
 function escapeMarkdownCell(text: string): string {
@@ -102,6 +139,7 @@ interface RenderColumn {
 
 export class TableAuditor {
   readonly #raw: TableInspection
+  readonly #formatDefaults: FormatDefaults | null
   readonly #id: string
   readonly #title: string
   readonly #subtitles: readonly string[]
@@ -114,6 +152,7 @@ export class TableAuditor {
 
   constructor(raw: TableInspection) {
     this.#raw = raw
+    this.#formatDefaults = raw.formatDefaults ?? null
     this.#id = raw.tableId
     this.#title = raw.title
     this.#subtitles = [...(raw.subtitles ?? [])]
@@ -221,13 +260,23 @@ export class TableAuditor {
   }
 
   formatted(row: string, col: string, options?: FormattedOptions): string {
+    const unit = parseFormattedOptions(options)
     const cellInfo = this.cell(row, col)
-    let valStr = cellInfo.formattedValue
-    if (valStr === null || valStr === undefined) {
-      const rawVal = unboxCellValue(cellInfo.value)
-      valStr = rawVal !== null ? String(rawVal) : ""
+    if (
+      !unit &&
+      cellInfo.formattedValue !== null &&
+      cellInfo.formattedValue !== undefined
+    ) {
+      return cellInfo.formattedValue
     }
-    return formatWithUnit(valStr, options?.unit)
+    return formatCellValue({
+      value: cellInfo.value,
+      format: cellInfo.format,
+      decimals: cellInfo.decimals,
+      currency: cellInfo.currency,
+      unit,
+      formatDefaults: this.#formatDefaults,
+    })
   }
 
   rowValues(row: string, cols?: readonly string[]): CellScalarValue[] {
@@ -352,15 +401,28 @@ export class TableAuditor {
     arg1?: TableViewMode | TableMarkdownOptions,
     arg2?: Omit<TableMarkdownOptions, "view">
   ): string {
-    let view: TableViewMode
-    let opts: Omit<TableMarkdownOptions, "view"> | undefined
+    let view: unknown
+    let opts: Readonly<Record<string, unknown>> | undefined
 
     if (typeof arg1 === "string") {
       view = arg1
-      opts = arg2
+      opts = validateOptionObject(
+        arg2,
+        "toMarkdown(view, options)",
+        ALLOWED_TABLE_MARKDOWN_OPTION_KEYS_WITHOUT_VIEW
+      )
     } else {
-      opts = arg1
-      view = arg1?.view ?? "values"
+      if (arg2 !== undefined) {
+        const msg =
+          "Unexpected second argument to toMarkdown(): pass options as a single object or pass a view mode string first"
+        throw new SpecificationError(msg, null, msg)
+      }
+      opts = validateOptionObject(
+        arg1,
+        "toMarkdown options",
+        ALLOWED_TABLE_MARKDOWN_OPTION_KEYS
+      )
+      view = opts?.view === undefined ? "values" : opts.view
     }
 
     if (
@@ -374,11 +436,39 @@ export class TableAuditor {
       )
     }
 
-    const rows = opts?.rows
-    const cols = opts?.cols
-    const includeSectionHeaders = opts?.includeSectionHeaders
-    const showIds = opts?.showIds ?? false
-    const compact = opts?.compact ?? false
+    const rows = parseOptionalStringArray(opts?.rows, "rows", "row ID strings")
+    const cols = parseOptionalStringArray(
+      opts?.cols,
+      "cols",
+      "column ID strings"
+    )
+
+    let includeSectionHeaders: boolean | undefined
+    if (opts?.includeSectionHeaders !== undefined) {
+      if (typeof opts.includeSectionHeaders !== "boolean") {
+        const msg = `Invalid toMarkdown option 'includeSectionHeaders' of type '${describeValueKind(opts.includeSectionHeaders)}': expected a boolean`
+        throw new SpecificationError(msg, null, msg)
+      }
+      includeSectionHeaders = opts.includeSectionHeaders
+    }
+
+    let showIds = false
+    if (opts?.showIds !== undefined) {
+      if (typeof opts.showIds !== "boolean") {
+        const msg = `Invalid toMarkdown option 'showIds' of type '${describeValueKind(opts.showIds)}': expected a boolean`
+        throw new SpecificationError(msg, null, msg)
+      }
+      showIds = opts.showIds
+    }
+
+    let compact = false
+    if (opts?.compact !== undefined) {
+      if (typeof opts.compact !== "boolean") {
+        const msg = `Invalid toMarkdown option 'compact' of type '${describeValueKind(opts.compact)}': expected a boolean`
+        throw new SpecificationError(msg, null, msg)
+      }
+      compact = opts.compact
+    }
 
     const nonGutterCols: ColumnInspection[] = (this.#raw.columns ?? []).filter(
       (c) => !c.isGutter

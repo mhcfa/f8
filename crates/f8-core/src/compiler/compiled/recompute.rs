@@ -124,8 +124,22 @@ impl RecomputedModel {
         row: &RowId,
         col: &ColId,
     ) -> Result<String, InspectionError> {
+        self.cell_formatted_with_unit(table, row, col, None)
+    }
+
+    /// Returns the formatted display string for an individual cell with an optional numeric unit suffix.
+    ///
+    /// # Errors
+    /// Returns [`InspectionError::CellNotFound`] if the cell coordinate does not exist.
+    pub fn cell_formatted_with_unit(
+        &self,
+        table: &TableId,
+        row: &RowId,
+        col: &ColId,
+        unit: Option<&str>,
+    ) -> Result<String, InspectionError> {
         self.base
-            .cell_formatted_with(table, row, col, self.value_lookup())
+            .cell_formatted_with(table, row, col, unit, self.value_lookup())
     }
 
     /// Returns all active runtime Excel domain errors in deterministic canonical

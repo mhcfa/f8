@@ -11,7 +11,7 @@ pub use compiler::{
     SheetRowInspection, TableCellInfo, TableInspection, col_to_excel_col,
 };
 pub use model::{
-    BandSpec, HeaderFooterSpec, LaneSpec, PageOrientation, PaperSize, PrintFitMode,
+    BandSpec, FormatDefaults, HeaderFooterSpec, LaneSpec, PageOrientation, PaperSize, PrintFitMode,
     SheetLayoutSpec, SheetPrintSpec,
 };
-pub use value::{format_accounting_number, format_cell_value};
+pub use value::{format_accounting_number, format_cell_value, format_cell_value_with_unit};

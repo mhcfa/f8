@@ -316,20 +316,22 @@ impl FunctionRegistry {
 
         for (idx, call_arg) in args.iter().enumerate() {
             let param = resolve_parameter(func, idx)?;
-            match (param.kind, call_arg) {
-                (_, CallArg::Omitted) => {
+            let arg_expr = match call_arg {
+                CallArg::Expr(expr) => expr,
+                CallArg::Omitted => {
                     shapes.push(None);
                     resolved_refs.push(None);
+                    continue;
                 }
-                (
-                    ParamKind::Range | ParamKind::ScalarOrRange,
-                    CallArg::Expr(Expr::Reference(table_ref)),
-                ) => {
+            };
+
+            match (param.kind, arg_expr) {
+                (ParamKind::Range | ParamKind::ScalarOrRange, Expr::Reference(table_ref)) => {
                     let resolved = resolve_ref(table_ref).map_err(StageAError::Resolve)?;
                     shapes.push(resolved.as_ref().map(|r| (r.rows, r.cols)));
                     resolved_refs.push(resolved);
                 }
-                (ParamKind::Scalar, CallArg::Expr(Expr::Reference(table_ref))) => {
+                (ParamKind::Scalar | ParamKind::Lazy, Expr::Reference(table_ref)) => {
                     let resolved = resolve_ref(table_ref).map_err(StageAError::Resolve)?;
                     if table_ref.is_slice() {
                         let (rows, cols) = resolved.as_ref().map_or((0, 0), |r| (r.rows, r.cols));
@@ -351,12 +353,10 @@ impl FunctionRegistry {
                 }
                 (
                     ParamKind::Range,
-                    CallArg::Expr(
-                        Expr::Literal(_)
-                        | Expr::Unary { .. }
-                        | Expr::Binary { .. }
-                        | Expr::FunctionCall { .. },
-                    ),
+                    Expr::Literal(_)
+                    | Expr::Unary { .. }
+                    | Expr::Binary { .. }
+                    | Expr::FunctionCall { .. },
                 ) => {
                     return Err(StageAError::Function(FunctionError::InvalidArgumentKind {
                         function: func.name(),
@@ -365,15 +365,12 @@ impl FunctionRegistry {
                     }));
                 }
                 (
-                    ParamKind::ScalarOrRange | ParamKind::Scalar,
-                    CallArg::Expr(
-                        Expr::Literal(_)
-                        | Expr::Unary { .. }
-                        | Expr::Binary { .. }
-                        | Expr::FunctionCall { .. },
-                    ),
-                )
-                | (ParamKind::Lazy, CallArg::Expr(_)) => {
+                    ParamKind::ScalarOrRange | ParamKind::Scalar | ParamKind::Lazy,
+                    Expr::Literal(_)
+                    | Expr::Unary { .. }
+                    | Expr::Binary { .. }
+                    | Expr::FunctionCall { .. },
+                ) => {
                     shapes.push(Some((1, 1)));
                     resolved_refs.push(None);
                 }
@@ -394,29 +391,41 @@ impl FunctionRegistry {
     where
         F: FnMut(&TableRef) -> Result<Option<StaticRef>, E>,
     {
-        let Some(CallArg::Expr(arg_expr)) = args.get(idx) else {
-            return Ok(None);
+        let arg_expr = match args.get(idx) {
+            Some(CallArg::Expr(expr)) => expr,
+            Some(CallArg::Omitted) | None => return Ok(None),
         };
         let param = resolve_parameter(func, idx)?;
         let position = idx + 1;
-        if let Expr::Reference(_) = arg_expr {
-            let vt_opt = resolved_refs
-                .get(idx)
-                .and_then(Option::as_ref)
-                .and_then(|res| res.elem_types.first().copied().flatten());
-            if let Some(found) = vt_opt {
-                check_param_value_type(found, func.name(), param.name, position, param.param_type)?;
+        match arg_expr {
+            Expr::Reference(_) => {
+                let vt_opt = resolved_refs
+                    .get(idx)
+                    .and_then(Option::as_ref)
+                    .and_then(|res| res.elem_types.first().copied().flatten());
+                if let Some(found) = vt_opt {
+                    check_param_value_type(
+                        found,
+                        func.name(),
+                        param.name,
+                        position,
+                        param.param_type,
+                    )?;
+                }
+                Ok(vt_opt)
             }
-            return Ok(vt_opt);
+            Expr::Literal(_)
+            | Expr::Unary { .. }
+            | Expr::Binary { .. }
+            | Expr::FunctionCall { .. } => self.synth_and_check_param(
+                arg_expr,
+                func.name(),
+                param.name,
+                position,
+                param.param_type,
+                resolve_ref,
+            ),
         }
-        self.synth_and_check_param(
-            arg_expr,
-            func.name(),
-            param.name,
-            position,
-            param.param_type,
-            resolve_ref,
-        )
     }
 
     fn synth_positional_call<E, F>(
@@ -438,32 +447,24 @@ impl FunctionRegistry {
         }
 
         // Pass C: Declarative `RolePolicy::MeasureOnly` runs before element `ParamType` checks.
-        for (idx, res_opt) in resolved_refs.iter().enumerate() {
-            let param = resolve_parameter(func, idx)?;
-            if param.role_policy == RolePolicy::MeasureOnly
-                && let Some(res) = res_opt
-                && res.axis_role == AxisRole::Descriptor
-            {
-                return Err(StageAError::Function(
-                    FunctionError::DescriptorReferenceNotAllowed {
-                        function: func.name(),
-                        param: param.name,
-                        position: idx + 1,
-                    },
-                ));
-            }
-        }
+        validate_role_policies(func, &resolved_refs)?;
 
         // Pass D: Per-argument value-type and subtree validation.
         for (idx, call_arg) in args.iter().enumerate() {
             let param = resolve_parameter(func, idx)?;
             let position = idx + 1;
-            let CallArg::Expr(arg_expr) = call_arg else {
-                continue;
+            let arg_expr = match call_arg {
+                CallArg::Expr(expr) => expr,
+                CallArg::Omitted => continue,
             };
             match (param.kind, arg_expr) {
-                (ParamKind::Range, _)
-                | (ParamKind::ScalarOrRange | ParamKind::Scalar, Expr::Reference(_)) => {
+                (
+                    ParamKind::Range
+                    | ParamKind::ScalarOrRange
+                    | ParamKind::Scalar
+                    | ParamKind::Lazy,
+                    Expr::Reference(_),
+                ) => {
                     if let Some(res) = resolved_refs.get(idx).and_then(Option::as_ref) {
                         validate_static_range_elem_types(
                             res,
@@ -475,13 +476,25 @@ impl FunctionRegistry {
                     }
                 }
                 (
-                    ParamKind::ScalarOrRange | ParamKind::Scalar,
+                    ParamKind::Range,
                     Expr::Literal(_)
                     | Expr::Unary { .. }
                     | Expr::Binary { .. }
                     | Expr::FunctionCall { .. },
-                )
-                | (ParamKind::Lazy, _) => {
+                ) => {
+                    return Err(StageAError::Function(FunctionError::InvalidArgumentKind {
+                        function: func.name(),
+                        expected: "range",
+                        found: "scalar",
+                    }));
+                }
+                (
+                    ParamKind::ScalarOrRange | ParamKind::Scalar | ParamKind::Lazy,
+                    Expr::Literal(_)
+                    | Expr::Unary { .. }
+                    | Expr::Binary { .. }
+                    | Expr::FunctionCall { .. },
+                ) => {
                     self.synth_and_check_param(
                         arg_expr,
                         func.name(),
@@ -507,42 +520,26 @@ impl FunctionRegistry {
     where
         F: FnMut(&TableRef) -> Result<Option<StaticRef>, E>,
     {
-        let result_indices: Vec<usize> = match branch_policy {
-            BranchPolicy::If => {
-                if let Some(CallArg::Expr(cond_expr)) = args.first() {
-                    self.synth_and_check_param(
-                        cond_expr,
-                        func.name(),
-                        "logical_test",
-                        1,
-                        ParamType::Boolean,
-                        resolve_ref,
-                    )?;
-                }
-                vec![1, 2]
+        // Pass A: Resolve reference shapes/roles and validate scalar-slice constraints.
+        let (_, resolved_refs) = Self::resolve_arg_shapes(func, args, resolve_ref)?;
+
+        // Pass C: Declarative `RolePolicy::MeasureOnly` runs before parameter and branch type checks.
+        validate_role_policies(func, &resolved_refs)?;
+
+        // Pass D: Selector value-type check followed by left-to-right branch arm unification.
+        let start_idx = match branch_policy {
+            BranchPolicy::If | BranchPolicy::Choose => {
+                self.synth_resolved_scalar_arg(func, args, &resolved_refs, 0, resolve_ref)?;
+                1
             }
-            BranchPolicy::Choose => {
-                if let Some(CallArg::Expr(idx_expr)) = args.first() {
-                    self.synth_and_check_param(
-                        idx_expr,
-                        func.name(),
-                        "index_num",
-                        1,
-                        ParamType::Number,
-                        resolve_ref,
-                    )?;
-                }
-                (1..args.len()).collect()
-            }
-            BranchPolicy::ErrorTrap => vec![0, 1],
+            BranchPolicy::ErrorTrap => 0,
         };
 
         let mut unifier = BranchTypeUnifier::new(func.name());
-        for idx in result_indices {
-            if let Some(CallArg::Expr(arm_expr)) = args.get(idx) {
-                let arm_vt = self.synth_expr(arm_expr, resolve_ref)?;
-                unifier.record(idx + 1, arm_vt)?;
-            }
+        for idx in start_idx..args.len() {
+            let arm_vt =
+                self.synth_resolved_scalar_arg(func, args, &resolved_refs, idx, resolve_ref)?;
+            unifier.record(idx + 1, arm_vt)?;
         }
 
         Ok(unifier.unified())
@@ -563,7 +560,7 @@ impl FunctionRegistry {
 
         match lookup_policy {
             LookupPolicy::Index => {
-                // Pass B: Coupled rank/arity invariant before value-type checks.
+                // Pass B: Coupled rank/arity invariant before role and value-type checks.
                 if args.len() == 2
                     && let Some((rows, cols)) = shapes.first().copied().flatten()
                     && rows > 1
@@ -577,6 +574,9 @@ impl FunctionRegistry {
                         },
                     ));
                 }
+
+                // Pass C: Declarative `RolePolicy::MeasureOnly` runs before element homogeneity checks.
+                validate_role_policies(func, &resolved_refs)?;
 
                 // Pass D: Left-to-right element homogeneity and argument type validation (pos 1..=3).
                 let arr_vt = match resolved_refs.first().and_then(Option::as_ref) {
@@ -595,7 +595,7 @@ impl FunctionRegistry {
             }
 
             LookupPolicy::Xlookup => {
-                // Pass B: 1D rank and parallel dimension invariants before value-type checks.
+                // Pass B: 1D rank and parallel dimension invariants before role and value-type checks.
                 let l_shape = shapes.get(1).copied().flatten();
                 let r_shape = shapes.get(2).copied().flatten();
                 require_1d_slice(func.name(), "lookup_array", l_shape)?;
@@ -611,6 +611,9 @@ impl FunctionRegistry {
                         found_cols: rc,
                     }));
                 }
+
+                // Pass C: Declarative `RolePolicy::MeasureOnly` runs before element homogeneity checks.
+                validate_role_policies(func, &resolved_refs)?;
 
                 // Pass D: Left-to-right synthesis, homogeneity, and branch unification (pos 1..=6).
                 let lookup_vt =
@@ -638,10 +641,9 @@ impl FunctionRegistry {
                 };
                 let mut unifier = BranchTypeUnifier::with_initial(func.name(), ret_vt);
 
-                if let Some(CallArg::Expr(nf_expr)) = args.get(3) {
-                    let nf_vt = self.synth_expr(nf_expr, resolve_ref)?;
-                    unifier.record(4, nf_vt)?;
-                }
+                let nf_vt =
+                    self.synth_resolved_scalar_arg(func, args, &resolved_refs, 3, resolve_ref)?;
+                unifier.record(4, nf_vt)?;
 
                 self.synth_resolved_scalar_arg(func, args, &resolved_refs, 4, resolve_ref)?;
                 self.synth_resolved_scalar_arg(func, args, &resolved_refs, 5, resolve_ref)?;
@@ -650,9 +652,12 @@ impl FunctionRegistry {
             }
 
             LookupPolicy::Xmatch => {
-                // Pass B: 1D rank invariant before value-type checks.
+                // Pass B: 1D rank invariant before role and value-type checks.
                 let l_shape = shapes.get(1).copied().flatten();
                 require_1d_slice(func.name(), "lookup_array", l_shape)?;
+
+                // Pass C: Declarative `RolePolicy::MeasureOnly` runs before element homogeneity checks.
+                validate_role_policies(func, &resolved_refs)?;
 
                 // Pass D: Left-to-right synthesis and homogeneity validation (pos 1..=4).
                 let lookup_vt =
@@ -683,6 +688,26 @@ type ResolvedArgShapes = (Vec<Option<(usize, usize)>>, Vec<Option<StaticRef>>);
 enum PositionalPolicy {
     Standard,
     ShapeCoupled(ShapePolicy),
+}
+
+fn validate_role_policies(
+    func: &dyn ExcelFunction,
+    resolved_refs: &[Option<StaticRef>],
+) -> Result<(), FunctionError> {
+    for (idx, res_opt) in resolved_refs.iter().enumerate() {
+        let param = resolve_parameter(func, idx)?;
+        if param.role_policy == RolePolicy::MeasureOnly
+            && let Some(res) = res_opt
+            && res.axis_role == AxisRole::Descriptor
+        {
+            return Err(FunctionError::DescriptorReferenceNotAllowed {
+                function: func.name(),
+                param: param.name,
+                position: idx + 1,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_homogeneous_elem_types(
@@ -789,11 +814,10 @@ fn validate_shape_policy(
 ) -> Result<(), FunctionError> {
     match policy {
         ShapePolicy::EqualAllRanges => {
-            if let Some((exp_r, exp_c)) = shapes.first().copied().flatten() {
-                for shape in shapes.iter().skip(1) {
-                    if let Some((r, c)) = *shape
-                        && (r, c) != (exp_r, exp_c)
-                    {
+            let mut present = shapes.iter().copied().flatten();
+            if let Some((exp_r, exp_c)) = present.next() {
+                for (r, c) in present {
+                    if (r, c) != (exp_r, exp_c) {
                         return Err(FunctionError::DimensionMismatch {
                             function,
                             expected_rows: exp_r,

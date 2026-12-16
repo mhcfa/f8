@@ -1111,15 +1111,13 @@ fn test_scenario_8_formatting_parity_and_custom_registry() {
         "($150.0)"
     );
     assert_eq!(
-        f8_core::compiler::apply_unit_suffix(
-            r1.cell_formatted(
-                &TableId::from("Fin"),
-                &RowId::from("tripled"),
-                &ColId::from("c1")
-            )
-            .unwrap(),
-            "M",
-        ),
+        r1.cell_formatted_with_unit(
+            &TableId::from("Fin"),
+            &RowId::from("tripled"),
+            &ColId::from("c1"),
+            Some("M"),
+        )
+        .unwrap(),
         "($150.0M)"
     );
     assert_full_parity(&r1, &manifest, &tables, &o1, &registry);

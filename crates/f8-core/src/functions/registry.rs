@@ -5,7 +5,6 @@ use std::sync::{Arc, LazyLock};
 use indexmap::IndexMap;
 
 use crate::functions::traits::ExcelFunction;
-pub use crate::functions::typecheck::{StageAError, StaticRef};
 
 static STANDARD_REGISTRY: LazyLock<FunctionRegistry> = LazyLock::new(|| {
     let mut registry = FunctionRegistry::new();

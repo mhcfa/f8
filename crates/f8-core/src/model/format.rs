@@ -2,6 +2,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Maximum supported fractional decimal precision across table specs, themes, and value formatting.
+pub const MAX_DECIMAL_PRECISION: u32 = 14;
+
 /// Standard semantic formatting presets supported by f8 models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,17 +1,18 @@
-import { compile as coreCompile } from "./index.js"
+import { compile as coreCompile } from "./compile.js"
 import type { CompiledModel } from "./model.js"
 import type {
   AxisRole,
   AxisSelector,
-  AxisSlice,
   BandInputItem,
   BandSpecInput,
   CellInput,
   CellInputValue,
+  CellOptions,
   CellValueLiteral,
   ColumnOptions,
   ColumnSpecInput,
   CurrencyCode,
+  CurrencyCodeInput,
   DataColumnSpecInput,
   DataRowSpecInput,
   DetailedCellInput,
@@ -40,15 +41,132 @@ import type {
   TableSpecInput,
   ThemeInput,
 } from "./types.js"
+import {
+  describeValueKind,
+  findUnknownObjectKey,
+  isPlainObject,
+} from "./validation.js"
 
-function normalizeCurrency(currency: CurrencyCode): CurrencyCode {
+const ALLOWED_CELL_KEYS: ReadonlySet<string> = new Set([
+  "value",
+  "expr",
+  "style",
+  "highlight",
+  "shade",
+  "format",
+  "decimals",
+  "currency",
+  "indent",
+  "note",
+])
+
+const ALLOWED_TABLE_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "subtitle",
+  "currency",
+  "collapsible",
+])
+
+const ALLOWED_COLUMN_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "role",
+  "header",
+  "headers",
+  "group",
+  "style",
+  "highlight",
+  "shade",
+  "format",
+  "decimals",
+  "currency",
+  "expr",
+])
+
+const ALLOWED_ROW_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "cells",
+  "expr",
+  "style",
+  "highlight",
+  "shade",
+  "format",
+  "decimals",
+  "currency",
+])
+
+const ALLOWED_SECTION_HEADER_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "indent",
+  "note",
+])
+
+const ALLOWED_AXIS_SLICE_KEYS: ReadonlySet<string> = new Set(["start", "stop"])
+
+const ALLOWED_FREEZE_PANES_KEYS: ReadonlySet<string> = new Set(["row", "col"])
+
+const ALLOWED_SHEET_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "tabColor",
+  "showGridlines",
+  "freezePanes",
+  "layout",
+  "colWidth",
+  "print",
+  "model",
+])
+
+const ALLOWED_ADD_SHEET_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "tabColor",
+  "showGridlines",
+  "freezePanes",
+  "layout",
+  "colWidth",
+  "print",
+])
+
+const ALLOWED_MODEL_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "name",
+  "theme",
+  "print",
+])
+
+const ALLOWED_BAND_KEYS: ReadonlySet<string> = new Set([
+  "lanes",
+  "gap",
+  "laneGap",
+  "pageBreakBefore",
+])
+
+const ALLOWED_LANE_KEYS: ReadonlySet<string> = new Set(["tables", "tableGap"])
+
+function assertPlainObjectKeys(
+  value: unknown,
+  label: string,
+  allowedKeys: ReadonlySet<string>
+): Readonly<Record<string, unknown>> {
+  if (!isPlainObject(value)) {
+    throw new Error(
+      `${label} must be a plain object, got ${formatInvalidValue(value)}`
+    )
+  }
+  const unknownKey = findUnknownObjectKey(value, allowedKeys)
+  if (unknownKey !== null) {
+    throw new Error(`Unknown ${label} key '${unknownKey}'`)
+  }
+  return value
+}
+
+function validateOptionalBuilderOptions(
+  value: unknown,
+  label: string,
+  allowedKeys: ReadonlySet<string>
+): void {
+  if (value !== undefined) {
+    assertPlainObjectKeys(value, label, allowedKeys)
+  }
+}
+
+function normalizeCurrency(currency: CurrencyCodeInput): CurrencyCode {
   return currency.toLowerCase() as CurrencyCode
 }
 
-export function normalizeDetailedCellObject(cell: DetailedCellInput): {
-  readonly cell: DetailedCellInput
-  readonly modified: boolean
-} {
+function normalizeBuilderCellObject(cell: CellOptions): DetailedCellInput {
+  assertPlainObjectKeys(cell, "Cell options", ALLOWED_CELL_KEYS)
   const normCell: Record<string, unknown> = {}
   let modified = false
   for (const [key, val] of Object.entries(cell)) {
@@ -67,8 +185,17 @@ export function normalizeDetailedCellObject(cell: DetailedCellInput): {
     }
   }
   return modified
-    ? { cell: normCell as DetailedCellInput, modified: true }
-    : { cell, modified: false }
+    ? (normCell as DetailedCellInput)
+    : (cell as DetailedCellInput)
+}
+
+function isCellValueLiteral(value: unknown): value is CellValueLiteral {
+  return (
+    value === null ||
+    typeof value === "number" ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  )
 }
 
 export class Cell {
@@ -79,11 +206,12 @@ export class Cell {
   readonly shade: Shade | null
   readonly format: FormatPreset | null
   readonly decimals: number | null
-  readonly currency: CurrencyCode | null
+  readonly currency: CurrencyCodeInput | null
   readonly indent: number | null
   readonly note: string | null
 
-  constructor(options: DetailedCellInput) {
+  constructor(options: CellOptions) {
+    assertPlainObjectKeys(options, "Cell options", ALLOWED_CELL_KEYS)
     const hasValue = options.value !== undefined
     const hasExpr = options.expr !== undefined
     if (hasValue && hasExpr) {
@@ -91,6 +219,11 @@ export class Cell {
     }
     if (!hasValue && !hasExpr) {
       throw new Error("Cell must specify either 'value' or 'expr'")
+    }
+    if (hasValue && !isCellValueLiteral(options.value)) {
+      throw new Error(
+        `Cell 'value' must be a number, string, boolean, or null, got ${describeValueKind(options.value)}`
+      )
     }
 
     this.value = options.value
@@ -136,11 +269,15 @@ function serializeCellInput(cell: CellInputValue): CellInput {
     return cell.value ?? null
   }
 
-  if (typeof cell === "object" && cell !== null && !Array.isArray(cell)) {
-    return normalizeDetailedCellObject(cell).cell
+  if (isCellValueLiteral(cell)) {
+    return cell
   }
 
-  return cell
+  if (isPlainObject(cell)) {
+    return normalizeBuilderCellObject(cell)
+  }
+
+  return cell as unknown as CellInput
 }
 
 interface DataColumnItem {
@@ -154,7 +291,7 @@ interface DataColumnItem {
   readonly shade: Shade | null
   readonly format: FormatPreset | null
   readonly decimals: number | null
-  readonly currency: CurrencyCode | null
+  readonly currency: CurrencyCodeInput | null
   readonly expr: string | null
 }
 
@@ -174,7 +311,7 @@ interface DataRowItem {
   readonly shade: Shade | null
   readonly format: FormatPreset | null
   readonly decimals: number | null
-  readonly currency: CurrencyCode | null
+  readonly currency: CurrencyCodeInput | null
 }
 
 interface SectionHeaderRowItem {
@@ -191,12 +328,74 @@ interface GutterRowItem {
 type RowItem = DataRowItem | SectionHeaderRowItem | GutterRowItem
 
 function isAxisSlice(
-  selector: Iterable<string> | AxisSlice
-): selector is AxisSlice {
-  return (
-    typeof selector === "object" &&
-    selector !== null &&
-    !(Symbol.iterator in selector)
+  selector: unknown
+): selector is Readonly<Record<string, unknown>> {
+  return isPlainObject(selector) && !(Symbol.iterator in selector)
+}
+
+interface ExtractedCellFields {
+  readonly value: CellValueLiteral | undefined
+  readonly expr: string | undefined
+  readonly style: SemanticStyle | undefined
+  readonly highlight: boolean | undefined
+  readonly shade: Shade | undefined
+  readonly format: FormatPreset | undefined
+  readonly decimals: number | undefined
+  readonly currency: CurrencyCodeInput | undefined
+  readonly indent: number | undefined
+  readonly note: string | undefined
+}
+
+function extractCellFields(
+  cell: unknown,
+  context: string
+): ExtractedCellFields {
+  if (cell instanceof Cell) {
+    return {
+      value: cell.value,
+      expr: cell.expr ?? undefined,
+      style: cell.style ?? undefined,
+      highlight: cell.highlight ?? undefined,
+      shade: cell.shade ?? undefined,
+      format: cell.format ?? undefined,
+      decimals: cell.decimals ?? undefined,
+      currency: cell.currency ?? undefined,
+      indent: cell.indent ?? undefined,
+      note: cell.note ?? undefined,
+    }
+  }
+  if (isPlainObject(cell)) {
+    assertPlainObjectKeys(cell, "Cell options", ALLOWED_CELL_KEYS)
+    const cellObj = cell as CellOptions
+    return {
+      value: cellObj.value,
+      expr: cellObj.expr,
+      style: cellObj.style,
+      highlight: cellObj.highlight,
+      shade: cellObj.shade,
+      format: cellObj.format,
+      decimals: cellObj.decimals,
+      currency: cellObj.currency,
+      indent: cellObj.indent,
+      note: cellObj.note,
+    }
+  }
+  if (isCellValueLiteral(cell)) {
+    return {
+      value: cell,
+      expr: undefined,
+      style: undefined,
+      highlight: undefined,
+      shade: undefined,
+      format: undefined,
+      decimals: undefined,
+      currency: undefined,
+      indent: undefined,
+      note: undefined,
+    }
+  }
+  throw new Error(
+    `${context} must be a scalar literal, Cell, or plain options object, got ${describeValueKind(cell)}`
   )
 }
 
@@ -204,7 +403,7 @@ export class Table {
   readonly id: string
   readonly title: string
   readonly subtitles: readonly string[]
-  readonly currency: CurrencyCode | null
+  readonly currency: CurrencyCodeInput | null
   readonly collapsible: boolean
 
   readonly #columns: ColumnItem[] = []
@@ -213,6 +412,11 @@ export class Table {
   readonly #dataRows: Map<string, DataRowItem> = new Map()
 
   constructor(id: string, title: string, options?: TableOptions) {
+    validateOptionalBuilderOptions(
+      options,
+      "Table options",
+      ALLOWED_TABLE_OPTION_KEYS
+    )
     this.id = id
     this.title = title
     if (options?.subtitle === undefined) {
@@ -227,6 +431,11 @@ export class Table {
   }
 
   addColumn(id: string, options?: ColumnOptions): this {
+    validateOptionalBuilderOptions(
+      options,
+      "Column options",
+      ALLOWED_COLUMN_OPTION_KEYS
+    )
     if (options?.header !== undefined && options?.headers !== undefined) {
       throw new Error("Cannot specify both 'header' and 'headers'")
     }
@@ -271,13 +480,29 @@ export class Table {
   }
 
   addRow(id: string, options?: RowOptions): this {
+    validateOptionalBuilderOptions(
+      options,
+      "Row options",
+      ALLOWED_ROW_OPTION_KEYS
+    )
+    if (options?.cells !== undefined && !isPlainObject(options.cells)) {
+      throw new Error(
+        `Row 'cells' must be a plain object, got ${formatInvalidValue(options.cells)}`
+      )
+    }
     if (this.#dataRows.has(id)) {
       throw new Error(`Row '${id}' already exists in table '${this.id}'`)
     }
 
-    const storedCells: Record<string, CellInputValue> = options?.cells
-      ? { ...options.cells }
-      : {}
+    const storedCells: Record<string, CellInputValue> = {}
+    if (options?.cells !== undefined) {
+      for (const [colId, cellVal] of Object.entries(options.cells)) {
+        if (isPlainObject(cellVal)) {
+          assertPlainObjectKeys(cellVal, "Cell options", ALLOWED_CELL_KEYS)
+        }
+        storedCells[colId] = cellVal
+      }
+    }
     const row: DataRowItem = {
       kind: "data",
       id,
@@ -301,6 +526,11 @@ export class Table {
   }
 
   addSectionHeader(title: string, options?: SectionHeaderOptions): this {
+    validateOptionalBuilderOptions(
+      options,
+      "SectionHeader options",
+      ALLOWED_SECTION_HEADER_OPTION_KEYS
+    )
     this.#rows.push({
       kind: "section_header",
       title,
@@ -321,6 +551,12 @@ export class Table {
     }
 
     if (isAxisSlice(selector)) {
+      const unknownKey = findUnknownObjectKey(selector, ALLOWED_AXIS_SLICE_KEYS)
+      if (unknownKey !== null) {
+        throw new Error(
+          `Unknown row slice selector key '${unknownKey}'; expected only 'start' and 'stop'`
+        )
+      }
       if (
         typeof selector.start !== "string" ||
         typeof selector.stop !== "string"
@@ -352,6 +588,16 @@ export class Table {
       return dataRowIds.slice(startIdx, stopIdx + 1)
     }
 
+    if (
+      typeof selector !== "object" ||
+      selector === null ||
+      !(Symbol.iterator in selector)
+    ) {
+      throw new Error(
+        "Row selector must be a string, an iterable of strings, or a { start, stop } slice object"
+      )
+    }
+
     const rowIds = Array.from(selector)
     if (rowIds.length === 0) {
       throw new Error("Row selector iterable cannot be empty")
@@ -375,6 +621,12 @@ export class Table {
     }
 
     if (isAxisSlice(selector)) {
+      const unknownKey = findUnknownObjectKey(selector, ALLOWED_AXIS_SLICE_KEYS)
+      if (unknownKey !== null) {
+        throw new Error(
+          `Unknown column slice selector key '${unknownKey}'; expected only 'start' and 'stop'`
+        )
+      }
       if (
         typeof selector.start !== "string" ||
         typeof selector.stop !== "string"
@@ -406,6 +658,16 @@ export class Table {
       return dataColIds.slice(startIdx, stopIdx + 1)
     }
 
+    if (
+      typeof selector !== "object" ||
+      selector === null ||
+      !(Symbol.iterator in selector)
+    ) {
+      throw new Error(
+        "Column selector must be a string, an iterable of strings, or a { start, stop } slice object"
+      )
+    }
+
     const colIds = Array.from(selector)
     if (colIds.length === 0) {
       throw new Error("Column selector iterable cannot be empty")
@@ -425,114 +687,47 @@ export class Table {
     if (!targetRow) {
       throw new Error(`Row '${row}' does not exist in table '${this.id}'`)
     }
+    const base = extractCellFields(
+      cell,
+      `Cell override for row '${row}', col '${col}'`
+    )
     const hasExisting = Object.prototype.hasOwnProperty.call(
       targetRow.cells,
       col
     )
+    const existing = hasExisting
+      ? extractCellFields(
+          targetRow.cells[col],
+          `Existing cell for row '${row}', col '${col}'`
+        )
+      : undefined
 
-    let existingVal: CellValueLiteral | undefined = undefined
-    let existingExpr: string | undefined = undefined
-    let existingStyle: SemanticStyle | undefined = undefined
-    let existingHighlight: boolean | undefined = undefined
-    let existingShade: Shade | undefined = undefined
-    let existingFormat: FormatPreset | undefined = undefined
-    let existingDecimals: number | undefined = undefined
-    let existingCurrency: CurrencyCode | undefined = undefined
-    let existingIndent: number | undefined = undefined
-    let existingNote: string | undefined = undefined
-
-    if (hasExisting) {
-      const existingCell = targetRow.cells[col]
-      if (existingCell instanceof Cell) {
-        existingVal = existingCell.value
-        existingExpr = existingCell.expr ?? undefined
-        existingStyle = existingCell.style ?? undefined
-        existingHighlight = existingCell.highlight ?? undefined
-        existingShade = existingCell.shade ?? undefined
-        existingFormat = existingCell.format ?? undefined
-        existingDecimals = existingCell.decimals ?? undefined
-        existingCurrency = existingCell.currency ?? undefined
-        existingIndent = existingCell.indent ?? undefined
-        existingNote = existingCell.note ?? undefined
-      } else if (typeof existingCell === "object" && existingCell !== null) {
-        existingVal = existingCell.value
-        existingExpr = existingCell.expr
-        existingStyle = existingCell.style
-        existingHighlight = existingCell.highlight
-        existingShade = existingCell.shade
-        existingFormat = existingCell.format
-        existingDecimals = existingCell.decimals
-        existingCurrency = existingCell.currency
-        existingIndent = existingCell.indent
-        existingNote = existingCell.note
-      } else {
-        existingVal = existingCell
-      }
-    }
-
-    let baseVal: CellValueLiteral | undefined = undefined
-    let baseExpr: string | undefined = undefined
-    let baseStyle: SemanticStyle | undefined = undefined
-    let baseHighlight: boolean | undefined = undefined
-    let baseShade: Shade | undefined = undefined
-    let baseFormat: FormatPreset | undefined = undefined
-    let baseDecimals: number | undefined = undefined
-    let baseCurrency: CurrencyCode | undefined = undefined
-    let baseIndent: number | undefined = undefined
-    let baseNote: string | undefined = undefined
-
-    if (cell instanceof Cell) {
-      baseVal = cell.value
-      baseExpr = cell.expr ?? undefined
-      baseStyle = cell.style ?? undefined
-      baseHighlight = cell.highlight ?? undefined
-      baseShade = cell.shade ?? undefined
-      baseFormat = cell.format ?? undefined
-      baseDecimals = cell.decimals ?? undefined
-      baseCurrency = cell.currency ?? undefined
-      baseIndent = cell.indent ?? undefined
-      baseNote = cell.note ?? undefined
-    } else if (typeof cell === "object" && cell !== null) {
-      baseVal = cell.value
-      baseExpr = cell.expr
-      baseStyle = cell.style
-      baseHighlight = cell.highlight
-      baseShade = cell.shade
-      baseFormat = cell.format
-      baseDecimals = cell.decimals
-      baseCurrency = cell.currency
-      baseIndent = cell.indent
-      baseNote = cell.note
-    } else {
-      baseVal = cell
-    }
-
-    const hasInputPayload = baseVal !== undefined || baseExpr !== undefined
+    const hasInputPayload = base.value !== undefined || base.expr !== undefined
 
     let finalVal: CellValueLiteral | undefined
     let finalExpr: string | undefined
 
     if (hasInputPayload) {
-      if (baseVal !== undefined && baseExpr !== undefined) {
+      if (base.value !== undefined && base.expr !== undefined) {
         throw new Error(
           `Cell override for row '${row}', col '${col}' cannot specify both 'value' and 'expr'`
         )
       }
-      finalVal = baseVal
-      finalExpr = baseExpr
-    } else if (hasExisting) {
-      if (existingVal !== undefined && existingExpr !== undefined) {
+      finalVal = base.value
+      finalExpr = base.expr
+    } else if (existing !== undefined) {
+      if (existing.value !== undefined && existing.expr !== undefined) {
         throw new Error(
           `Cell override for row '${row}', col '${col}' cannot specify both 'value' and 'expr'`
         )
       }
-      if (existingVal === undefined && existingExpr === undefined) {
+      if (existing.value === undefined && existing.expr === undefined) {
         throw new Error(
           `Cell override for row '${row}', col '${col}' must specify either 'value' or 'expr'`
         )
       }
-      finalVal = existingVal
-      finalExpr = existingExpr
+      finalVal = existing.value
+      finalExpr = existing.expr
     } else {
       throw new Error(
         `Cell override for row '${row}', col '${col}' must specify either 'value' or 'expr'`
@@ -542,14 +737,14 @@ export class Table {
     return new Cell({
       value: finalVal,
       expr: finalExpr,
-      style: baseStyle ?? existingStyle,
-      highlight: baseHighlight ?? existingHighlight,
-      shade: baseShade ?? existingShade,
-      format: baseFormat ?? existingFormat,
-      decimals: baseDecimals ?? existingDecimals,
-      currency: baseCurrency ?? existingCurrency,
-      indent: baseIndent ?? existingIndent,
-      note: baseNote ?? existingNote,
+      style: base.style ?? existing?.style,
+      highlight: base.highlight ?? existing?.highlight,
+      shade: base.shade ?? existing?.shade,
+      format: base.format ?? existing?.format,
+      decimals: base.decimals ?? existing?.decimals,
+      currency: base.currency ?? existing?.currency,
+      indent: base.indent ?? existing?.indent,
+      note: base.note ?? existing?.note,
     })
   }
 
@@ -813,11 +1008,12 @@ function normalizeHeaderFooterInput(
       `Print ${section} must be an object${scope === "sheet" ? " or 'none'" : ""}, got ${formatInvalidValue(value)}`
     )
   }
+  const unknownKey = findUnknownObjectKey(value, ALLOWED_HEADER_FOOTER_KEYS)
+  if (unknownKey !== null) {
+    throw new Error(`Unknown print ${section} key '${unknownKey}'`)
+  }
   const out: { left?: string; center?: string; right?: string } = {}
   for (const [key, zoneVal] of Object.entries(value)) {
-    if (!ALLOWED_HEADER_FOOTER_KEYS.has(key)) {
-      throw new Error(`Unknown print ${section} key '${key}'`)
-    }
     if (zoneVal !== undefined) {
       if (typeof zoneVal !== "string") {
         throw new Error(
@@ -832,6 +1028,15 @@ function normalizeHeaderFooterInput(
         out.right = zoneVal
       }
     }
+  }
+  if (
+    out.left === undefined &&
+    out.center === undefined &&
+    out.right === undefined
+  ) {
+    throw new Error(
+      `Print ${section} must specify at least one of 'left', 'center', or 'right'`
+    )
   }
   return out
 }
@@ -854,10 +1059,9 @@ function parsePrintOverride(
       `Print configuration must be an object${scope === "sheet" ? " or 'none'" : ""}, got ${formatInvalidValue(value)}`
     )
   }
-  for (const key of Object.keys(value)) {
-    if (!ALLOWED_PRINT_KEYS.has(key)) {
-      throw new Error(`Unknown print configuration key '${key}'`)
-    }
+  const unknownKey = findUnknownObjectKey(value, ALLOWED_PRINT_KEYS)
+  if (unknownKey !== null) {
+    throw new Error(`Unknown print configuration key '${unknownKey}'`)
   }
   const paperSize = validateOptionalPaperSize(value.paperSize)
   const orientation = validateOptionalOrientation(value.orientation)
@@ -945,18 +1149,34 @@ export class Sheet {
   #bands: BandSpecInput[] | null = null
 
   constructor(name: string, options?: SheetOptions) {
+    validateOptionalBuilderOptions(
+      options,
+      "Sheet options",
+      ALLOWED_SHEET_OPTION_KEYS
+    )
+
+    let validatedFreezePanes: FreezePanesInput | null = null
     if (options?.freezePanes !== undefined) {
-      const { row, col } = options.freezePanes
+      const rawFreeze = assertPlainObjectKeys(
+        options.freezePanes,
+        "freezePanes",
+        ALLOWED_FREEZE_PANES_KEYS
+      )
+      const row = rawFreeze.row
+      const col = rawFreeze.col
       if (
+        typeof row !== "number" ||
+        typeof col !== "number" ||
         row < 0 ||
         col < 0 ||
         !Number.isInteger(row) ||
         !Number.isInteger(col)
       ) {
         throw new Error(
-          `freezePanes must have non-negative integer row and col, got (${row}, ${col})`
+          `freezePanes must have non-negative integer row and col, got (${formatInvalidValue(row)}, ${formatInvalidValue(col)})`
         )
       }
+      validatedFreezePanes = { row, col }
     }
 
     const layout: SheetLayoutMode = options?.layout ?? "auto"
@@ -988,10 +1208,7 @@ export class Sheet {
     this.name = name
     this.tabColor = options?.tabColor ?? null
     this.showGridlines = options?.showGridlines ?? false
-    this.freezePanes =
-      options?.freezePanes !== undefined
-        ? { row: options.freezePanes.row, col: options.freezePanes.col }
-        : null
+    this.freezePanes = validatedFreezePanes
     this.layout = layout
     this.colWidth = options?.colWidth ?? null
     this.print = resolvedPrint
@@ -1085,6 +1302,12 @@ export class Sheet {
         seenIds.add(tid)
         normalizedBands.push({ lanes: [{ tables: [tid] }] })
       } else if (isPlainObject(item)) {
+        const unknownBandKey = findUnknownObjectKey(item, ALLOWED_BAND_KEYS)
+        if (unknownBandKey !== null) {
+          throw new Error(
+            `Band at index ${bandIdx} has unknown key '${unknownBandKey}'`
+          )
+        }
         if (!Array.isArray(item.lanes)) {
           throw new Error(
             `Band at index ${bandIdx} must specify a 'lanes' array`
@@ -1131,7 +1354,19 @@ export class Sheet {
             }
             seenIds.add(tid)
             normLanes.push({ tables: [tid] })
-          } else if (isPlainObject(laneObj) && Array.isArray(laneObj.tables)) {
+          } else if (isPlainObject(laneObj)) {
+            const unknownLaneKey = findUnknownObjectKey(
+              laneObj,
+              ALLOWED_LANE_KEYS
+            )
+            if (unknownLaneKey !== null) {
+              throw new Error(`Unknown lane key '${unknownLaneKey}'`)
+            }
+            if (!Array.isArray(laneObj.tables)) {
+              throw new Error(
+                "Band lane item must be a LaneInput object with a 'tables' array, Table, or string"
+              )
+            }
             if (laneObj.tables.length === 0) {
               throw new Error("Lane 'tables' cannot be empty")
             }
@@ -1248,10 +1483,6 @@ export class Sheet {
   }
 }
 
-function isPlainObject(val: unknown): val is Readonly<Record<string, unknown>> {
-  return typeof val === "object" && val !== null && !Array.isArray(val)
-}
-
 function resolveThemeInput(
   theme: ThemeInput
 ): string | Readonly<Record<string, unknown>> {
@@ -1287,6 +1518,11 @@ export class Model {
   readonly #sheetNames: Set<string> = new Set()
 
   constructor(options?: ModelOptions) {
+    validateOptionalBuilderOptions(
+      options,
+      "Model options",
+      ALLOWED_MODEL_OPTION_KEYS
+    )
     this.name = options?.name ?? "Model"
     this.theme = resolveThemeInput(options?.theme ?? "corporate_navy")
     this.print = resolvePrint(null, options?.print, "model")
@@ -1301,13 +1537,19 @@ export class Model {
   }
 
   addSheet(name: string, options?: Omit<SheetOptions, "model">): Sheet {
-    if (this.#sheetNames.has(name)) {
+    validateOptionalBuilderOptions(
+      options,
+      "Sheet options",
+      ALLOWED_ADD_SHEET_OPTION_KEYS
+    )
+    const normalizedName = name.toLowerCase()
+    if (this.#sheetNames.has(normalizedName)) {
       throw new Error(`Sheet '${name}' already exists in model '${this.name}'`)
     }
 
     const sheet = new Sheet(name, { ...options, model: this })
     this.#sheets.push(sheet)
-    this.#sheetNames.add(name)
+    this.#sheetNames.add(normalizedName)
     return sheet
   }
 

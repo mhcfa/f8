@@ -280,16 +280,34 @@ def test_scenario_8_dimension_and_metadata_introspection() -> None:
 def test_unbox_cell_value_scalar_variants_and_errors() -> None:
     assert unbox_cell_value({"Number": 100.0}) == 100.0
     assert unbox_cell_value({"Number": 42}) == 42.0
+    assert type(unbox_cell_value({"Number": 42})) is float
+    assert unbox_cell_value({"Number": True}) is None
+    assert unbox_cell_value({"Number": False}) is None
+    assert unbox_cell_value({"Number": "42"}) is None
+    assert unbox_cell_value({"Number": None}) is None
     assert unbox_cell_value({"Text": "Hello"}) == "Hello"
+    assert unbox_cell_value({"Text": "Empty"}) == "Empty"
+    assert unbox_cell_value({"Text": "empty"}) == "empty"
     assert unbox_cell_value({"Boolean": True}) is True
     assert unbox_cell_value({"Boolean": False}) is False
     assert unbox_cell_value("Empty") is None
-    assert unbox_cell_value("empty") is None
+    assert unbox_cell_value("empty") == "empty"
+    assert unbox_cell_value("EMPTY") == "EMPTY"
     assert unbox_cell_value({"Empty": None}) is None
     assert unbox_cell_value(None) is None
     assert unbox_cell_value(123.45) == 123.45
+    assert unbox_cell_value(42) == 42.0
+    assert type(unbox_cell_value(42)) is float
     assert unbox_cell_value("raw text") == "raw text"
     assert unbox_cell_value(True) is True
+    assert unbox_cell_value(False) is False
+
+    # Unrecognized values return None uniformly
+    assert unbox_cell_value([1, 2]) is None
+    assert unbox_cell_value(object()) is None
+    assert unbox_cell_value(lambda: None) is None
+    assert unbox_cell_value({"Unknown": 1}) is None
+    assert unbox_cell_value({}) is None
 
     # Error code mapping
     assert unbox_cell_value({"Error": "Div0"}) == "#DIV/0!"
@@ -298,6 +316,7 @@ def test_unbox_cell_value_scalar_variants_and_errors() -> None:
     assert unbox_cell_value({"Error": "Num"}) == "#NUM!"
     assert unbox_cell_value({"Error": "Na"}) == "#N/A"
     assert unbox_cell_value({"Error": "Name"}) == "#NAME?"
+    assert unbox_cell_value({"Error": "toString"}) == "#toString!"
 
 
 def test_invalid_orient_and_view_mode_validation() -> None:
@@ -1234,3 +1253,115 @@ def test_band_lane_layout_markdown_spec_scenario_9_golden_parity() -> None:
     assert (
         compiled.to_markdown("layout", tables=["BL", "GR"]) == EXPECTED_BAND_LANE_PARITY_PARTIAL_MD
     )
+
+
+def test_typed_unit_suffix_preserves_text_errors_booleans_and_dates() -> None:
+    from typing import cast
+
+    import f8
+
+    theme = f8.default_theme()
+    num_fmts = cast(dict[str, dict[str, int]], theme["number_formats"])
+    num_fmts["defaults"]["currency_decimals"] = 2
+
+    model = Model(name="UnitSuffixSafety", theme=theme)
+    sheet = model.add_sheet("S1")
+    t = sheet.add_table("T", "T", currency="USD")
+    t.add_column("item", role="descriptor", header="Item")
+    t.add_column("curr", header="Curr", format="currency")
+    t.add_column("dt", header="Date", format="date")
+
+    t.add_row(
+        "pos",
+        cells={"item": "Revenue (Net)", "curr": 100.0, "dt": 45657.0},
+    )
+    t.add_row(
+        "neg",
+        cells={"item": "Loss (Gross)", "curr": -50.0, "dt": -1.0},
+    )
+    t.add_row(
+        "near_zero_neg",
+        cells={"item": "Near Zero", "curr": Cell(-0.001, decimals=0), "dt": 0.0},
+    )
+    t.add_row(
+        "non_num",
+        cells={"item": "Flags", "curr": Cell(expr="1 / 0"), "dt": True},
+    )
+    t.add_row(
+        "blank",
+        cells={"item": "Blank", "curr": None, "dt": None},
+    )
+
+    compiled = model.compile()
+    recomputed = compiled.recompute({("T", "neg", "curr"): -75.0})
+    auditor = compiled.table("T")
+    standalone_auditor = TableAuditor(compiled.inspect_table("T"))
+
+    # 1. Text ending with ')' must never splice unit inside parentheses
+    assert compiled.formatted("T", "pos", "item", unit="M") == "Revenue (Net)"
+    assert recomputed.formatted("T", "pos", "item", unit="M") == "Revenue (Net)"
+    assert auditor.formatted("pos", "item", unit="M") == "Revenue (Net)"
+    assert standalone_auditor.formatted("pos", "item", unit="M") == "Revenue (Net)"
+
+    # 2. Errors, booleans, dates, and empty cells must ignore unit suffixes
+    assert compiled.formatted("T", "non_num", "curr", unit="M") == "#DIV/0!"
+    assert recomputed.formatted("T", "non_num", "curr", unit="M") == "#DIV/0!"
+    assert auditor.formatted("non_num", "curr", unit="M") == "#DIV/0!"
+    assert compiled.formatted("T", "non_num", "dt", unit="M") == "TRUE"
+    assert auditor.formatted("non_num", "dt", unit="M") == "TRUE"
+    assert compiled.formatted("T", "pos", "dt", unit="M") == "2024-12-31"
+    assert auditor.formatted("pos", "dt", unit="M") == "2024-12-31"
+    assert compiled.formatted("T", "neg", "dt", unit="M") == "#NUM!"
+    assert auditor.formatted("neg", "dt", unit="M") == "#NUM!"
+    assert compiled.formatted("T", "near_zero_neg", "dt", unit="M") == "1900-01-00"
+    assert compiled.formatted("T", "blank", "curr", unit="M") == ""
+    assert auditor.formatted("blank", "curr", unit="M") == ""
+
+    # 3. Finite non-date numbers append unit before accounting parens (including custom defaults)
+    assert compiled.formatted("T", "pos", "curr", unit="M") == "$100.00M"
+    assert auditor.formatted("pos", "curr", unit="M") == "$100.00M"
+    assert standalone_auditor.formatted("pos", "curr", unit="M") == "$100.00M"
+    assert compiled.formatted("T", "neg", "curr", unit="M") == "($50.00M)"
+    assert auditor.formatted("neg", "curr", unit="M") == "($50.00M)"
+    assert standalone_auditor.formatted("neg", "curr", unit="M") == "($50.00M)"
+    assert recomputed.formatted("T", "neg", "curr", unit="M") == "($75.00M)"
+    assert compiled.formatted("T", "near_zero_neg", "curr", unit="M") == "$0M"
+    assert auditor.formatted("near_zero_neg", "curr", unit="M") == "$0M"
+    assert standalone_auditor.formatted("near_zero_neg", "curr", unit="M") == "$0M"
+
+
+def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals() -> None:
+    from typing import cast
+
+    import f8._core as core
+    from f8 import FormatDefaults, SpecificationError
+
+    # Boundary precision 14 succeeds
+    assert core.format_cell_value({"Number": 1.0}, "number", decimals=14) == "1.00000000000000"
+
+    # Explicit decimals > 14 fail fast with SpecificationError
+    with pytest.raises(SpecificationError, match="maximum supported precision"):
+        core.format_cell_value({"Number": 1.0}, "number", decimals=15)
+    with pytest.raises(SpecificationError, match="maximum supported precision"):
+        core.format_cell_value({"Number": 1.0}, None, decimals=100)
+
+    # Boolean decimals are rejected instead of coercing True -> 1 / False -> 0
+    with pytest.raises(SpecificationError, match="boolean"):
+        core.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, True))
+    with pytest.raises(SpecificationError, match="boolean"):
+        core.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, False))
+
+    # Out-of-bounds format_defaults fail fast with SpecificationError
+    bad_defaults: FormatDefaults = {
+        "currency_decimals": 15,
+        "number_decimals": 0,
+        "percentage_decimals": 1,
+        "multiple_decimals": 1,
+        "basis_points_decimals": 0,
+    }
+    with pytest.raises(SpecificationError, match="maximum supported precision"):
+        core.format_cell_value(
+            {"Number": 1.0},
+            "currency",
+            format_defaults=bad_defaults,
+        )

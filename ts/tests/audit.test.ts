@@ -1,12 +1,14 @@
+import { execFileSync } from "node:child_process"
 import { describe, expect, it } from "vitest"
-import { formatWithUnit } from "../src/audit.js"
 import {
   Cell,
   type CellError,
   type CompiledModel,
+  defaultTheme,
   F8Error,
   InspectionError,
   Model,
+  SpecificationError,
   type SplitDict,
   TableAuditor,
   type TableViewMode,
@@ -146,12 +148,6 @@ describe("TypeScript TableAuditor & Tabular Export", () => {
     expect(table.formatted("revenue", "2024E", { unit: "M" })).toBe("$115.0M")
     expect(table.formatted("sparse_row", "2024E", { unit: "M" })).toBe("")
 
-    // Negative accounting parens unit splicing
-    expect(formatWithUnit("($50.0)", "M")).toBe("($50.0M)")
-    expect(formatWithUnit("$50.0", "M")).toBe("$50.0M")
-    expect(formatWithUnit("$50.0")).toBe("$50.0")
-    expect(formatWithUnit("", "M")).toBe("")
-
     const negModel = new Model()
     const negSheet = negModel.addSheet("S")
     const negTable = negSheet.addTable("Neg", "Neg", { currency: "USD" })
@@ -223,17 +219,51 @@ describe("TypeScript TableAuditor & Tabular Export", () => {
     // unboxCellValue variants and raw primitives
     expect(unboxCellValue({ Number: 100.0 })).toBe(100.0)
     expect(unboxCellValue({ Number: 42 })).toBe(42.0)
+    expect(unboxCellValue({ Number: true })).toBeNull()
+    expect(unboxCellValue({ Number: false })).toBeNull()
+    expect(unboxCellValue({ Number: "42" })).toBeNull()
+    expect(unboxCellValue({ Number: null })).toBeNull()
     expect(unboxCellValue({ Text: "Hello" })).toBe("Hello")
+    expect(unboxCellValue({ Text: "Empty" })).toBe("Empty")
+    expect(unboxCellValue({ Text: "empty" })).toBe("empty")
     expect(unboxCellValue({ Boolean: true })).toBe(true)
     expect(unboxCellValue({ Boolean: false })).toBe(false)
     expect(unboxCellValue("Empty")).toBeNull()
-    expect(unboxCellValue("empty")).toBeNull()
+    expect(unboxCellValue("empty")).toBe("empty")
+    expect(unboxCellValue("EMPTY")).toBe("EMPTY")
     expect(unboxCellValue({ Empty: null })).toBeNull()
     expect(unboxCellValue(null)).toBeNull()
     expect(unboxCellValue(undefined)).toBeNull()
     expect(unboxCellValue(123.45)).toBe(123.45)
+    expect(unboxCellValue(42)).toBe(42)
     expect(unboxCellValue("raw text")).toBe("raw text")
     expect(unboxCellValue(true)).toBe(true)
+    expect(unboxCellValue(false)).toBe(false)
+
+    // Unrecognized values return null uniformly
+    expect(unboxCellValue([1, 2])).toBeNull()
+    expect(unboxCellValue(new Date())).toBeNull()
+    expect(unboxCellValue(Symbol("x"))).toBeNull()
+    expect(unboxCellValue(10n)).toBeNull()
+    expect(unboxCellValue(() => undefined)).toBeNull()
+    expect(unboxCellValue({ Unknown: 1 })).toBeNull()
+    expect(unboxCellValue({})).toBeNull()
+
+    // Non-plain and prototype-inheriting objects with Serde tag keys return null;
+    // null-prototype plain objects still unbox cleanly
+    class TaggedNumber {
+      readonly Number = 7
+    }
+    expect(unboxCellValue(Object.assign([1, 2], { Number: 7 }))).toBeNull()
+    expect(unboxCellValue(Object.create({ Number: 7 }) as unknown)).toBeNull()
+    expect(unboxCellValue(new TaggedNumber())).toBeNull()
+    expect(
+      unboxCellValue(
+        Object.assign(Object.create(null) as Record<string, unknown>, {
+          Number: 7,
+        })
+      )
+    ).toBe(7)
 
     expect(unboxCellValue({ Error: "Div0" })).toBe("#DIV/0!")
     expect(unboxCellValue({ Error: "Value" })).toBe("#VALUE!")
@@ -241,6 +271,7 @@ describe("TypeScript TableAuditor & Tabular Export", () => {
     expect(unboxCellValue({ Error: "Num" })).toBe("#NUM!")
     expect(unboxCellValue({ Error: "Na" })).toBe("#N/A")
     expect(unboxCellValue({ Error: "Name" })).toBe("#NAME?")
+    expect(unboxCellValue({ Error: "toString" })).toBe("#toString!")
   })
 
   it("Scenario 3: Tabular dictionary exports (toDict)", () => {
@@ -1359,5 +1390,308 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
     } finally {
       compiled.dispose()
     }
+  })
+
+  it("applies typed unit suffixes only to finite non-date numbers across CompiledModel, RecomputedModel, and TableAuditor (including post-dispose)", () => {
+    const theme = defaultTheme()
+    const numFmts = theme["number_formats"]
+    if (
+      typeof numFmts === "object" &&
+      numFmts !== null &&
+      "defaults" in numFmts &&
+      typeof numFmts.defaults === "object" &&
+      numFmts.defaults !== null
+    ) {
+      Reflect.set(numFmts.defaults, "currency_decimals", 2)
+    }
+
+    const model = new Model({ name: "UnitSuffixSafety", theme })
+    const sheet = model.addSheet("S1")
+    const t = sheet.addTable("T", "T", { currency: "USD" })
+    t.addColumn("item", { role: "descriptor", header: "Item" })
+    t.addColumn("curr", { header: "Curr", format: "currency" })
+    t.addColumn("dt", { header: "Date", format: "date" })
+
+    t.addRow("pos", {
+      cells: { item: "Revenue (Net)", curr: 100.0, dt: 45657.0 },
+    })
+    t.addRow("neg", {
+      cells: { item: "Loss (Gross)", curr: -50.0, dt: -1.0 },
+    })
+    t.addRow("near_zero_neg", {
+      cells: {
+        item: "Near Zero",
+        curr: new Cell({ value: -0.001, decimals: 0 }),
+        dt: 0,
+      },
+    })
+    t.addRow("non_num", {
+      cells: { item: "Flags", curr: new Cell({ expr: "1 / 0" }), dt: true },
+    })
+    t.addRow("blank", {
+      cells: { item: "Blank", curr: null, dt: null },
+    })
+
+    const compiled = model.compile()
+    const recomputed = compiled.recompute({ 'T["neg", "curr"]': -75.0 })
+    const auditor = compiled.table("T")
+    const standaloneAuditor = new TableAuditor(compiled.inspectTable("T"))
+
+    try {
+      expect(compiled.formatted("T", "pos", "item", { unit: "M" })).toBe(
+        "Revenue (Net)"
+      )
+      expect(recomputed.formatted("T", "pos", "item", { unit: "M" })).toBe(
+        "Revenue (Net)"
+      )
+      expect(auditor.formatted("pos", "item", { unit: "M" })).toBe(
+        "Revenue (Net)"
+      )
+      expect(standaloneAuditor.formatted("pos", "item", { unit: "M" })).toBe(
+        "Revenue (Net)"
+      )
+
+      expect(compiled.formatted("T", "non_num", "curr", { unit: "M" })).toBe(
+        "#DIV/0!"
+      )
+      expect(recomputed.formatted("T", "non_num", "curr", { unit: "M" })).toBe(
+        "#DIV/0!"
+      )
+      expect(auditor.formatted("non_num", "curr", { unit: "M" })).toBe(
+        "#DIV/0!"
+      )
+      expect(compiled.formatted("T", "non_num", "dt", { unit: "M" })).toBe(
+        "TRUE"
+      )
+      expect(auditor.formatted("non_num", "dt", { unit: "M" })).toBe("TRUE")
+      expect(compiled.formatted("T", "pos", "dt", { unit: "M" })).toBe(
+        "2024-12-31"
+      )
+      expect(auditor.formatted("pos", "dt", { unit: "M" })).toBe("2024-12-31")
+      expect(compiled.formatted("T", "neg", "dt", { unit: "M" })).toBe("#NUM!")
+      expect(auditor.formatted("neg", "dt", { unit: "M" })).toBe("#NUM!")
+      expect(
+        compiled.formatted("T", "near_zero_neg", "dt", { unit: "M" })
+      ).toBe("1900-01-00")
+      expect(compiled.formatted("T", "blank", "curr", { unit: "M" })).toBe("")
+      expect(auditor.formatted("blank", "curr", { unit: "M" })).toBe("")
+
+      expect(compiled.formatted("T", "pos", "curr", { unit: "M" })).toBe(
+        "$100.00M"
+      )
+      expect(auditor.formatted("pos", "curr", { unit: "M" })).toBe("$100.00M")
+      expect(standaloneAuditor.formatted("pos", "curr", { unit: "M" })).toBe(
+        "$100.00M"
+      )
+      expect(compiled.formatted("T", "neg", "curr", { unit: "M" })).toBe(
+        "($50.00M)"
+      )
+      expect(auditor.formatted("neg", "curr", { unit: "M" })).toBe("($50.00M)")
+      expect(standaloneAuditor.formatted("neg", "curr", { unit: "M" })).toBe(
+        "($50.00M)"
+      )
+      expect(recomputed.formatted("T", "neg", "curr", { unit: "M" })).toBe(
+        "($75.00M)"
+      )
+      expect(
+        compiled.formatted("T", "near_zero_neg", "curr", { unit: "M" })
+      ).toBe("$0M")
+      expect(
+        standaloneAuditor.formatted("near_zero_neg", "curr", { unit: "M" })
+      ).toBe("$0M")
+    } finally {
+      recomputed.dispose()
+      compiled.dispose()
+    }
+
+    // Both compiled.table() and standalone TableAuditor remain usable with custom theme format defaults after dispose()
+    expect(auditor.formatted("pos", "curr", { unit: "M" })).toBe("$100.00M")
+    expect(auditor.formatted("neg", "curr", { unit: "M" })).toBe("($50.00M)")
+    expect(auditor.formatted("near_zero_neg", "curr", { unit: "M" })).toBe(
+      "$0M"
+    )
+    expect(standaloneAuditor.formatted("pos", "curr", { unit: "M" })).toBe(
+      "$100.00M"
+    )
+    expect(standaloneAuditor.formatted("neg", "curr", { unit: "M" })).toBe(
+      "($50.00M)"
+    )
+
+    // Importing TableAuditor directly from dist/src/audit.js works without importing index.js first
+    const auditModuleUrl = new URL("../../dist/src/audit.js", import.meta.url)
+      .href
+    const directOut = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const { TableAuditor } = await import(${JSON.stringify(auditModuleUrl)});
+         const a = new TableAuditor({
+           tableId: "T",
+           title: "T",
+           subtitles: [],
+           sheet: "S1",
+           formatDefaults: { currencyDecimals: 2, numberDecimals: 0, percentageDecimals: 1, multipleDecimals: 1, basisPointsDecimals: 0 },
+           columns: [{ id: "curr", group: null, headers: ["Curr"], isGutter: false, isDescriptor: false, style: "data", shade: null }],
+           rows: [{ id: "neg", sectionTitle: null, isSectionHeader: false, isGutter: false, indent: 0, style: "data", shade: null }],
+           cells: {
+             'T["neg", "curr"]': {
+               row: "neg",
+               col: "curr",
+               value: { Number: -50 },
+               formattedValue: "($50.00)",
+               isFormula: false,
+               formulaExpr: null,
+               excelFormula: null,
+               physicalA1: "B3",
+               format: "currency",
+               decimals: null,
+               currency: "usd"
+             }
+           }
+         });
+         process.stdout.write(a.formatted("neg", "curr", { unit: "M" }));`,
+      ],
+      { encoding: "utf-8" }
+    )
+    expect(directOut).toBe("($50.00M)")
+  })
+
+  it("rejects unknown option keys and non-object options on TableAuditor.toMarkdown and formatted", () => {
+    const compiled = buildTestModel()
+    try {
+      const auditor = compiled.table("Performance")
+      const untyped = auditor as unknown as {
+        toMarkdown(arg1?: unknown, arg2?: unknown): string
+        formatted(row: string, col: string, options?: unknown): string
+      }
+
+      const sparseRows: unknown[] = []
+      sparseRows.length = 1
+      for (const badMdOpt of [
+        { bogus: 1 },
+        { show_ids: true },
+        { include_section_headers: false },
+        { [Symbol("compact")]: true },
+        123,
+        null,
+        false,
+        [],
+        new Date(0),
+        { showIds: "false" },
+        { compact: "false" },
+        { includeSectionHeaders: "false" },
+        { rows: "revenue" },
+        { cols: "2023A" },
+        { rows: [123] },
+        { rows: sparseRows },
+      ]) {
+        expect(() => untyped.toMarkdown(badMdOpt)).toThrow(SpecificationError)
+      }
+      expect(() => untyped.toMarkdown("values", { view: "formulas" })).toThrow(
+        SpecificationError
+      )
+      expect(() => untyped.toMarkdown("values", { bogus: 1 })).toThrow(
+        SpecificationError
+      )
+      expect(() => untyped.toMarkdown("values", 123)).toThrow(
+        SpecificationError
+      )
+      expect(() =>
+        untyped.toMarkdown({ view: "values" }, { showIds: true })
+      ).toThrow(SpecificationError)
+
+      for (const badFmtOpt of [
+        { units: "M" },
+        { [Symbol("unit")]: "M" },
+        { unit: 123 },
+        { unit: null },
+        "M",
+        123,
+        null,
+        [],
+        new Date(0),
+      ]) {
+        expect(() => untyped.formatted("revenue", "2024E", badFmtOpt)).toThrow(
+          SpecificationError
+        )
+      }
+    } finally {
+      compiled.dispose()
+    }
+  })
+
+  it("enforces maximum decimal precision bounds in WASM formatCellValue", () => {
+    const makeSynthetic = (
+      decimals: number | null,
+      currencyDecimals: number
+    ) => ({
+      tableId: "T",
+      title: "T",
+      subtitles: [],
+      sheet: "S1",
+      formatDefaults: {
+        currencyDecimals,
+        numberDecimals: 0,
+        percentageDecimals: 1,
+        multipleDecimals: 1,
+        basisPointsDecimals: 0,
+      },
+      columns: [
+        {
+          id: "c1",
+          group: null,
+          headers: ["C1"],
+          isGutter: false,
+          isDescriptor: false,
+          style: "data" as const,
+          shade: null,
+        },
+      ],
+      rows: [
+        {
+          id: "r1",
+          sectionTitle: null,
+          isSectionHeader: false,
+          isGutter: false,
+          indent: 0,
+          style: "data" as const,
+          shade: null,
+        },
+      ],
+      cells: {
+        'T["r1", "c1"]': {
+          row: "r1",
+          col: "c1",
+          value: { Number: 1.0 },
+          formattedValue: null,
+          isFormula: false,
+          formulaExpr: null,
+          excelFormula: null,
+          physicalA1: "B2",
+          format: "currency" as const,
+          decimals,
+          currency: "usd" as const,
+        },
+      },
+    })
+
+    // Boundary precision 14 succeeds
+    const okAuditor = new TableAuditor(makeSynthetic(14, 0))
+    expect(okAuditor.formatted("r1", "c1", { unit: "M" })).toBe(
+      "$1.00000000000000M"
+    )
+
+    // Explicit cell decimals > 14 reject with SpecificationError
+    const badCellAuditor = new TableAuditor(makeSynthetic(15, 0))
+    expect(() => badCellAuditor.formatted("r1", "c1", { unit: "M" })).toThrow(
+      SpecificationError
+    )
+
+    // Out-of-bounds formatDefaults reject with SpecificationError
+    const badDefaultsAuditor = new TableAuditor(makeSynthetic(null, 15))
+    expect(() =>
+      badDefaultsAuditor.formatted("r1", "c1", { unit: "M" })
+    ).toThrow(SpecificationError)
   })
 })

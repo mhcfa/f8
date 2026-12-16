@@ -17,11 +17,15 @@ from f8 import (
     BandItem,
     Cell,
     CellInputValue,
+    CellOptionsDict,
     CompiledModel,
+    CurrencyCode,
+    CurrencyCodeInput,
     HeaderFooter,
     HeaderFooterDict,
     Lane,
     LaneItem,
+    ManifestInput,
     Model,
     PageOrientation,
     PaperSize,
@@ -35,6 +39,7 @@ from f8 import (
     SpecificationError,
     Table,
     TableRef,
+    TableSpecDict,
 )
 
 
@@ -261,6 +266,79 @@ def test_scenario_5_point_cell_override_via_set_cell() -> None:
     with pytest.raises(ValueError, match="either 'value' or 'expr'"):
         table.set_cell(row="existing", col="c2", note="Invalid")
 
+    # Merging metadata onto an invalid existing-cell dict includes row/col context
+    bad_table = Table("TBad", title="Bad Existing Cells")
+    bad_table.add_column("c1", header="Col 1")
+    bad_table.add_row("r_empty", cells={"c1": {"note": "x"}})
+    bad_table.add_row("r_both", cells={"c1": {"value": 1, "expr": "2"}})
+
+    with pytest.raises(
+        ValueError,
+        match="row 'r_empty', col 'c1' must specify either 'value' or 'expr'",
+    ):
+        bad_table.set_cell("r_empty", "c1", style="bold")
+    with pytest.raises(
+        ValueError,
+        match="row 'r_both', col 'c1' cannot specify both 'value' and 'expr'",
+    ):
+        bad_table.set_cell("r_both", "c1", note="y")
+    with pytest.raises(
+        ValueError,
+        match="row 'r_empty', col 'c1' must specify either 'value' or 'expr'",
+    ):
+        bad_table.set_cells("r_empty", "c1", style="bold")
+
+    # Unknown or non-string cell dict keys fail eagerly on add_row, set_cell, and set_cells
+    from types import MappingProxyType
+
+    strict_tbl = Table("TStrictKeys", title="Strict Keys")
+    strict_tbl.add_column("c1", header="Col 1")
+    strict_tbl.add_row("r1", cells={"c1": 10.0})
+
+    with pytest.raises(ValueError, match="Unknown cell options key 'bogus'"):
+        strict_tbl.add_row(
+            "r_bad", cells={"c1": cast(CellOptionsDict, {"value": 10.0, "bogus": 1})}
+        )
+    with pytest.raises(ValueError, match="Unknown cell options key 'bogus'"):
+        strict_tbl.set_cell("r1", "c1", cast(CellOptionsDict, {"value": 20.0, "bogus": 1}))
+    with pytest.raises(ValueError, match="Unknown cell options key 'bogus'"):
+        strict_tbl.set_cells("r1", "c1", cast(CellOptionsDict, {"value": 20.0, "bogus": 1}))
+    with pytest.raises(ValueError, match="Unknown cell options key 123"):
+        strict_tbl.set_cell("r1", "c1", cast(CellOptionsDict, {"value": 20.0, 123: "bad"}))
+
+    # Read-only Mapping cell overrides normalize currency and reject unknown keys
+    with pytest.raises(ValueError, match="Unknown cell options key 'bogus'"):
+        strict_tbl.add_row(
+            "r_proxy_bad",
+            cells={"c1": cast(CellOptionsDict, MappingProxyType({"value": 10.0, "bogus": 1}))},
+        )
+    strict_tbl.add_row(
+        "r_proxy",
+        cells={
+            "c1": cast(
+                CellOptionsDict,
+                MappingProxyType({"value": 15.0, "format": "currency", "currency": "USD"}),
+            )
+        },
+    )
+    strict_tbl.set_cell("r_proxy", "c1", style="bold")
+    spec_rows = strict_tbl.__f8_spec__()["rows"]
+    assert spec_rows == [
+        {"kind": "data", "id": "r1", "cells": {"c1": 10.0}},
+        {
+            "kind": "data",
+            "id": "r_proxy",
+            "cells": {
+                "c1": {
+                    "value": 15.0,
+                    "style": "bold",
+                    "format": "currency",
+                    "currency": "usd",
+                }
+            },
+        },
+    ]
+
 
 def test_scenario_6_header_specification_validation() -> None:
     table = Table("T1", title="Table 1")
@@ -296,6 +374,15 @@ def test_scenario_7_duplicate_identifier_validation() -> None:
     sheet = model.add_sheet("Sheet1")
     with pytest.raises(ValueError, match="Sheet 'Sheet1' already exists"):
         model.add_sheet("Sheet1")
+    with pytest.raises(ValueError, match="Sheet 'sheet1' already exists"):
+        model.add_sheet("sheet1")
+    with pytest.raises(ValueError, match="Sheet 'SHEET1' already exists"):
+        model.add_sheet("SHEET1")
+
+    # get_sheet remains exact-match even though add_sheet is case-insensitive
+    assert model.get_sheet("Sheet1") is sheet
+    with pytest.raises(KeyError, match="Sheet 'sheet1' not found"):
+        model.get_sheet("sheet1")
 
     table = sheet.add_table("T1", title="Table 1")
     with pytest.raises(ValueError, match="Table 'T1' already exists"):
@@ -410,21 +497,56 @@ def test_scenario_10_worksheet_freeze_panes_split_coordinates() -> None:
     with pytest.raises(ValueError, match="freeze_panes"):
         Sheet("DirectInvalid", freeze_panes=(2, -1))
 
+    # Non-int elements (bool, float, NaN, inf, str, None) raise TypeError eagerly
+    bad_typed_freeze_panes: list[object] = [
+        (True, False),
+        (1, True),
+        (1.5, 0),
+        (0, 2.5),
+        (float("nan"), 0),
+        (0, float("inf")),
+        ("1", 0),
+        (None, 0),
+        [1, 2],
+        "12",
+        b"\x01\x02",
+        {"row": 1, "col": 2},
+        123,
+    ]
+    for bad_fp in bad_typed_freeze_panes:
+        with pytest.raises(TypeError, match="freeze_panes"):
+            Sheet("BadType", freeze_panes=cast(tuple[int, int], bad_fp))
+        with pytest.raises(TypeError, match="freeze_panes"):
+            model.add_sheet("BadTypeModel", freeze_panes=cast(tuple[int, int], bad_fp))
+
+    # Wrong-length tuples raise ValueError eagerly
+    for bad_len_fp in ((), (1,), (1, 2, 3)):
+        with pytest.raises(ValueError, match="freeze_panes"):
+            Sheet("BadLen", freeze_panes=cast(tuple[int, int], bad_len_fp))
+
 
 def test_currency_normalization() -> None:
+    table_curr: CurrencyCodeInput = "USD"
+    cell_opts: CellOptionsDict = {"value": 50.0, "format": "currency", "currency": "CAD"}
     model = Model()
     sheet = model.add_sheet("Sheet1")
-    table = sheet.add_table("T1", title="Table 1", currency="USD")
-    table.add_column("c1", header="Col 1", currency="EUR")
+    table = sheet.add_table("T1", title="Table 1", currency=table_curr)
+    table.add_column("c1", header="Col 1", format="currency", currency="EUR")
     table.add_column("c2", header="Col 2")
+    table.add_column("c3", header="Col 3", format="currency")
     table.add_row(
         "r1",
         cells={
-            "c1": Cell(100.0, currency="GBP"),
-            "c2": {"value": 50.0, "currency": "CAD"},
+            "c1": Cell(100.0, format="currency", currency="GBP"),
+            "c2": cell_opts,
+            "c3": 25.0,
         },
+        format="currency",
         currency="JPY",
     )
+    table.add_row("r2", cells={"c1": 10.0, "c2": 20.0, "c3": 30.0}, format="currency")
+    table.set_cell("r2", "c1", value=11.0, format="currency", currency="CHF")
+    table.set_cells("r2", ["c2", "c3"], value=22.0, format="currency", currency="AUD")
 
     _manifest, tables = model.__f8_spec__()
     assert tables[0] == {
@@ -438,6 +560,7 @@ def test_currency_normalization() -> None:
                 "id": "c1",
                 "role": "measure",
                 "headers": ["Col 1"],
+                "format": "currency",
                 "currency": "eur",
             },
             {
@@ -446,19 +569,46 @@ def test_currency_normalization() -> None:
                 "role": "measure",
                 "headers": ["Col 2"],
             },
+            {
+                "kind": "data",
+                "id": "c3",
+                "role": "measure",
+                "headers": ["Col 3"],
+                "format": "currency",
+            },
         ],
         "rows": [
             {
                 "kind": "data",
                 "id": "r1",
+                "format": "currency",
                 "currency": "jpy",
                 "cells": {
-                    "c1": {"value": 100.0, "currency": "gbp"},
-                    "c2": {"value": 50.0, "currency": "cad"},
+                    "c1": {"value": 100.0, "format": "currency", "currency": "gbp"},
+                    "c2": {"value": 50.0, "format": "currency", "currency": "cad"},
+                    "c3": 25.0,
                 },
-            }
+            },
+            {
+                "kind": "data",
+                "id": "r2",
+                "format": "currency",
+                "cells": {
+                    "c1": {"value": 11.0, "format": "currency", "currency": "chf"},
+                    "c2": {"value": 22.0, "format": "currency", "currency": "aud"},
+                    "c3": {"value": 22.0, "format": "currency", "currency": "aud"},
+                },
+            },
         ],
     }
+
+    compiled = model.compile()
+    c1_curr: CurrencyCode | None = compiled.inspect_cell("T1", "r1", "c1")["currency"]
+    assert c1_curr == "gbp"
+    assert compiled.inspect_cell("T1", "r1", "c2")["currency"] == "cad"
+    assert compiled.inspect_cell("T1", "r1", "c3")["currency"] == "jpy"
+    assert compiled.inspect_cell("T1", "r2", "c1")["currency"] == "chf"
+    assert compiled.inspect_cell("T1", "r2", "c2")["currency"] == "aud"
 
 
 def test_cell_input_value_runtime_evaluation() -> None:
@@ -551,7 +701,7 @@ def test_custom_theme_dict_on_model_init() -> None:
     table.add_row("r1", cells={"c1": 100.0})
 
     manifest, _ = model.__f8_spec__()
-    assert manifest["theme"] == custom_theme
+    assert manifest.get("theme") == custom_theme
 
     compiled = model.compile()
     assert compiled.summary()["theme_name"] == "firm_custom"
@@ -646,7 +796,7 @@ def test_custom_theme_path_on_model_init(tmp_path: Path) -> None:
     table.add_row("r1", cells={"c1": 100.0})
 
     manifest, _ = model.__f8_spec__()
-    assert manifest["theme"] == workspace_theme
+    assert manifest.get("theme") == workspace_theme
 
     compiled = model.compile()
     assert compiled.summary()["theme_name"] == "corporate_navy"
@@ -1752,7 +1902,7 @@ def test_sheet_grid_layout_validation_and_diagnostics() -> None:
             Sheet("BadWidth", layout="grid", col_width=bad_w)
 
     # Scenario 7: Raw compile rejects unknown fields on layout and out-of-bounds Pass 1 col_width
-    minimal_table = {
+    minimal_table: TableSpecDict = {
         "id": "T1",
         "title": "T1",
         "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
@@ -1766,17 +1916,23 @@ def test_sheet_grid_layout_validation_and_diagnostics() -> None:
     ):
         with pytest.raises(SpecificationError):
             f8.compile(
-                {
-                    "model_name": "BadRawLayout",
-                    "theme": "corporate_navy",
-                    "sheets": [
+                cast(
+                    ManifestInput,
+                    cast(
+                        object,
                         {
-                            "name": "S1",
-                            "layout": bad_layout,
-                            "bands": [{"lanes": [{"tables": ["T1"]}]}],
-                        }
-                    ],
-                },
+                            "model_name": "BadRawLayout",
+                            "theme": "corporate_navy",
+                            "sheets": [
+                                {
+                                    "name": "S1",
+                                    "layout": bad_layout,
+                                    "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                                }
+                            ],
+                        },
+                    ),
+                ),
                 [minimal_table],
             )
 
@@ -2194,15 +2350,15 @@ def test_sheet_print_settings_sdk_cascade_validation_and_e2e_parity() -> None:
 
     # Scenario 7: Raw f8.compile Pass 1 rejections
     # (empty header {}, smuggling, page_break rules, unknown fields)
-    min_tbl: dict[str, object] = {
+    min_tbl: TableSpecDict = {
         "id": "T1",
         "title": "T1",
         "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
         "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
     }
-    min_tbl2: dict[str, object] = {**min_tbl, "id": "T2"}
+    min_tbl2: TableSpecDict = {**min_tbl, "id": "T2"}
 
-    raw_invalid_cases: list[tuple[dict[str, object], list[dict[str, object]]]] = [
+    raw_invalid_cases: list[tuple[dict[str, object], list[TableSpecDict]]] = [
         # Empty header {}
         (
             {
@@ -2295,5 +2451,5 @@ def test_sheet_print_settings_sdk_cascade_validation_and_e2e_parity() -> None:
     ]
     for bad_manifest, bad_tables in raw_invalid_cases:
         with pytest.raises(SpecificationError) as exc_info:
-            f8.compile(bad_manifest, bad_tables)
+            f8.compile(cast(ManifestInput, cast(object, bad_manifest)), bad_tables)
         assert exc_info.value.table is None

@@ -67,14 +67,14 @@ table = sheet.add_table(
     id: str,
     title: str,
     subtitle: str | Sequence[str] | None = None,
-    currency: CurrencyCode | None = None,
+    currency: CurrencyCodeInput | None = None,
     collapsible: bool = False,
 ) -> Table
 compiled = f8.compile(manifest: ManifestInput, tables: Sequence[TableInput]) -> CompiledModel
 ```
 
 - `Model`:
-  - `add_sheet(...) -> Sheet`: Appends worksheet (duplicate `name`, negative `freeze_panes`, invalid `layout`, `col_width` with `"auto"`, or `col_width` outside `1.0..=255.0` raises `ValueError`; `bool`/non-numeric `col_width` raises `TypeError`).
+  - `add_sheet(...) -> Sheet`: Appends worksheet (case-insensitive duplicate `name`, wrong-length/negative `freeze_panes`, invalid `layout`, `col_width` with `"auto"`, or `col_width` outside `1.0..=255.0` raises `ValueError`; non-tuple/`bool`/non-int `freeze_panes` or `bool`/non-numeric `col_width` raises `TypeError`).
   - `get_sheet(name) -> Sheet` / `get_table(id) -> Table`: Lookup across model (`KeyError` if absent).
   - `sheets: list[Sheet]` / `tables: list[Table]`: Ordered containers across model.
   - `compile() -> CompiledModel`: Runs all compiler passes and returns inspection/emission facade.
@@ -103,7 +103,7 @@ table.add_column(
     shade: Shade | None = None,
     format: FormatPreset | None = None,
     decimals: int | None = None,
-    currency: CurrencyCode | None = None,
+    currency: CurrencyCodeInput | None = None,
     expr: str | None = None,
 ) -> Table
 
@@ -116,7 +116,7 @@ table.add_row(
     shade: Shade | None = None,
     format: FormatPreset | None = None,
     decimals: int | None = None,
-    currency: CurrencyCode | None = None,
+    currency: CurrencyCodeInput | None = None,
 ) -> Table
 ```
 
@@ -139,12 +139,12 @@ class Cell:
     shade: Shade | None = None
     format: FormatPreset | None = None
     decimals: int | None = None
-    currency: CurrencyCode | None = None
+    currency: CurrencyCodeInput | None = None
     indent: int | None = None
     note: str | None = None
 
 type CellValueLiteral = float | int | str | bool | None
-type CellInputValue = CellValueLiteral | Cell | DetailedCellDict
+type CellInputValue = CellValueLiteral | Cell | DetailedCellDict | CellOptionsDict
 type AxisSelector = str | Iterable[str] | slice
 
 table.set_cell(
@@ -152,7 +152,7 @@ table.set_cell(
     value: CellValueLiteral | _Unset = _UNSET, expr: str | None = None,
     style: SemanticStyle | None = None, highlight: bool | None = None,
     shade: Shade | None = None, format: FormatPreset | None = None,
-    decimals: int | None = None, currency: CurrencyCode | None = None,
+    decimals: int | None = None, currency: CurrencyCodeInput | None = None,
     indent: int | None = None, note: str | None = None,
 ) -> Table
 
@@ -161,12 +161,12 @@ table.set_cells(
     value: CellValueLiteral | _Unset = _UNSET, expr: str | None = None,
     style: SemanticStyle | None = None, highlight: bool | None = None,
     shade: Shade | None = None, format: FormatPreset | None = None,
-    decimals: int | None = None, currency: CurrencyCode | None = None,
+    decimals: int | None = None, currency: CurrencyCodeInput | None = None,
     indent: int | None = None, note: str | None = None,
 ) -> Table
 ```
 
-- Payload exclusivity: `Cell` and `DetailedCellDict` on new cells must set `value` XOR `expr` (`ValueError` at construction, `SpecificationError` at compile). `value=None` (or literal `None`) creates an explicit empty cell.
+- Payload exclusivity: `Cell` and `CellOptionsDict` / `DetailedCellDict` on new cells must set `value` XOR `expr` (`ValueError` at construction, `SpecificationError` at compile). `value=None` (or literal `None`) creates an explicit empty cell.
 - Attribute constraints (`SpecificationError`):
   - `indent`: Integer `0..=255`; `> 0` valid only on `descriptor` cells (rejected on `measure`).
   - `currency`: Cannot pair with non-`"currency"` `format` on the same spec level; resolves to `None` when effective `format != "currency"` or on `descriptor` columns.

@@ -9,7 +9,7 @@ use crate::compiler::ir::id::CellId;
 use crate::compiler::ir::symbol::SymbolTable;
 use crate::expr::ast::{BinaryOp, Expr, Literal, UnaryOp};
 use crate::functions::error::FunctionError;
-use crate::functions::registry::{FunctionRegistry, StageAError, StaticRef};
+use crate::functions::{FunctionRegistry, StageAError, StaticRef};
 use crate::value::{CellValue, ExcelError, TypeError};
 
 /// Zero-clone cell value lookup over either a single complete map or a base + delta overlay.
