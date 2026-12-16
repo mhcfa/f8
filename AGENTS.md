@@ -16,9 +16,9 @@
 - Spec-driven: Invoke `spec-driven-development` when a change alters or introduces a contract (schemas, AST/IR/DSL, module boundaries, public CLI/SDK/API), carries open architectural trade-offs, or spans multiple increments.
 - Direct execution: Handle single-increment work within existing contracts (e.g., bug fixes, self-contained features, refactors, doc/skill updates) directly without draft specs or subagents. Escalate to spec-driven if a contract or boundary change emerges.
 - Design alignment: Surface architectural ambiguities, conflicting instructions or invariants, and cases where literal compliance defeats intent before coding; never silently pick a side. Settle empirical questions (runtime, API, or layout behavior) with a throwaway probe in scratch before asking. Separate verified facts from inferences and assumptions.
-- Architectural tension: When existing structure would force the change into bolted-on branches, cross-layer leaks, duplicated state, or awkward adapters, stop before patching on top—even for a scoped request. Name the structural mismatch and propose a reshape-first plan (or explicit trade-off) for approval.
+- Architectural tension: When existing structure would force the change into bolted-on branches, cross-layer leaks, duplicated state, or awkward adapters, stop before patching on top, even for a scoped request. Name the structural mismatch and propose a reshape-first plan (or explicit trade-off) for approval.
 - Testing: Every executable behavior change requires falsifiable tests that fail if the behavior regresses. For bug fixes, reproduce the defect with a failing test before changing production code to confirm root cause.
-- Debugging: After two failed attempts sharing one assumption, stop—state the shared premise explicitly and test it directly before writing another fix. Revert changes from refuted hypotheses; never leave "might help" guards behind.
+- Debugging: After two failed attempts sharing one assumption, stop: state the shared premise explicitly and test it directly before writing another fix. Revert changes from refuted hypotheses; never leave "might help" guards behind.
 
 ## Hard rules
 
@@ -82,11 +82,12 @@
 
 ## Writing style
 
-Applies to documentation, specs, docstrings, and commit messages.
+Match prose register to the artifact's audience and lifecycle:
 
-- Telegraphic & high-density: Favor bulleted lists, sentence fragments, structured tables, sentence case, and plain `Key: value` labels; omit narrative filler, pleasantries, and redundant conclusions.
-- No document hyperlinks: Cite workspace documents and code files by backticked filename.
-- No LaTeX math: Avoid `$...$`, `$$...$$`, `\frac`, or `\text` unless requested.
+- Internal docs, specs, logs, docstrings & commits (`docs/architecture.md`, `docs/specs/drafts/`, state logs, docstrings, commit bodies): Telegraphic and high-density. Favor bulleted lists, terse fragments, compact tables, sentence case, and `Key: value` labels; omit narrative filler, pleasantries, and redundant conclusions.
+- Agent instructions (`AGENTS.md`, `SKILL.md`, `references/`): Calm, atomic imperative sentences. State one concise rule and its reason per leaf bullet, front-load applicability conditions (`When X:`), and refactor overgrown bullets instead of appending parenthetical or em-dash caveats (`skill-authoring`).
+- User- & reader-facing surfaces (`README.md`, CLI/UI copy, rendered deliverables): Clear, plain prose calibrated to the reader; never expose internal `Key: value` shorthand or repository scaffolding.
+- Shared mechanical hygiene (internal docs & agent instructions): Cite workspace documents and code files by backticked path (no Markdown hyperlinks), and avoid LaTeX math (`$...$`, `$$...$$`, `\frac`, `\text`) unless requested.
 
 ## Git conventions
 
