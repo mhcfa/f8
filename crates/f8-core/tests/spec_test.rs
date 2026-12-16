@@ -2089,3 +2089,428 @@ fn test_strict_deny_unknown_fields_across_all_input_and_option_schemas() {
     // 5. EmissionOptions rejects unknown fields (e.g. camelCase typo)
     assert!(serde_json::from_str::<EmissionOptions>(r#"{"valuesOnly": true}"#).is_err());
 }
+
+#[test]
+fn test_i128_u128_deserialization_for_value_literal_cell_input_and_row_spec() {
+    use serde::Deserialize;
+    use serde::de::value::{Error as DeError, MapDeserializer, SeqDeserializer};
+
+    #[derive(Clone)]
+    enum TestVal {
+        Bool(bool),
+        U64(u64),
+        Str(String),
+        Bytes(Vec<u8>),
+        I128(i128),
+        U128(u128),
+        Null,
+        Seq(Vec<TestVal>),
+        Map(Vec<(String, TestVal)>),
+        AnyMap(Vec<(TestVal, TestVal)>),
+    }
+
+    impl<'de> serde::Deserializer<'de> for TestVal {
+        type Error = DeError;
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, DeError> {
+            match self {
+                Self::Bool(b) => visitor.visit_bool(b),
+                Self::U64(v) => visitor.visit_u64(v),
+                Self::Str(s) => visitor.visit_string(s),
+                Self::Bytes(b) => visitor.visit_byte_buf(b),
+                Self::I128(v) => visitor.visit_i128(v),
+                Self::U128(v) => visitor.visit_u128(v),
+                Self::Null => visitor.visit_unit(),
+                Self::Seq(items) => visitor.visit_seq(SeqDeserializer::new(items.into_iter())),
+                Self::Map(entries) => visitor.visit_map(MapDeserializer::new(entries.into_iter())),
+                Self::AnyMap(entries) => {
+                    visitor.visit_map(MapDeserializer::new(entries.into_iter()))
+                }
+            }
+        }
+
+        fn deserialize_option<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, DeError> {
+            match self {
+                Self::Null => visitor.visit_none(),
+                other @ (Self::Bool(_)
+                | Self::U64(_)
+                | Self::Str(_)
+                | Self::Bytes(_)
+                | Self::I128(_)
+                | Self::U128(_)
+                | Self::Seq(_)
+                | Self::Map(_)
+                | Self::AnyMap(_)) => visitor.visit_some(other),
+            }
+        }
+
+        fn deserialize_enum<V: serde::de::Visitor<'de>>(
+            self,
+            _name: &'static str,
+            _variants: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, DeError> {
+            match self {
+                Self::Str(s) => {
+                    visitor.visit_enum(serde::de::IntoDeserializer::into_deserializer(s))
+                }
+                other @ (Self::Bool(_)
+                | Self::U64(_)
+                | Self::Bytes(_)
+                | Self::I128(_)
+                | Self::U128(_)
+                | Self::Null
+                | Self::Seq(_)
+                | Self::Map(_)
+                | Self::AnyMap(_)) => other.deserialize_any(visitor),
+            }
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf unit unit_struct newtype_struct seq tuple tuple_struct
+            map struct identifier ignored_any
+        }
+    }
+
+    impl<'de> serde::de::IntoDeserializer<'de, DeError> for TestVal {
+        type Deserializer = Self;
+
+        fn into_deserializer(self) -> Self::Deserializer {
+            self
+        }
+    }
+
+    let pos_large: u128 = 100_000_000_000_000_000_000;
+    let neg_large: i128 = -100_000_000_000_000_000_000;
+
+    // 1. ValueLiteral accepts i128 and u128 directly.
+    assert_eq!(
+        ValueLiteral::deserialize(TestVal::U128(pos_large)).unwrap(),
+        ValueLiteral::Number(pos_large as f64)
+    );
+    assert_eq!(
+        ValueLiteral::deserialize(TestVal::I128(neg_large)).unwrap(),
+        ValueLiteral::Number(neg_large as f64)
+    );
+    assert_eq!(
+        ValueLiteral::deserialize(TestVal::U128(u128::MAX)).unwrap(),
+        ValueLiteral::Number(u128::MAX as f64)
+    );
+    assert_eq!(
+        ValueLiteral::deserialize(TestVal::I128(i128::MIN)).unwrap(),
+        ValueLiteral::Number(i128::MIN as f64)
+    );
+
+    // 2. CellInput accepts bare i128/u128 and detailed { value: i128/u128 } without Content buffering.
+    assert_eq!(
+        CellInput::deserialize(TestVal::U128(pos_large)).unwrap(),
+        CellInput::Literal(ValueLiteral::Number(pos_large as f64))
+    );
+    assert_eq!(
+        CellInput::deserialize(TestVal::I128(neg_large)).unwrap(),
+        CellInput::Literal(ValueLiteral::Number(neg_large as f64))
+    );
+    assert_eq!(
+        CellInput::deserialize(TestVal::Map(vec![
+            ("value".to_string(), TestVal::U128(pos_large)),
+            ("note".to_string(), TestVal::Str("big".to_string())),
+        ]))
+        .unwrap(),
+        CellInput::Detailed(DetailedCellInput {
+            value: Some(ValueLiteral::Number(pos_large as f64)),
+            note: Some("big".to_string()),
+            ..Default::default()
+        })
+    );
+    assert_eq!(
+        CellInput::deserialize(TestVal::Map(vec![(
+            "value".to_string(),
+            TestVal::I128(neg_large)
+        )]))
+        .unwrap(),
+        CellInput::Detailed(DetailedCellInput {
+            value: Some(ValueLiteral::Number(neg_large as f64)),
+            ..Default::default()
+        })
+    );
+    assert!(CellInput::deserialize(TestVal::Seq(vec![TestVal::U128(1)])).is_err());
+    let unknown_cell_err = CellInput::deserialize(TestVal::Map(vec![(
+        "unknown_field".to_string(),
+        TestVal::U128(1),
+    )]))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        unknown_cell_err.contains("unknown field"),
+        "expected direct unknown field error from DetailedCellInput, got: {unknown_cell_err}"
+    );
+
+    // 3. RowSpec accepts i128/u128 cells whether `kind` is first or last.
+    let cells_map = || {
+        TestVal::Map(vec![
+            ("c_bare_pos".to_string(), TestVal::U128(pos_large)),
+            ("c_bare_neg".to_string(), TestVal::I128(neg_large)),
+            (
+                "c_det_pos".to_string(),
+                TestVal::Map(vec![("value".to_string(), TestVal::U128(u128::MAX))]),
+            ),
+            (
+                "c_det_neg".to_string(),
+                TestVal::Map(vec![("value".to_string(), TestVal::I128(i128::MIN))]),
+            ),
+            (
+                "c_det_null".to_string(),
+                TestVal::Map(vec![
+                    ("value".to_string(), TestVal::Null),
+                    ("note".to_string(), TestVal::Null),
+                ]),
+            ),
+        ])
+    };
+
+    let row_kind_first = RowSpec::deserialize(TestVal::Map(vec![
+        ("kind".to_string(), TestVal::Str("data".to_string())),
+        ("id".to_string(), TestVal::Str("r1".to_string())),
+        ("style".to_string(), TestVal::Str("total".to_string())),
+        ("highlight".to_string(), TestVal::Bool(true)),
+        ("decimals".to_string(), TestVal::U64(2)),
+        ("format".to_string(), TestVal::Str("currency".to_string())),
+        ("currency".to_string(), TestVal::Str("usd".to_string())),
+        ("expr".to_string(), TestVal::Null),
+        ("cells".to_string(), cells_map()),
+    ]))
+    .unwrap();
+
+    let row_kind_last = RowSpec::deserialize(TestVal::Map(vec![
+        ("id".to_string(), TestVal::Str("r1".to_string())),
+        ("style".to_string(), TestVal::Str("total".to_string())),
+        ("highlight".to_string(), TestVal::Bool(true)),
+        ("decimals".to_string(), TestVal::U64(2)),
+        ("format".to_string(), TestVal::Str("currency".to_string())),
+        ("currency".to_string(), TestVal::Str("usd".to_string())),
+        ("expr".to_string(), TestVal::Null),
+        ("cells".to_string(), cells_map()),
+        ("kind".to_string(), TestVal::Str("data".to_string())),
+    ]))
+    .unwrap();
+
+    assert_eq!(row_kind_first, row_kind_last);
+    let RowSpec::Data(data_row) = row_kind_first else {
+        panic!("expected RowSpec::Data");
+    };
+    assert_eq!(data_row.style, Some(SemanticStyle::Total));
+    assert_eq!(
+        data_row.cells.get(&ColId::from("c_bare_pos")),
+        Some(&CellInput::Literal(ValueLiteral::Number(pos_large as f64)))
+    );
+    assert_eq!(
+        data_row.cells.get(&ColId::from("c_bare_neg")),
+        Some(&CellInput::Literal(ValueLiteral::Number(neg_large as f64)))
+    );
+    assert_eq!(
+        data_row.cells.get(&ColId::from("c_det_pos")),
+        Some(&CellInput::Detailed(DetailedCellInput {
+            value: Some(ValueLiteral::Number(u128::MAX as f64)),
+            ..Default::default()
+        }))
+    );
+    assert_eq!(
+        data_row.cells.get(&ColId::from("c_det_neg")),
+        Some(&CellInput::Detailed(DetailedCellInput {
+            value: Some(ValueLiteral::Number(i128::MIN as f64)),
+            ..Default::default()
+        }))
+    );
+    assert_eq!(
+        data_row.cells.get(&ColId::from("c_det_null")),
+        Some(&CellInput::Detailed(DetailedCellInput {
+            value: Some(ValueLiteral::Null),
+            ..Default::default()
+        }))
+    );
+
+    // 4. Out-of-order RowSpec validation still enforces strict unknown/duplicate/missing fields.
+    assert!(
+        RowSpec::deserialize(TestVal::Map(vec![
+            ("style".to_string(), TestVal::Str("bold".to_string())),
+            ("title".to_string(), TestVal::Str("Sec".to_string())),
+            (
+                "kind".to_string(),
+                TestVal::Str("section_header".to_string())
+            ),
+        ]))
+        .unwrap_err()
+        .to_string()
+        .contains("unknown field")
+    );
+    assert!(
+        RowSpec::deserialize(TestVal::Map(vec![
+            ("title".to_string(), TestVal::Str("G".to_string())),
+            ("kind".to_string(), TestVal::Str("gutter".to_string())),
+        ]))
+        .unwrap_err()
+        .to_string()
+        .contains("unknown field")
+    );
+    for dup_kind_row in [
+        TestVal::Map(vec![
+            ("kind".to_string(), TestVal::Str("data".to_string())),
+            ("id".to_string(), TestVal::Str("r1".to_string())),
+            ("kind".to_string(), TestVal::Str("data".to_string())),
+        ]),
+        TestVal::Map(vec![
+            ("id".to_string(), TestVal::Str("r1".to_string())),
+            ("kind".to_string(), TestVal::Str("data".to_string())),
+            ("kind".to_string(), TestVal::Str("data".to_string())),
+        ]),
+        TestVal::Map(vec![
+            (
+                "kind".to_string(),
+                TestVal::Str("section_header".to_string()),
+            ),
+            ("title".to_string(), TestVal::Str("Sec".to_string())),
+            (
+                "kind".to_string(),
+                TestVal::Str("section_header".to_string()),
+            ),
+        ]),
+        TestVal::Map(vec![
+            ("kind".to_string(), TestVal::Str("gutter".to_string())),
+            ("kind".to_string(), TestVal::Str("gutter".to_string())),
+        ]),
+    ] {
+        let err = RowSpec::deserialize(dup_kind_row).unwrap_err().to_string();
+        assert!(
+            err.contains("duplicate field `kind`"),
+            "expected duplicate field `kind`, got: {err}"
+        );
+    }
+    assert!(
+        RowSpec::deserialize(TestVal::Map(vec![(
+            "id".to_string(),
+            TestVal::Str("r1".to_string())
+        )]))
+        .unwrap_err()
+        .to_string()
+        .contains("missing field `kind`")
+    );
+
+    // 5. `kind` requires a strict string tag (never externally-tagged dict syntax).
+    for non_string_kind in [
+        TestVal::Map(vec![
+            (
+                "kind".to_string(),
+                TestVal::Map(vec![("data".to_string(), TestVal::Null)]),
+            ),
+            ("id".to_string(), TestVal::Str("r1".to_string())),
+        ]),
+        TestVal::Map(vec![
+            (
+                "kind".to_string(),
+                TestVal::Map(vec![("data".to_string(), TestVal::U64(123))]),
+            ),
+            ("id".to_string(), TestVal::Str("r1".to_string())),
+        ]),
+        TestVal::Map(vec![(
+            "kind".to_string(),
+            TestVal::Map(vec![("gutter".to_string(), TestVal::Null)]),
+        )]),
+    ] {
+        assert!(RowSpec::deserialize(non_string_kind).is_err());
+    }
+    assert!(
+        RowSpec::deserialize(TestVal::Map(vec![(
+            "kind".to_string(),
+            TestVal::Str("bogus".to_string()),
+        )]))
+        .unwrap_err()
+        .to_string()
+        .contains("unknown variant `bogus`")
+    );
+
+    // 6. Buffered enum map deserialization rejects empty or multi-key maps when `kind` is not first.
+    for bad_enum_map in [
+        TestVal::Map(vec![
+            ("total".to_string(), TestVal::Null),
+            ("extra".to_string(), TestVal::U64(1)),
+        ]),
+        TestVal::Map(vec![]),
+    ] {
+        let err = RowSpec::deserialize(TestVal::Map(vec![
+            ("id".to_string(), TestVal::Str("r1".to_string())),
+            ("style".to_string(), bad_enum_map),
+            ("kind".to_string(), TestVal::Str("data".to_string())),
+        ]))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("map with a single key"),
+            "expected single-key map error, got: {err}"
+        );
+    }
+
+    // 7. Buffered row fields reject byte payloads regardless of `kind` position.
+    for byte_row in [
+        TestVal::Map(vec![
+            ("kind".to_string(), TestVal::Str("data".to_string())),
+            ("id".to_string(), TestVal::Bytes(b"r1".to_vec())),
+        ]),
+        TestVal::Map(vec![
+            ("id".to_string(), TestVal::Bytes(b"r1".to_vec())),
+            ("kind".to_string(), TestVal::Str("data".to_string())),
+        ]),
+    ] {
+        assert!(RowSpec::deserialize(byte_row).is_err());
+    }
+
+    // 8. Integer-keyed enum maps and integer-keyed detailed cell maps are rejected
+    // regardless of `kind` position (never selecting enum variants or struct fields by index).
+    for (field, int_key) in [("style", 3u64), ("format", 0u64), ("currency", 1u64)] {
+        let int_enum_map = TestVal::AnyMap(vec![(TestVal::U64(int_key), TestVal::Null)]);
+        for row_val in [
+            TestVal::Map(vec![
+                ("kind".to_string(), TestVal::Str("data".to_string())),
+                ("id".to_string(), TestVal::Str("r1".to_string())),
+                (field.to_string(), int_enum_map.clone()),
+            ]),
+            TestVal::Map(vec![
+                ("id".to_string(), TestVal::Str("r1".to_string())),
+                (field.to_string(), int_enum_map),
+                ("kind".to_string(), TestVal::Str("data".to_string())),
+            ]),
+        ] {
+            assert!(
+                RowSpec::deserialize(row_val).is_err(),
+                "expected integer-keyed enum map for '{field}' to fail"
+            );
+        }
+    }
+    let int_detailed_cell = TestVal::AnyMap(vec![(TestVal::U64(0), TestVal::U64(10))]);
+    for row_val in [
+        TestVal::Map(vec![
+            ("kind".to_string(), TestVal::Str("data".to_string())),
+            ("id".to_string(), TestVal::Str("r1".to_string())),
+            (
+                "cells".to_string(),
+                TestVal::Map(vec![("c1".to_string(), int_detailed_cell.clone())]),
+            ),
+        ]),
+        TestVal::Map(vec![
+            ("id".to_string(), TestVal::Str("r1".to_string())),
+            (
+                "cells".to_string(),
+                TestVal::Map(vec![("c1".to_string(), int_detailed_cell)]),
+            ),
+            ("kind".to_string(), TestVal::Str("data".to_string())),
+        ]),
+    ] {
+        assert!(RowSpec::deserialize(row_val).is_err());
+    }
+}

@@ -2693,3 +2693,200 @@ def test_concurrent_inspection_and_dag_queries_thread_safe(
         futures = [executor.submit(_run_worker, idx) for idx in range(workers)]
         for future in futures:
             future.result()
+
+
+def test_compile_large_integer_i128_u128_literals_and_invalid_cell_inputs() -> None:
+    manifest: dict[str, object] = {
+        "model_name": "LargeIntModel",
+        "sheets": [{"name": "Main", "bands": [{"lanes": [{"tables": ["T"]}]}]}],
+    }
+
+    def _compile_single_cell(
+        cell: object,
+        *,
+        kind_last: bool = False,
+    ) -> CompiledModel:
+        row: dict[str, object] = (
+            {"id": "r1", "cells": {"c1": cell}, "kind": "data"}
+            if kind_last
+            else {"kind": "data", "id": "r1", "cells": {"c1": cell}}
+        )
+        tables: list[dict[str, object]] = [
+            {
+                "id": "T",
+                "title": "Large Ints",
+                "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                "rows": [row],
+            }
+        ]
+        return f8.compile(manifest, tables)
+
+    large_cases: tuple[int, ...] = (
+        10**20,
+        -(10**20),
+        2**128 - 1,
+        -(2**127),
+        2**64,
+        -(2**63) - 1,
+    )
+
+    for value in large_cases:
+        expected = float(value)
+
+        compiled_bare = _compile_single_cell(value)
+        assert compiled_bare.num("T", "r1", "c1") == expected
+
+        compiled_detailed = _compile_single_cell({"value": value, "note": "large int"})
+        assert compiled_detailed.num("T", "r1", "c1") == expected
+
+        compiled_kind_last_bare = _compile_single_cell(value, kind_last=True)
+        assert compiled_kind_last_bare.num("T", "r1", "c1") == expected
+
+        compiled_kind_last_detailed = _compile_single_cell(
+            {"value": value, "note": "out-of-order row"},
+            kind_last=True,
+        )
+        assert compiled_kind_last_detailed.num("T", "r1", "c1") == expected
+
+    # Formula referencing bare and detailed i128/u128 inputs evaluates cleanly end-to-end.
+    formula_tables: list[dict[str, object]] = [
+        {
+            "id": "T",
+            "title": "Large Int Formula",
+            "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+            "rows": [
+                {"kind": "data", "id": "pos", "cells": {"c1": 10**20}},
+                {"kind": "data", "id": "neg", "cells": {"c1": {"value": -(10**20)}}},
+                {
+                    "kind": "data",
+                    "id": "sum",
+                    "expr": 'T["pos", @col] + T["neg", @col]',
+                },
+            ],
+        }
+    ]
+    compiled_formula = f8.compile(manifest, formula_tables)
+    assert compiled_formula.num("T", "pos", "c1") == float(10**20)
+    assert compiled_formula.num("T", "neg", "c1") == float(-(10**20))
+    assert compiled_formula.num("T", "sum", "c1") == 0.0
+
+    # Out-of-range integers (> u128::MAX or < i128::MIN) still raise SpecificationError.
+    for overflow_val in (10**400, -(10**400), 2**128, -(2**127) - 1):
+        with pytest.raises(SpecificationError):
+            _compile_single_cell(overflow_val)
+        with pytest.raises(SpecificationError):
+            _compile_single_cell({"value": overflow_val})
+
+    # Unknown fields in DetailedCellInput still fail strictly with SpecificationError.
+    with pytest.raises(SpecificationError, match="unknown field"):
+        _compile_single_cell({"value": 10.0, "unknown_key": True})
+    with pytest.raises(SpecificationError, match="unknown field"):
+        _compile_single_cell({"formula": "1 + 1"})
+
+    # Non-finite floats still fail with SpecificationError (both bare and detailed).
+    for non_finite in (math.nan, math.inf, -math.inf):
+        with pytest.raises(SpecificationError):
+            _compile_single_cell(non_finite)
+        with pytest.raises(SpecificationError):
+            _compile_single_cell({"value": non_finite})
+
+    # Invalid cell payload types (e.g. list) still fail with SpecificationError.
+    with pytest.raises(SpecificationError):
+        _compile_single_cell([1, 2])
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": [1, 2]})
+
+    # Out-of-order row specs with unknown fields still fail strictly.
+    for bad_row in (
+        {"id": "r1", "formula": "1 + 1", "kind": "data"},
+        {"style": "bold", "title": "Sec", "kind": "section_header"},
+        {"title": "G", "kind": "gutter"},
+    ):
+        tables_bad_row: list[dict[str, object]] = [
+            {
+                "id": "T",
+                "title": "Bad Row",
+                "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                "rows": [bad_row],
+            }
+        ]
+        with pytest.raises(SpecificationError, match="unknown field"):
+            f8.compile(manifest, tables_bad_row)
+
+    def _compile_raw_row(row: object) -> CompiledModel:
+        tables_raw: list[dict[str, object]] = [
+            {
+                "id": "T",
+                "title": "Raw Row",
+                "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                "rows": [row],
+            }
+        ]
+        return f8.compile(manifest, tables_raw)
+
+    # Row `kind` must be a string tag, never externally-tagged dict syntax or bytes.
+    for bad_kind_row in (
+        {"kind": {"data": None}, "id": "r1", "cells": {"c1": 1}},
+        {"kind": {"data": 123}, "id": "r1", "cells": {"c1": 1}},
+        {"kind": {"gutter": None}},
+        {"kind": b"data", "id": "r1", "cells": {"c1": 1}},
+    ):
+        with pytest.raises(SpecificationError):
+            _compile_raw_row(bad_kind_row)
+
+    # Multi-key or empty enum maps on row fields are rejected regardless of `kind` position.
+    for bad_enum_row in (
+        {"kind": "data", "id": "r1", "style": {"total": None, "extra": 1}, "cells": {"c1": 1}},
+        {"id": "r1", "style": {"total": None, "extra": 1}, "cells": {"c1": 1}, "kind": "data"},
+        {"kind": "data", "id": "r1", "style": {}, "cells": {"c1": 1}},
+        {"id": "r1", "style": {}, "cells": {"c1": 1}, "kind": "data"},
+    ):
+        with pytest.raises(SpecificationError):
+            _compile_raw_row(bad_enum_row)
+
+    # Python `bytes` are rejected in row IDs, cell keys, detailed cell keys, and cell values
+    # regardless of whether `kind` is first or last.
+    for bytes_row in (
+        {"kind": "data", "id": b"r1", "cells": {"c1": 1}},
+        {"id": b"r1", "cells": {"c1": 1}, "kind": "data"},
+        {"kind": "data", "id": "r1", "cells": {b"c1": 1}},
+        {"id": "r1", "cells": {b"c1": 1}, "kind": "data"},
+        {"kind": "data", "id": "r1", "cells": {"c1": {b"value": 1}}},
+        {"id": "r1", "cells": {"c1": {b"value": 1}}, "kind": "data"},
+        {"kind": "data", "id": "r1", "cells": {"c1": b"text"}},
+        {"id": "r1", "cells": {"c1": b"text"}, "kind": "data"},
+    ):
+        with pytest.raises(SpecificationError):
+            _compile_raw_row(bytes_row)
+
+    # Strict typing is enforced symmetrically regardless of `kind` position on DataRowSpec,
+    # SectionHeaderRowSpec, and nested DetailedCellInput (no Python bool/int/truthy coercion,
+    # no non-unit enum payloads, no integer-keyed enum/struct maps).
+    strict_rows: tuple[dict[str, object], ...] = (
+        {"id": "r1", "highlight": "yes", "cells": {"c1": 1}},
+        {"id": "r1", "highlight": 1, "cells": {"c1": 1}},
+        {"id": "r1", "decimals": True, "cells": {"c1": 1}},
+        {"id": "r1", "style": {"total": 123}, "cells": {"c1": 1}},
+        {"id": "r1", "style": {3: None}, "cells": {"c1": 1}},
+        {"id": "r1", "format": {0: None}, "cells": {"c1": 1}},
+        {"id": "r1", "currency": {1: None}, "cells": {"c1": 1}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "highlight": "yes"}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "highlight": 1}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "decimals": True}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "indent": True}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "style": {"total": 123}}}},
+        {"id": "r1", "cells": {"c1": {"value": 1, "style": {3: None}}}},
+        {"id": "r1", "cells": {"c1": {0: 10.0}}},
+    )
+    for base_row in strict_rows:
+        with pytest.raises(SpecificationError):
+            _compile_raw_row({"kind": "data", **base_row})
+        with pytest.raises(SpecificationError):
+            _compile_raw_row({**base_row, "kind": "data"})
+
+    for section_row in (
+        {"kind": "section_header", "title": "Sec", "indent": True},
+        {"title": "Sec", "indent": True, "kind": "section_header"},
+    ):
+        with pytest.raises(SpecificationError):
+            _compile_raw_row(section_row)
