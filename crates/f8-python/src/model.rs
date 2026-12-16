@@ -5,7 +5,7 @@ use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::error::CompilerError;
 use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CompiledModel, ModelMarkdownDetail, ModelMarkdownOptions, RecomputedModel, apply_unit_suffix,
+    CompiledModel, ModelMarkdownDetail, ModelMarkdownOptions, RecomputedModel,
     parse_coordinate_tokens,
 };
 use f8_core::model::id::{SheetId, TableId};
@@ -434,12 +434,9 @@ impl PyCompiledModel {
             .parse_coordinate(target, row, col)
             .map_err(|e| map_inspection_error(py, &e))?;
 
-        let formatted = self
-            .inner
-            .cell_formatted(&cell_id.table, &cell_id.row, &cell_id.col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        Ok(apply_unit_suffix(formatted, unit))
+        self.inner
+            .cell_formatted_with_unit(&cell_id.table, &cell_id.row, &cell_id.col, Some(unit))
+            .map_err(|e| map_inspection_error(py, &e))
     }
 
     /// Returns the cell inspection payload including formulas, formatting, and neighbors.
@@ -625,11 +622,8 @@ impl PyRecomputedModel {
             .parse_coordinate(target, row, col)
             .map_err(|e| map_inspection_error(py, &e))?;
 
-        let formatted = self
-            .inner
-            .cell_formatted(&cell_id.table, &cell_id.row, &cell_id.col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        Ok(apply_unit_suffix(formatted, unit))
+        self.inner
+            .cell_formatted_with_unit(&cell_id.table, &cell_id.row, &cell_id.col, Some(unit))
+            .map_err(|e| map_inspection_error(py, &e))
     }
 }

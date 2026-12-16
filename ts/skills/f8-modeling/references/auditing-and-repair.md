@@ -14,7 +14,7 @@ const compiled = model.compile()
 - `table(table: string): TableAuditor`: High-level 2D table wrapper for lookups and exports.
 - `value(coord) / value(table, row, col): CellScalarValue`: Unboxed scalar (`number | string | boolean | null`, or Excel error string `"#DIV/0!"`, etc.).
 - `num(coord) / num(table, row, col): number`: Numeric `number` (`TypeError` if text, `boolean`, `null`, or error).
-- `formatted(coord, opts?) / formatted(table, row, col, opts?): string`: Formatted display string with optional `opts?.unit` spliced inside trailing `)` (e.g. `"($115.0M)"`).
+- `formatted(coord, opts?) / formatted(table, row, col, opts?): string`: Formatted display string. Optional `opts?.unit` suffixes finite non-date numbers inside negative accounting parens, such as `"($115.0M)"`.
 - `inspectCell(coord) / inspectCell(table, row, col): CellInspection`: Full cell record (values, formulas, formatting, direct precedents/dependents).
 - `inspectTable(table: string): TableInspection`: Raw 2D table inspection object.
 - `inspectSheet(sheet: string): SheetInspection`: Physical worksheet grid, bounding box, and column widths.
@@ -98,7 +98,7 @@ const mdView = auditor.toMarkdown(view: TableViewMode, options?: Omit<TableMarkd
 
 ## 3. Inspection Types (`f8-engine`)
 
-All inspection interfaces, unions, and recompute types (`ModelView`, `RecomputedModel`, `CellOverrides`, `ModelSummary`, `SheetSummary`, `TableSummary`, `CellError`, `CellInspection`, `CellNeighborInspection`, `DependencyTree`, `DependencyNode`, `TableInspection`, `ColumnInspection`, `RowInspection`, `TableCellInfo`, `SheetInspection`, `SheetRowInspection`, `SheetCellInspection`, `SplitDict`, `CellCoordinate`, `ExcelErrorCode`, `SheetCellKind`) are exported from `"f8-engine"`. Non-obvious quirks:
+All inspection interfaces, unions, and recompute types (`ModelView`, `RecomputedModel`, `CellOverrides`, `ModelSummary`, `SheetSummary`, `TableSummary`, `CellError`, `CellInspection`, `CellNeighborInspection`, `DependencyTree`, `DependencyNode`, `TableInspection`, `FormatDefaults`, `ColumnInspection`, `RowInspection`, `TableCellInfo`, `SheetInspection`, `SheetRowInspection`, `SheetCellInspection`, `SplitDict`, `CellCoordinate`, `ExcelErrorCode`, `SheetCellKind`) are exported from `"f8-engine"`. Non-obvious quirks:
 
 - `CellValueDict` tagged union: Raw inspection objects (`inspectCell`, `inspectTable`, `inspectSheet`, `precedentsOf`, `dependentsOf`) return Rust-tagged payloads (`{ Number: 10.0 }`, `{ Text: "s" }`, `{ Boolean: true }`, `"Empty"`, `{ Error: "Div0" | "Value" | "Ref" | "Num" | "Na" | "Name" }`). Call `unboxCellValue(val)` to convert to `CellScalarValue` (`compiled.value(...)` and `auditor.value(...)` unbox automatically).
 - `TableSummary` counting: `rowCount` includes section headers and row gutters, and `colCount` includes column gutters, whereas `cellCount` counts only calculable cells (`dataRows * dataCols`).

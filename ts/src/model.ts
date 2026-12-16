@@ -20,6 +20,7 @@ import type {
   DependencyTree,
   EmissionOptions,
   ExcelErrorCode,
+  FormatDefaults,
   FormatPreset,
   FormattedOptions,
   ModelMarkdownDetail,
@@ -177,11 +178,20 @@ interface RawTableCellInfo {
   readonly currency: CurrencyCode | null
 }
 
+interface RawFormatDefaults {
+  readonly currency_decimals: number
+  readonly number_decimals: number
+  readonly percentage_decimals: number
+  readonly multiple_decimals: number
+  readonly basis_points_decimals: number
+}
+
 interface RawTableInspection {
   readonly table_id: string
   readonly title: string
   readonly subtitles?: readonly string[]
   readonly sheet: string
+  readonly format_defaults?: RawFormatDefaults
   readonly columns: readonly RawColumnInspection[]
   readonly rows: readonly RawRowInspection[]
   readonly cells: Readonly<Record<string, RawTableCellInfo>>
@@ -365,6 +375,16 @@ function mapTableCellInfo(cell: RawTableCellInfo): TableCellInfo {
   }
 }
 
+function mapFormatDefaults(raw?: RawFormatDefaults): FormatDefaults {
+  return {
+    currencyDecimals: raw?.currency_decimals ?? 0,
+    numberDecimals: raw?.number_decimals ?? 0,
+    percentageDecimals: raw?.percentage_decimals ?? 1,
+    multipleDecimals: raw?.multiple_decimals ?? 1,
+    basisPointsDecimals: raw?.basis_points_decimals ?? 0,
+  }
+}
+
 function mapTableInspection(raw: RawTableInspection): TableInspection {
   const cells: Record<string, TableCellInfo> = {}
   for (const [key, cell] of Object.entries(raw.cells ?? {})) {
@@ -375,6 +395,7 @@ function mapTableInspection(raw: RawTableInspection): TableInspection {
     title: raw.title,
     subtitles: raw.subtitles ?? [],
     sheet: raw.sheet,
+    formatDefaults: mapFormatDefaults(raw.format_defaults),
     columns: (raw.columns ?? []).map(mapColumnInspection),
     rows: (raw.rows ?? []).map(mapRowInspection),
     cells,

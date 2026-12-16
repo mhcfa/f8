@@ -5,8 +5,7 @@ use f8_core::compiler::InspectionError as CoreInspectionError;
 use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CompiledModel, ModelMarkdownOptions, RecomputedModel, apply_unit_suffix,
-    parse_coordinate_tokens,
+    CompiledModel, ModelMarkdownOptions, RecomputedModel, parse_coordinate_tokens,
 };
 use f8_core::model::id::{SheetId, TableId};
 use f8_core::model::table::ValueLiteral;
@@ -262,17 +261,9 @@ impl WasmCompiledModel {
             .parse_coordinate(target, row.as_deref(), col.as_deref())
             .map_err(|e| map_inspection_error(&e))?;
 
-        let formatted = self
-            .inner
-            .cell_formatted(&cell_id.table, &cell_id.row, &cell_id.col)
-            .map_err(|e| map_inspection_error(&e))?;
-
-        let unit_str = match &unit {
-            Some(u) => u.as_str(),
-            None => "",
-        };
-
-        Ok(apply_unit_suffix(formatted, unit_str))
+        self.inner
+            .cell_formatted_with_unit(&cell_id.table, &cell_id.row, &cell_id.col, unit.as_deref())
+            .map_err(|e| map_inspection_error(&e))
     }
 
     /// Returns the cell inspection payload including formulas, formatting, and neighbors as a JSON string.
@@ -440,17 +431,9 @@ impl WasmRecomputedModel {
             .parse_coordinate(target, row.as_deref(), col.as_deref())
             .map_err(|e| map_inspection_error(&e))?;
 
-        let formatted = self
-            .inner
-            .cell_formatted(&cell_id.table, &cell_id.row, &cell_id.col)
-            .map_err(|e| map_inspection_error(&e))?;
-
-        let unit_str = match &unit {
-            Some(u) => u.as_str(),
-            None => "",
-        };
-
-        Ok(apply_unit_suffix(formatted, unit_str))
+        self.inner
+            .cell_formatted_with_unit(&cell_id.table, &cell_id.row, &cell_id.col, unit.as_deref())
+            .map_err(|e| map_inspection_error(&e))
     }
 }
 

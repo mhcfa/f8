@@ -1,6 +1,7 @@
 import type {
   CellScalarValue,
   ColumnInspection,
+  FormatDefaults,
   FormattedOptions,
   RowInspection,
   SplitDict,
@@ -10,6 +11,7 @@ import type {
   TableOrient,
   TableViewMode,
 } from "./types.js"
+import { formatCellValue } from "./wasm.js"
 
 const EXCEL_ERROR_MAP: Readonly<Record<string, string>> = {
   Div0: "#DIV/0!",
@@ -76,16 +78,6 @@ export function unboxCellValue(val: unknown): CellScalarValue {
   return null
 }
 
-export function formatWithUnit(formatted: string, unit = ""): string {
-  if (!formatted || !unit) {
-    return formatted
-  }
-  if (formatted.endsWith(")")) {
-    return `${formatted.slice(0, -1)}${unit})`
-  }
-  return `${formatted}${unit}`
-}
-
 function escapeMarkdownCell(text: string): string {
   return text.replace(/\r\n|\r|\n/g, " ").replace(/\|/g, "\\|")
 }
@@ -102,6 +94,7 @@ interface RenderColumn {
 
 export class TableAuditor {
   readonly #raw: TableInspection
+  readonly #formatDefaults: FormatDefaults | null
   readonly #id: string
   readonly #title: string
   readonly #subtitles: readonly string[]
@@ -114,6 +107,7 @@ export class TableAuditor {
 
   constructor(raw: TableInspection) {
     this.#raw = raw
+    this.#formatDefaults = raw.formatDefaults ?? null
     this.#id = raw.tableId
     this.#title = raw.title
     this.#subtitles = [...(raw.subtitles ?? [])]
@@ -222,12 +216,22 @@ export class TableAuditor {
 
   formatted(row: string, col: string, options?: FormattedOptions): string {
     const cellInfo = this.cell(row, col)
-    let valStr = cellInfo.formattedValue
-    if (valStr === null || valStr === undefined) {
-      const rawVal = unboxCellValue(cellInfo.value)
-      valStr = rawVal !== null ? String(rawVal) : ""
+    const unit = options?.unit ?? ""
+    if (
+      !unit &&
+      cellInfo.formattedValue !== null &&
+      cellInfo.formattedValue !== undefined
+    ) {
+      return cellInfo.formattedValue
     }
-    return formatWithUnit(valStr, options?.unit)
+    return formatCellValue({
+      value: cellInfo.value,
+      format: cellInfo.format,
+      decimals: cellInfo.decimals,
+      currency: cellInfo.currency,
+      unit,
+      formatDefaults: this.#formatDefaults,
+    })
   }
 
   rowValues(row: string, cols?: readonly string[]): CellScalarValue[] {

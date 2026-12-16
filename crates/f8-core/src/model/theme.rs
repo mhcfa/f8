@@ -413,18 +413,26 @@ impl PaletteConfig {
     }
 }
 
-impl NumberFormatsConfig {
+impl FormatDefaults {
     /// Returns the configured default fractional precision for a numeric format preset.
     #[must_use]
     pub const fn default_decimals(&self, preset: FormatPreset) -> Option<u32> {
         match preset {
-            FormatPreset::Currency => Some(self.defaults.currency_decimals),
-            FormatPreset::Number => Some(self.defaults.number_decimals),
-            FormatPreset::Percentage => Some(self.defaults.percentage_decimals),
-            FormatPreset::Multiple => Some(self.defaults.multiple_decimals),
-            FormatPreset::BasisPoints => Some(self.defaults.basis_points_decimals),
+            FormatPreset::Currency => Some(self.currency_decimals),
+            FormatPreset::Number => Some(self.number_decimals),
+            FormatPreset::Percentage => Some(self.percentage_decimals),
+            FormatPreset::Multiple => Some(self.multiple_decimals),
+            FormatPreset::BasisPoints => Some(self.basis_points_decimals),
             FormatPreset::Date | FormatPreset::Text | FormatPreset::Integer => None,
         }
+    }
+}
+
+impl NumberFormatsConfig {
+    /// Returns the configured default fractional precision for a numeric format preset.
+    #[must_use]
+    pub const fn default_decimals(&self, preset: FormatPreset) -> Option<u32> {
+        self.defaults.default_decimals(preset)
     }
 
     pub fn validate(&self) -> Result<(), ModelError> {

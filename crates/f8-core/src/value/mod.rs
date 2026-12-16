@@ -19,7 +19,7 @@ pub use date::{
     is_valid_input_date_serial, validate_date_serial,
 };
 pub use error::{ExcelError, TypeError, ValueType};
-pub use format::{format_accounting_number, format_cell_value};
+pub use format::{format_accounting_number, format_cell_value, format_cell_value_with_unit};
 
 /// Maximum exact integer magnitude representable without precision loss in IEEE-754 `f64` (`2^53 - 1`).
 pub(crate) const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;

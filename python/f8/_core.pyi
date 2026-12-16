@@ -9,8 +9,12 @@ from f8.types import (
     CellInspection,
     CellOverrides,
     CellScalarValue,
+    CellValueDict,
+    CurrencyCode,
     DependencyTree,
     EmissionOptions,
+    FormatDefaults,
+    FormatPreset,
     ManifestInput,
     ModelMarkdownDetail,
     ModelSummary,
@@ -20,6 +24,16 @@ from f8.types import (
 )
 
 __version__: str
+
+def format_cell_value(
+    value: CellValueDict | None,
+    format: FormatPreset | None = None,
+    decimals: int | None = None,
+    currency: CurrencyCode | None = None,
+    unit: str = "",
+    format_defaults: FormatDefaults | None = None,
+) -> str:
+    """Formats a Serde-tagged cell value using core typed accounting formatting."""
 
 def default_theme() -> dict[str, object]:
     """Returns the built-in `corporate_navy` theme specification dictionary."""

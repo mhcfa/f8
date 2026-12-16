@@ -27,7 +27,8 @@ use crate::model::table::{
     validate_tables,
 };
 use crate::model::theme::{MetricsConfig, Theme};
-use crate::value::{CellValue, format_accounting_number};
+use crate::value::CellValue;
+use crate::value::format::{NumericRightEdge, format_accounting_number_detailed};
 
 const GRID_WIDTH_EPS: f64 = 1e-9;
 
@@ -1700,8 +1701,8 @@ fn formatted_number_estimate(
     if !n.is_finite() {
         return 4; // NaN, Inf
     }
-    let formatted = format_accounting_number(n, format, decimals, currency);
-    let has_trailing_space = match format {
+    let formatted = format_accounting_number_detailed(n, format, decimals, currency, None);
+    let format_reserves_pad = match format {
         Some(
             FormatPreset::Currency
             | FormatPreset::Number
@@ -1717,6 +1718,9 @@ fn formatted_number_estimate(
             AxisRole::Descriptor => false,
         },
     };
-    let trailing_pad = usize::from(!formatted.ends_with(')') && has_trailing_space);
-    display_width(&formatted) + trailing_pad
+    let trailing_pad = match formatted.right_edge {
+        NumericRightEdge::OpenForTrailingPad if format_reserves_pad => 1,
+        NumericRightEdge::OpenForTrailingPad | NumericRightEdge::Closed => 0,
+    };
+    display_width(&formatted.text) + trailing_pad
 }

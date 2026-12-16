@@ -5,6 +5,22 @@ use std::iter::repeat_n;
 use crate::model::format::{CurrencyCode, FormatPreset};
 use crate::value::{CellValue, Decimal15, DecimalRoundingMode, ExcelError};
 
+/// Right-edge typography classification of a formatted numeric or date value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NumericRightEdge {
+    /// Positive/zero number or valid ISO date whose Excel format mask reserves trailing `_)`.
+    OpenForTrailingPad,
+    /// Parenthesized negative number or `#NUM!` error fallback with no extra trailing `_)`.
+    Closed,
+}
+
+/// Formatted numeric display string paired with typed right-edge alignment metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FormattedNumber {
+    pub text: String,
+    pub right_edge: NumericRightEdge,
+}
+
 /// Formats a cell value according to accounting rules and format presets.
 #[must_use]
 pub fn format_cell_value(
@@ -13,8 +29,25 @@ pub fn format_cell_value(
     decimals: Option<u32>,
     currency: Option<CurrencyCode>,
 ) -> String {
+    format_cell_value_with_unit(value, format, decimals, currency, None)
+}
+
+/// Formats a cell value according to accounting rules, format presets, and an optional numeric unit suffix.
+///
+/// Unit suffixes apply exclusively to finite non-`Date` `CellValue::Number` magnitudes (spliced before
+/// negative accounting parenthesization); text, booleans, dates, errors, and empty cells ignore `unit`.
+#[must_use]
+pub fn format_cell_value_with_unit(
+    value: &CellValue,
+    format: Option<FormatPreset>,
+    decimals: Option<u32>,
+    currency: Option<CurrencyCode>,
+    unit: Option<&str>,
+) -> String {
     match value {
-        CellValue::Number(n) => format_accounting_number(*n, format, decimals, currency),
+        CellValue::Number(n) => {
+            format_accounting_number_detailed(*n, format, decimals, currency, unit).text
+        }
         CellValue::Text(s) => s.clone(),
         CellValue::Boolean(b) => {
             if *b {
@@ -36,15 +69,34 @@ pub fn format_accounting_number(
     decimals: Option<u32>,
     currency: Option<CurrencyCode>,
 ) -> String {
+    format_accounting_number_detailed(val, format, decimals, currency, None).text
+}
+
+pub(crate) fn format_accounting_number_detailed(
+    val: f64,
+    format: Option<FormatPreset>,
+    decimals: Option<u32>,
+    currency: Option<CurrencyCode>,
+    unit: Option<&str>,
+) -> FormattedNumber {
     if matches!(format, Some(FormatPreset::Date)) {
         return match crate::value::date::DateSerial::to_display_ymd(val) {
-            Ok(dt) => format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day),
-            Err(e) => e.as_str().to_string(),
+            Ok(dt) => FormattedNumber {
+                text: format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day),
+                right_edge: NumericRightEdge::OpenForTrailingPad,
+            },
+            Err(e) => FormattedNumber {
+                text: e.as_str().to_string(),
+                right_edge: NumericRightEdge::Closed,
+            },
         };
     }
 
     if !val.is_finite() {
-        return ExcelError::Num.as_str().to_string();
+        return FormattedNumber {
+            text: ExcelError::Num.as_str().to_string(),
+            right_edge: NumericRightEdge::Closed,
+        };
     }
 
     let (dec_u32, auto_trim_zero_tenths) = match format {
@@ -93,22 +145,23 @@ pub fn format_accounting_number(
         format!("{grouped_int}.{frac_digits}")
     };
 
-    match format {
+    let unit_str = unit.unwrap_or("");
+    let text = match format {
         Some(FormatPreset::Currency) => {
             let sym = currency.unwrap_or_default().symbol();
             if is_neg {
-                format!("({sym}{formatted_num})")
+                format!("({sym}{formatted_num}{unit_str})")
             } else {
-                format!("{sym}{formatted_num}")
+                format!("{sym}{formatted_num}{unit_str}")
             }
         }
         Some(FormatPreset::Percentage)
         | Some(FormatPreset::Multiple)
         | Some(FormatPreset::BasisPoints) => {
             if is_neg {
-                format!("({formatted_num}{suffix})")
+                format!("({formatted_num}{suffix}{unit_str})")
             } else {
-                format!("{formatted_num}{suffix}")
+                format!("{formatted_num}{suffix}{unit_str}")
             }
         }
         Some(FormatPreset::Number)
@@ -117,12 +170,22 @@ pub fn format_accounting_number(
         | Some(FormatPreset::Date)
         | None => {
             if is_neg {
-                format!("({formatted_num})")
-            } else {
+                format!("({formatted_num}{unit_str})")
+            } else if unit_str.is_empty() {
                 formatted_num
+            } else {
+                format!("{formatted_num}{unit_str}")
             }
         }
-    }
+    };
+
+    let right_edge = if is_neg {
+        NumericRightEdge::Closed
+    } else {
+        NumericRightEdge::OpenForTrailingPad
+    };
+
+    FormattedNumber { text, right_edge }
 }
 
 fn format_int_with_commas(int_digits: String) -> String {
@@ -317,6 +380,126 @@ mod tests {
         assert_eq!(
             format_accounting_number(-0.001, Some(FormatPreset::Number), Some(2), None),
             "0.00"
+        );
+    }
+
+    #[test]
+    fn test_typed_unit_suffix_and_numeric_right_edge() {
+        // Positive, negative, and near-zero negative numbers splice unit before parenthesization
+        let pos = format_accounting_number_detailed(
+            115.0,
+            Some(FormatPreset::Currency),
+            Some(1),
+            Some(CurrencyCode::Usd),
+            Some("M"),
+        );
+        assert_eq!(
+            pos,
+            FormattedNumber {
+                text: "$115.0M".to_string(),
+                right_edge: NumericRightEdge::OpenForTrailingPad,
+            }
+        );
+
+        let neg = format_accounting_number_detailed(
+            -50.0,
+            Some(FormatPreset::Currency),
+            Some(1),
+            Some(CurrencyCode::Usd),
+            Some("M"),
+        );
+        assert_eq!(
+            neg,
+            FormattedNumber {
+                text: "($50.0M)".to_string(),
+                right_edge: NumericRightEdge::Closed,
+            }
+        );
+
+        let near_zero = format_accounting_number_detailed(
+            -0.01,
+            Some(FormatPreset::Currency),
+            Some(0),
+            Some(CurrencyCode::Usd),
+            Some("M"),
+        );
+        assert_eq!(
+            near_zero,
+            FormattedNumber {
+                text: "$0M".to_string(),
+                right_edge: NumericRightEdge::OpenForTrailingPad,
+            }
+        );
+
+        // Dates and non-finite numbers ignore unit and report typed right_edge
+        assert_eq!(
+            format_accounting_number_detailed(
+                45657.0,
+                Some(FormatPreset::Date),
+                None,
+                None,
+                Some("M"),
+            ),
+            FormattedNumber {
+                text: "2024-12-31".to_string(),
+                right_edge: NumericRightEdge::OpenForTrailingPad,
+            }
+        );
+        assert_eq!(
+            format_accounting_number_detailed(
+                -1.0,
+                Some(FormatPreset::Date),
+                None,
+                None,
+                Some("M"),
+            ),
+            FormattedNumber {
+                text: "#NUM!".to_string(),
+                right_edge: NumericRightEdge::Closed,
+            }
+        );
+        assert_eq!(
+            format_accounting_number_detailed(
+                f64::NAN,
+                Some(FormatPreset::Number),
+                Some(1),
+                None,
+                Some("M"),
+            ),
+            FormattedNumber {
+                text: "#NUM!".to_string(),
+                right_edge: NumericRightEdge::Closed,
+            }
+        );
+
+        // Non-numeric CellValue variants ignore unit (never corrupting text ending in ')')
+        assert_eq!(
+            format_cell_value_with_unit(
+                &CellValue::Text("Revenue (Net)".into()),
+                None,
+                None,
+                None,
+                Some("M"),
+            ),
+            "Revenue (Net)"
+        );
+        assert_eq!(
+            format_cell_value_with_unit(
+                &CellValue::Error(ExcelError::Div0),
+                Some(FormatPreset::Currency),
+                Some(1),
+                None,
+                Some("M"),
+            ),
+            "#DIV/0!"
+        );
+        assert_eq!(
+            format_cell_value_with_unit(&CellValue::Boolean(true), None, None, None, Some("M")),
+            "TRUE"
+        );
+        assert_eq!(
+            format_cell_value_with_unit(&CellValue::Empty, None, None, None, Some("M")),
+            ""
         );
     }
 }

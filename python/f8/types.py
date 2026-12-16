@@ -180,6 +180,16 @@ class TableCellInfo(TypedDict):
     currency: CurrencyCode | None
 
 
+class FormatDefaults(TypedDict):
+    """Theme default fractional precision per numeric format preset."""
+
+    currency_decimals: int
+    number_decimals: int
+    percentage_decimals: int
+    multiple_decimals: int
+    basis_points_decimals: int
+
+
 class TableInspection(TypedDict):
     """Comprehensive 2D tabular inspection for an entire table."""
 
@@ -187,6 +197,7 @@ class TableInspection(TypedDict):
     title: str
     subtitles: list[str]
     sheet: str
+    format_defaults: FormatDefaults
     columns: list[ColumnInspection]
     rows: list[RowInspection]
     cells: dict[str, TableCellInfo]

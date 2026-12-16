@@ -14,7 +14,7 @@ compiled = model.compile()
 - `table(table: str) -> TableAuditor`: High-level 2D table wrapper for lookups and exports.
 - `value(target: str, row: str | None = None, col: str | None = None) -> CellScalarValue`: Unboxed scalar (`float | str | bool | None`, or Excel error string `"#DIV/0!"`, etc.).
 - `num(target: str, row: str | None = None, col: str | None = None) -> float`: Numeric `float` (`TypeError` if text, `bool`, `None`, or error).
-- `formatted(target: str, row: str | None = None, col: str | None = None, *, unit: str = "") -> str`: Formatted display string with optional `unit` spliced inside trailing `)` (e.g. `"($115.0M)"`).
+- `formatted(target: str, row: str | None = None, col: str | None = None, *, unit: str = "") -> str`: Formatted display string. Optional `unit` suffixes finite non-date numbers inside negative accounting parens, such as `"($115.0M)"`.
 - `inspect_cell(target: str, row: str | None = None, col: str | None = None) -> CellInspection`: Full cell record (values, formulas, formatting, direct precedents/dependents).
 - `inspect_table(table: str) -> TableInspection`: Raw 2D table inspection dict.
 - `inspect_sheet(sheet: str) -> SheetInspection`: Physical worksheet grid, bounding box, and column widths.
@@ -95,7 +95,7 @@ md: MarkdownTable = auditor.to_markdown(
 
 ## 3. Inspection Schemas (`f8.types`)
 
-All inspection `TypedDict`s, unions, protocols, and recompute type aliases (`ModelView`, `CellCoordinateKey`, `CellOverrides`, `ModelSummary`, `SheetSummary`, `TableSummary`, `CellError`, `CellInspection`, `CellNeighborInspection`, `DependencyTree`, `DependencyNode`, `TableInspection`, `ColumnInspection`, `RowInspection`, `TableCellInfo`, `SheetInspection`, `SheetRowInspection`, `SheetCellInspection`, `SplitDict`, `CellCoordinate`, `ExcelErrorCode`, `SheetCellKind`) are exported from `f8` and `f8.types` (`CompiledModel` and `RecomputedModel` are exported from `f8`). Non-obvious quirks:
+All inspection `TypedDict`s, unions, protocols, and recompute type aliases (`ModelView`, `CellCoordinateKey`, `CellOverrides`, `ModelSummary`, `SheetSummary`, `TableSummary`, `CellError`, `CellInspection`, `CellNeighborInspection`, `DependencyTree`, `DependencyNode`, `TableInspection`, `FormatDefaults`, `ColumnInspection`, `RowInspection`, `TableCellInfo`, `SheetInspection`, `SheetRowInspection`, `SheetCellInspection`, `SplitDict`, `CellCoordinate`, `ExcelErrorCode`, `SheetCellKind`) are exported from `f8` and `f8.types` (`CompiledModel` and `RecomputedModel` are exported from `f8`). Non-obvious quirks:
 
 - `CellValueDict` tagged union: Raw inspection dicts (`inspect_cell`, `inspect_table`, `inspect_sheet`, `precedents_of`, `dependents_of`) return Rust-tagged payloads (`{"Number": 10.0}`, `{"Text": "s"}`, `{"Boolean": True}`, `"Empty"`, `{"Error": "Div0" | "Value" | "Ref" | "Num" | "Na" | "Name"}`). Call `f8.unbox_cell_value(val)` to convert to `CellScalarValue` (`compiled.value(...)` and `auditor.value(...)` unbox automatically).
 - `TableSummary` counting: `row_count` includes section headers and row gutters, and `col_count` includes column gutters, whereas `cell_count` counts only calculable cells (`data_rows * data_cols`).

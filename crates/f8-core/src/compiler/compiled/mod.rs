@@ -33,7 +33,7 @@ use crate::model::id::{ColId, RowId, SheetId, TableId};
 use crate::model::manifest::ProjectManifest;
 use crate::model::table::{ColumnSpec, RowSpec, TableSpec};
 use crate::model::theme::Theme;
-use crate::value::{CellValue, format_cell_value};
+use crate::value::{CellValue, format_cell_value_with_unit};
 
 /// Unified compiled model consolidating all pass artifacts.
 #[derive(Debug, Clone, PartialEq)]
@@ -261,7 +261,27 @@ impl CompiledModel {
         row: &RowId,
         col: &ColId,
     ) -> Result<String, InspectionError> {
-        self.cell_formatted_with(table, row, col, ValueLookup::Full(self.evaluated.values()))
+        self.cell_formatted_with_unit(table, row, col, None)
+    }
+
+    /// Returns the pre-formatted display string for an individual cell with an optional numeric unit suffix.
+    ///
+    /// # Errors
+    /// Returns [`InspectionError::CellNotFound`] if the cell coordinate does not exist.
+    pub fn cell_formatted_with_unit(
+        &self,
+        table: &TableId,
+        row: &RowId,
+        col: &ColId,
+        unit: Option<&str>,
+    ) -> Result<String, InspectionError> {
+        self.cell_formatted_with(
+            table,
+            row,
+            col,
+            unit,
+            ValueLookup::Full(self.evaluated.values()),
+        )
     }
 
     pub(super) fn cell_formatted_with(
@@ -269,6 +289,7 @@ impl CompiledModel {
         table: &TableId,
         row: &RowId,
         col: &ColId,
+        unit: Option<&str>,
         values: ValueLookup<'_>,
     ) -> Result<String, InspectionError> {
         let cell_id = CellId::new(table.clone(), row.clone(), col.clone());
@@ -277,11 +298,12 @@ impl CompiledModel {
             .get(&cell_id)
             .ok_or_else(|| InspectionError::CellNotFound(cell_id.clone()))?;
         let evaluated_value = values.get(&cell_id).unwrap_or(&CellValue::Empty);
-        Ok(self.format_value(
+        Ok(self.format_value_with_unit(
             evaluated_value,
             cell_node.format,
             cell_node.decimals,
             cell_node.currency,
+            unit,
         ))
     }
 
@@ -515,6 +537,7 @@ impl CompiledModel {
             title: table_spec.title.clone(),
             subtitles: table_spec.subtitles.clone(),
             sheet,
+            format_defaults: self.theme.number_formats.defaults.clone(),
             columns,
             rows,
             cells,
@@ -1209,9 +1232,20 @@ impl CompiledModel {
         decimals: Option<u32>,
         currency: Option<CurrencyCode>,
     ) -> String {
+        self.format_value_with_unit(value, format, decimals, currency, None)
+    }
+
+    pub(super) fn format_value_with_unit(
+        &self,
+        value: &CellValue,
+        format: Option<FormatPreset>,
+        decimals: Option<u32>,
+        currency: Option<CurrencyCode>,
+        unit: Option<&str>,
+    ) -> String {
         let effective_decimals =
             decimals.or_else(|| format.and_then(|f| self.theme.number_formats.default_decimals(f)));
-        format_cell_value(value, format, effective_decimals, currency)
+        format_cell_value_with_unit(value, format, effective_decimals, currency, unit)
     }
 
     fn get_node_display_metadata(
@@ -1248,20 +1282,6 @@ impl CompiledModel {
     ) -> Result<CellId, InspectionError> {
         let (table_id, row_id, col_id) = parse_coordinate_tokens(target, row, col)?;
         Ok(CellId::new(table_id, row_id, col_id))
-    }
-}
-
-/// Appends an optional display unit suffix to a formatted cell string, splicing inside
-/// a trailing closing parenthesis for negative accounting strings (e.g., `($50.0)` + `M` -> `($50.0M)`).
-#[must_use]
-pub fn apply_unit_suffix(formatted: String, unit: &str) -> String {
-    if formatted.is_empty() || unit.is_empty() {
-        return formatted;
-    }
-    if let Some(stem) = formatted.strip_suffix(')') {
-        format!("{stem}{unit})")
-    } else {
-        format!("{formatted}{unit}")
     }
 }
 

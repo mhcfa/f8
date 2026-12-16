@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::compiler::ir::id::CellId;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
 use crate::model::id::{ColId, RowId, SheetId, TableId};
+use crate::model::theme::FormatDefaults;
 use crate::value::{CellValue, ExcelError};
 
 /// High-level model summary and hierarchical statistics.
@@ -123,6 +124,9 @@ pub struct TableInspection {
     pub subtitles: Vec<String>,
     /// Worksheet containing this table.
     pub sheet: SheetId,
+    /// Theme default fractional precision per numeric preset family.
+    #[serde(default)]
+    pub format_defaults: FormatDefaults,
     /// Declared columns with header label tiers.
     pub columns: Vec<ColumnInspection>,
     /// Declared rows with line item descriptors and indentations.

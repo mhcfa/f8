@@ -232,11 +232,20 @@ export interface TableCellInfo {
   readonly currency: CurrencyCode | null
 }
 
+export interface FormatDefaults {
+  readonly currencyDecimals: number
+  readonly numberDecimals: number
+  readonly percentageDecimals: number
+  readonly multipleDecimals: number
+  readonly basisPointsDecimals: number
+}
+
 export interface TableInspection {
   readonly tableId: string
   readonly title: string
   readonly subtitles: readonly string[]
   readonly sheet: string
+  readonly formatDefaults: FormatDefaults
   readonly columns: readonly ColumnInspection[]
   readonly rows: readonly RowInspection[]
   readonly cells: Readonly<Record<string, TableCellInfo>>
