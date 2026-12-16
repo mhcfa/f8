@@ -5,43 +5,43 @@ use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
 
 create_exception!(
-    _core,
+    f8._core,
     F8Error,
     PyException,
     "Base exception for all f8 compiler, evaluation, inspection, and emission errors."
 );
 create_exception!(
-    _core,
+    f8._core,
     CycleDetectedError,
     F8Error,
     "Raised when the dependency graph contains a circular cell reference."
 );
 create_exception!(
-    _core,
+    f8._core,
     ReferenceResolutionError,
     F8Error,
     "Raised when a formula coordinate or range reference cannot be resolved."
 );
 create_exception!(
-    _core,
+    f8._core,
     SpecificationError,
     F8Error,
     "Raised when a model manifest or table specification violates schema or IR invariants."
 );
 create_exception!(
-    _core,
+    f8._core,
     FormulaParseError,
     F8Error,
     "Raised when an f8 DSL expression fails lexical or syntactic parsing."
 );
 create_exception!(
-    _core,
+    f8._core,
     InspectionError,
     F8Error,
     "Raised when an inspected sheet, table, or cell coordinate does not exist."
 );
 create_exception!(
-    _core,
+    f8._core,
     EmissionError,
     F8Error,
     "Raised when OpenXML (.xlsx) workbook generation or file I/O fails."

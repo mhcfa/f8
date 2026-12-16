@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Never, final
 
 from f8.audit import TableAuditor
 from f8.types import (
@@ -44,9 +45,11 @@ def compile(
 ) -> CompiledModel:
     """Compiles a project manifest and table specifications into an evaluated `CompiledModel`."""
 
+@final
 class CompiledModel:
     """Compiled, verified, and evaluated financial model ready for auditing and `.xlsx` emission."""
 
+    def __new__(cls, _: Never, /) -> Never: ...
     def emit_workbook(self, options: EmissionOptions | None = None) -> bytes:
         """Emits the compiled OpenXML (`.xlsx`) workbook into an in-memory `bytes` buffer."""
 
@@ -133,9 +136,11 @@ class CompiledModel:
     ) -> DependencyTree:
         """Traces direct or recursive downstream dependent cells for the target coordinate."""
 
+@final
 class RecomputedModel:
     """Immutable, value-only recomputed view over a compiled financial model."""
 
+    def __new__(cls, _: Never, /) -> Never: ...
     def recompute(self, overrides: CellOverrides) -> RecomputedModel:
         """Chains another incremental recompute on top of this recomputed view."""
 
@@ -172,7 +177,7 @@ class F8Error(Exception):
     """Base exception for all f8 compiler, evaluation, inspection, and emission errors."""
 
     message: str
-    def __init__(self, message: str = ...) -> None: ...
+    def __init__(self, _: Never, /) -> None: ...
 
 class CycleDetectedError(F8Error):
     """Raised when the dependency graph contains a circular cell reference."""

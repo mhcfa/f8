@@ -1,10 +1,14 @@
+import inspect
 import io
 import math
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import cast
 
 import f8
+import f8._core as core_module
 import pytest
 from f8 import (
     CompiledModel,
@@ -13,6 +17,7 @@ from f8 import (
     F8Error,
     FormulaParseError,
     InspectionError,
+    RecomputedModel,
     ReferenceResolutionError,
     SpecificationError,
 )
@@ -2608,3 +2613,83 @@ def test_pyerr_setattr_failure_propagates_without_swallowing(
     with pytest.raises(AttributeError) as spec_exc:
         compiled.recompute({("OPERATIONS", "revenue", "2024E"): 10**400})
     assert spec_exc.value.__cause__ is None
+
+
+def test_pyo3_class_and_exception_module_metadata() -> None:
+    exported_types: tuple[type[object], ...] = (
+        CompiledModel,
+        RecomputedModel,
+        F8Error,
+        CycleDetectedError,
+        ReferenceResolutionError,
+        SpecificationError,
+        FormulaParseError,
+        InspectionError,
+        EmissionError,
+    )
+    for cls in exported_types:
+        assert cls.__module__ == "f8._core", f"{cls.__name__}.__module__ was {cls.__module__!r}"
+        assert inspect.getmodule(cls) is core_module, (
+            f"inspect.getmodule({cls.__name__}) was {inspect.getmodule(cls)!r}"
+        )
+
+
+def test_concurrent_inspection_and_dag_queries_thread_safe(
+    sample_model: SampleModelFixture,
+) -> None:
+    manifest, tables = sample_model
+    compiled = core_compile(manifest, tables)
+    recomputed = compiled.recompute({("OPERATIONS", "revenue", "2024E"): 150.0})
+
+    expected_summary = compiled.summary()
+    expected_cell = compiled.inspect_cell("OPERATIONS", "gross_profit", "2024E")
+    expected_table = compiled.inspect_table("OPERATIONS")
+    expected_sheet = compiled.inspect_sheet("Operations")
+    expected_precedents = compiled.precedents_of("OPERATIONS", "ebitda", "2024E", recursive=True)
+    expected_dependents = compiled.dependents_of("OPERATIONS", "revenue", "2024E", recursive=True)
+    expected_recomputed_errors = recomputed.errors()
+    expected_recomputed_gp = recomputed.num("OPERATIONS", "gross_profit", "2024E")
+
+    workers = 6
+    rounds = 12
+    barrier = threading.Barrier(workers)
+
+    def _run_worker(worker_idx: int) -> None:
+        barrier.wait()
+        for step in range(rounds):
+            slot = (worker_idx + step) % 6
+            if slot == 0:
+                assert compiled.summary() == expected_summary
+            elif slot == 1:
+                assert compiled.inspect_cell("OPERATIONS", "gross_profit", "2024E") == expected_cell
+                with pytest.raises(InspectionError):
+                    compiled.inspect_cell("OPERATIONS", "missing", "2024E")
+            elif slot == 2:
+                assert compiled.inspect_table("OPERATIONS") == expected_table
+                with pytest.raises(InspectionError):
+                    compiled.inspect_table("MISSING_TABLE")
+            elif slot == 3:
+                assert compiled.inspect_sheet("Operations") == expected_sheet
+                with pytest.raises(InspectionError):
+                    compiled.inspect_sheet("MissingSheet")
+            elif slot == 4:
+                assert (
+                    compiled.precedents_of("OPERATIONS", "ebitda", "2024E", recursive=True)
+                    == expected_precedents
+                )
+                with pytest.raises(InspectionError):
+                    compiled.precedents_of("OPERATIONS", "missing", "2024E", recursive=True)
+            else:
+                assert (
+                    compiled.dependents_of("OPERATIONS", "revenue", "2024E", recursive=True)
+                    == expected_dependents
+                )
+                with pytest.raises(InspectionError):
+                    compiled.dependents_of("OPERATIONS", "missing", "2024E", recursive=True)
+            assert recomputed.errors() == expected_recomputed_errors
+            assert recomputed.num("OPERATIONS", "gross_profit", "2024E") == expected_recomputed_gp
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(_run_worker, idx) for idx in range(workers)]
+        for future in futures:
+            future.result()

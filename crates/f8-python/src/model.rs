@@ -22,7 +22,7 @@ use crate::error::{
 };
 
 /// Compiled, verified, and evaluated financial model ready for auditing and `.xlsx` emission.
-#[pyclass(name = "CompiledModel")]
+#[pyclass(name = "CompiledModel", module = "f8._core", frozen)]
 pub struct PyCompiledModel {
     pub(crate) inner: Arc<CompiledModel>,
 }
@@ -36,7 +36,7 @@ impl PyCompiledModel {
 }
 
 /// Immutable, value-only recomputed view over a compiled financial model.
-#[pyclass(name = "RecomputedModel")]
+#[pyclass(name = "RecomputedModel", module = "f8._core", frozen)]
 pub struct PyRecomputedModel {
     pub(crate) inner: RecomputedModel,
 }
@@ -338,7 +338,7 @@ impl PyCompiledModel {
 
     /// Returns high-level structural and cell classification statistics for the model.
     pub fn summary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let res = self.inner.summary();
+        let res = py.allow_threads(|| self.inner.summary());
         pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
     }
 
@@ -453,14 +453,12 @@ impl PyCompiledModel {
         row: Option<&str>,
         col: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let cell_id = self
-            .inner
-            .parse_coordinate(target, row, col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        let inspection = self
-            .inner
-            .inspect_cell(&cell_id.table, &cell_id.row, &cell_id.col)
+        let inspection = py
+            .allow_threads(|| {
+                let cell_id = self.inner.parse_coordinate(target, row, col)?;
+                self.inner
+                    .inspect_cell(&cell_id.table, &cell_id.row, &cell_id.col)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &inspection).map_err(|e| map_pythonize_error(py, e))
@@ -469,10 +467,11 @@ impl PyCompiledModel {
     /// Returns the raw 2D `TableInspection` dictionary for `table`.
     #[pyo3(signature = (table,))]
     pub fn inspect_table<'py>(&self, py: Python<'py>, table: &str) -> PyResult<Bound<'py, PyAny>> {
-        let table_id = TableId::from(table);
-        let inspection = self
-            .inner
-            .inspect_table(&table_id)
+        let inspection = py
+            .allow_threads(|| {
+                let table_id = TableId::from(table);
+                self.inner.inspect_table(&table_id)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &inspection).map_err(|e| map_pythonize_error(py, e))
@@ -490,10 +489,11 @@ impl PyCompiledModel {
     /// Returns the physical grid `SheetInspection` dictionary for `sheet`.
     #[pyo3(signature = (sheet,))]
     pub fn inspect_sheet<'py>(&self, py: Python<'py>, sheet: &str) -> PyResult<Bound<'py, PyAny>> {
-        let sheet_id = SheetId::from(sheet);
-        let inspection = self
-            .inner
-            .inspect_sheet(&sheet_id)
+        let inspection = py
+            .allow_threads(|| {
+                let sheet_id = SheetId::from(sheet);
+                self.inner.inspect_sheet(&sheet_id)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &inspection).map_err(|e| map_pythonize_error(py, e))
@@ -509,14 +509,11 @@ impl PyCompiledModel {
         col: Option<&str>,
         recursive: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let cell_id = self
-            .inner
-            .parse_coordinate(target, row, col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        let tree = self
-            .inner
-            .precedents_of(&cell_id, recursive)
+        let tree = py
+            .allow_threads(|| {
+                let cell_id = self.inner.parse_coordinate(target, row, col)?;
+                self.inner.precedents_of(&cell_id, recursive)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &tree).map_err(|e| map_pythonize_error(py, e))
@@ -532,14 +529,11 @@ impl PyCompiledModel {
         col: Option<&str>,
         recursive: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let cell_id = self
-            .inner
-            .parse_coordinate(target, row, col)
-            .map_err(|e| map_inspection_error(py, &e))?;
-
-        let tree = self
-            .inner
-            .dependents_of(&cell_id, recursive)
+        let tree = py
+            .allow_threads(|| {
+                let cell_id = self.inner.parse_coordinate(target, row, col)?;
+                self.inner.dependents_of(&cell_id, recursive)
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
 
         pythonize::pythonize(py, &tree).map_err(|e| map_pythonize_error(py, e))
