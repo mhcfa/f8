@@ -25,7 +25,9 @@ use crate::compiler::graph::DependencyGraph;
 use crate::compiler::ir::cell::{CellGrid, CellPayload};
 use crate::compiler::ir::id::CellId;
 use crate::compiler::ir::symbol::SymbolTable;
-use crate::compiler::layout::{LayoutMap, coordinate_to_a1};
+use crate::compiler::layout::{
+    HeaderCellContent, HeaderTierPosition, LayoutMap, coordinate_to_a1, resolve_header_tiers,
+};
 use crate::compiler::lowering::LoweredFormulaMap;
 use crate::compiler::lowering::address::format_sheet_address;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle};
@@ -547,7 +549,9 @@ impl CompiledModel {
     /// Inspects an entire physical worksheet grid compositing all tables placed on it.
     ///
     /// # Errors
-    /// Returns [`InspectionError::SheetNotFound`] if the sheet does not exist in the model.
+    /// Returns [`InspectionError::SheetNotFound`] if the sheet does not exist in the model, or
+    /// [`InspectionError::TableNotFound`] if a placed table has inconsistent header placement metadata
+    /// (inverted `header_row_range` or mismatched `col_spans`).
     pub fn inspect_sheet(&self, sheet: &SheetId) -> Result<SheetInspection, InspectionError> {
         let sheet_spec = self
             .manifest
@@ -727,95 +731,75 @@ impl CompiledModel {
             }
 
             // 4. Multi-tier Column Headers
-            if let Some((header_start, header_end)) = placement.header_row_range {
-                let total_tiers = (header_end - header_start + 1) as usize;
-                for t in 0..total_tiers {
-                    let tier_row = header_start + t as u32;
-                    let is_bottom_tier = t == total_tiers - 1;
-                    for (c_idx, col_spec) in table.columns.iter().enumerate() {
-                        let Some(&(phys_start, phys_end)) = placement.col_spans.get(c_idx) else {
-                            continue;
-                        };
-                        match col_spec {
-                            ColumnSpec::Gutter => {
-                                for physical_col in phys_start..=phys_end {
-                                    let physical_a1 = coordinate_to_a1(physical_col, tier_row)
-                                        .unwrap_or_else(|_| format!("R{tier_row}C{physical_col}"));
-                                    cells_map.insert(
-                                        (tier_row, physical_col),
-                                        SheetCellInspection {
-                                            physical_col,
-                                            physical_a1,
-                                            table_id: Some(table.id.clone()),
-                                            row_id: None,
-                                            col_id: None,
-                                            kind: SheetCellKind::Gutter,
-                                            is_descriptor: false,
-                                            value: CellValue::Empty,
-                                            formatted_value: None,
-                                            formula_expr: None,
-                                            excel_formula: None,
-                                        },
-                                    );
-                                }
-                            }
-                            ColumnSpec::Data(d) => {
-                                let k_len = d.headers.len();
-                                let first_hdr_tier = total_tiers.saturating_sub(k_len);
-                                let mut header_text = if t == 0 && d.group.is_some() {
-                                    d.group.clone()
-                                } else if let Some(k) = t.checked_sub(first_hdr_tier) {
-                                    d.headers.get(k).cloned()
-                                } else {
-                                    None
-                                };
-                                if is_bottom_tier && header_text.is_none() {
-                                    header_text = Some(d.id.to_string());
-                                }
-                                let start_a1 = coordinate_to_a1(phys_start, tier_row)
-                                    .unwrap_or_else(|_| format!("R{tier_row}C{phys_start}"));
+            let header_tiers = resolve_header_tiers(table, placement)
+                .ok_or_else(|| InspectionError::TableNotFound(table.id.clone()))?;
+            for tier in &header_tiers {
+                let tier_row = tier.physical_row;
+                for cell in &tier.cells {
+                    let (col, anchor_text) = match cell.content {
+                        HeaderCellContent::Gutter => {
+                            for physical_col in cell.phys_start..=cell.phys_end {
+                                let physical_a1 = coordinate_to_a1(physical_col, tier_row)
+                                    .unwrap_or_else(|_| format!("R{tier_row}C{physical_col}"));
                                 cells_map.insert(
-                                    (tier_row, phys_start),
+                                    (tier_row, physical_col),
                                     SheetCellInspection {
-                                        physical_col: phys_start,
-                                        physical_a1: start_a1,
+                                        physical_col,
+                                        physical_a1,
                                         table_id: Some(table.id.clone()),
                                         row_id: None,
-                                        col_id: Some(d.id.clone()),
-                                        kind: SheetCellKind::ColumnHeader,
+                                        col_id: None,
+                                        kind: SheetCellKind::Gutter,
                                         is_descriptor: false,
-                                        value: header_text
-                                            .as_deref()
-                                            .map_or(CellValue::Empty, |s| {
-                                                CellValue::Text(s.to_string())
-                                            }),
-                                        formatted_value: header_text,
+                                        value: CellValue::Empty,
+                                        formatted_value: None,
                                         formula_expr: None,
                                         excel_formula: None,
                                     },
                                 );
-                                for physical_col in (phys_start + 1)..=phys_end {
-                                    let physical_a1 = coordinate_to_a1(physical_col, tier_row)
-                                        .unwrap_or_else(|_| format!("R{tier_row}C{physical_col}"));
-                                    cells_map.insert(
-                                        (tier_row, physical_col),
-                                        SheetCellInspection {
-                                            physical_col,
-                                            physical_a1,
-                                            table_id: Some(table.id.clone()),
-                                            row_id: None,
-                                            col_id: Some(d.id.clone()),
-                                            kind: SheetCellKind::ColumnHeader,
-                                            is_descriptor: false,
-                                            value: CellValue::Empty,
-                                            formatted_value: None,
-                                            formula_expr: None,
-                                            excel_formula: None,
-                                        },
-                                    );
-                                }
                             }
+                            continue;
                         }
+                        HeaderCellContent::GroupBannerAnchor { col, label } => (col, Some(label)),
+                        HeaderCellContent::GroupBannerContinuation { col } => (col, None),
+                        HeaderCellContent::ColumnHeader { col, label } => {
+                            let text = match label {
+                                Some(text) => Some(text),
+                                None => match tier.position {
+                                    HeaderTierPosition::Bottom => Some(col.id.as_str()),
+                                    HeaderTierPosition::Upper => None,
+                                },
+                            };
+                            (col, text)
+                        }
+                    };
+
+                    let is_descriptor = col.role.is_descriptor();
+                    for physical_col in cell.phys_start..=cell.phys_end {
+                        let text = if physical_col == cell.phys_start {
+                            anchor_text
+                        } else {
+                            None
+                        };
+                        let physical_a1 = coordinate_to_a1(physical_col, tier_row)
+                            .unwrap_or_else(|_| format!("R{tier_row}C{physical_col}"));
+                        cells_map.insert(
+                            (tier_row, physical_col),
+                            SheetCellInspection {
+                                physical_col,
+                                physical_a1,
+                                table_id: Some(table.id.clone()),
+                                row_id: None,
+                                col_id: Some(col.id.clone()),
+                                kind: SheetCellKind::ColumnHeader,
+                                is_descriptor,
+                                value: text
+                                    .map_or(CellValue::Empty, |s| CellValue::Text(s.to_string())),
+                                formatted_value: text.map(str::to_string),
+                                formula_expr: None,
+                                excel_formula: None,
+                            },
+                        );
                     }
                 }
             }

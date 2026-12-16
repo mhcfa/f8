@@ -4,9 +4,11 @@
 
 pub mod a1;
 pub mod error;
+mod headers;
 
 pub use a1::{MAX_EXCEL_COLUMNS, MAX_EXCEL_ROWS, col_to_excel_col, coordinate_to_a1};
 pub use error::LayoutError;
+pub(crate) use headers::{HeaderCellContent, HeaderTierPosition, resolve_header_tiers};
 
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
