@@ -83,7 +83,7 @@ fn parse_override_key(py: Python<'_>, key_obj: &Bound<'_, PyAny>) -> PyResult<Ce
                 "Invalid coordinate tuple key of length {}: expected a 3-tuple (table, row, col) of str",
                 tup.len()
             );
-            return Err(make_specification_error(py, msg.clone(), None, msg));
+            return Err(make_specification_error(py, msg.clone(), None, msg)?);
         }
         let t_obj = tup.get_item(0)?;
         let r_obj = tup.get_item(1)?;
@@ -95,7 +95,7 @@ fn parse_override_key(py: Python<'_>, key_obj: &Bound<'_, PyAny>) -> PyResult<Ce
         ) else {
             let msg = "Invalid coordinate tuple key: expected a 3-tuple (table, row, col) of str"
                 .to_string();
-            return Err(make_specification_error(py, msg.clone(), None, msg));
+            return Err(make_specification_error(py, msg.clone(), None, msg)?);
         };
         let (table_id, row_id, col_id) = parse_coordinate_tokens(
             t_str.to_str()?,
@@ -113,7 +113,7 @@ fn parse_override_key(py: Python<'_>, key_obj: &Bound<'_, PyAny>) -> PyResult<Ce
         .unwrap_or_else(|_| "unknown".to_string());
     let msg =
         format!("Invalid override key of type '{type_name}': expected str or tuple[str, str, str]");
-    Err(make_specification_error(py, msg.clone(), None, msg))
+    Err(make_specification_error(py, msg.clone(), None, msg)?)
 }
 
 fn parse_override_value(
@@ -135,16 +135,23 @@ fn parse_override_value(
     }
 
     if val_obj.is_instance_of::<PyInt>() || val_obj.is_instance_of::<PyFloat>() {
-        let n = val_obj.extract::<f64>().map_err(|err| {
-            let msg = format!(
-                "Table '{}': row '{}', column '{}' numeric override cannot be represented as finite f64: {err}",
-                cell_id.table, cell_id.row, cell_id.col
-            );
-            let py_err =
-                make_specification_error(py, msg.clone(), Some(cell_id.table.to_string()), msg);
-            py_err.set_cause(py, Some(err));
-            py_err
-        })?;
+        let n = match val_obj.extract::<f64>() {
+            Ok(n) => n,
+            Err(err) => {
+                let msg = format!(
+                    "Table '{}': row '{}', column '{}' numeric override cannot be represented as finite f64: {err}",
+                    cell_id.table, cell_id.row, cell_id.col
+                );
+                let py_err = make_specification_error(
+                    py,
+                    msg.clone(),
+                    Some(cell_id.table.to_string()),
+                    msg,
+                )?;
+                py_err.set_cause(py, Some(err));
+                return Err(py_err);
+            }
+        };
         if !n.is_finite() {
             let msg = format!(
                 "Table '{}': row '{}', column '{}' cell specifies non-finite numeric value ({n})",
@@ -155,7 +162,7 @@ fn parse_override_value(
                 msg.clone(),
                 Some(cell_id.table.to_string()),
                 msg,
-            ));
+            )?);
         }
         return Ok(ValueLiteral::Number(n));
     }
@@ -173,7 +180,7 @@ fn parse_override_value(
         msg.clone(),
         Some(cell_id.table.to_string()),
         msg,
-    ))
+    )?)
 }
 
 fn insert_override_entry(
@@ -191,7 +198,7 @@ fn insert_override_entry(
             msg.clone(),
             Some(cell_id.table.to_string()),
             msg,
-        ));
+        )?);
     }
     let literal = parse_override_value(py, val_obj, &cell_id)?;
     parsed.insert(cell_id, literal);
@@ -220,7 +227,7 @@ fn parse_overrides(
         let msg = format!(
             "Invalid overrides container of type '{type_name}': expected a dict or collections.abc.Mapping"
         );
-        return Err(make_specification_error(py, msg.clone(), None, msg));
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
     }
 
     let mut parsed = IndexMap::new();
@@ -258,7 +265,7 @@ impl PyCompiledModel {
             _ => EmissionOptions::default(),
         };
 
-        py.allow_threads(|| -> Result<(), SaveError> {
+        match py.allow_threads(|| -> Result<(), SaveError> {
             let bytes = self
                 .inner
                 .emit_workbook(&opts)
@@ -284,17 +291,15 @@ impl PyCompiledModel {
             })?;
 
             Ok(())
-        })
-        .map_err(|err| match err {
-            SaveError::Compiler(compiler_err) => map_compiler_error(py, &compiler_err),
-            SaveError::Io { message, source } => {
-                let py_err = make_emission_error(py, message);
+        }) {
+            Ok(()) => Ok(()),
+            Err(SaveError::Compiler(compiler_err)) => Err(map_compiler_error(py, &compiler_err)),
+            Err(SaveError::Io { message, source }) => {
+                let py_err = make_emission_error(py, message)?;
                 py_err.set_cause(py, Some(PyErr::from(source)));
-                py_err
+                Err(py_err)
             }
-        })?;
-
-        Ok(())
+        }
     }
 
     /// Emits the compiled OpenXML (`.xlsx`) workbook into an in-memory `bytes` buffer.

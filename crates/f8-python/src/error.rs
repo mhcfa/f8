@@ -67,25 +67,28 @@ pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-fn set_attr_quietly<'py, V>(py: Python<'py>, err: &PyErr, name: &str, value: V)
+fn set_attr<'py, V>(py: Python<'py>, err: &PyErr, name: &str, value: V) -> PyResult<()>
 where
     V: IntoPyObject<'py>,
 {
-    let bound_err = err.value(py);
-    let _ = bound_err.setattr(name, value);
+    err.value(py).setattr(name, value)
 }
 
-pub fn make_f8_error(py: Python<'_>, message: String) -> PyErr {
+pub fn make_f8_error(py: Python<'_>, message: String) -> PyResult<PyErr> {
     let err = F8Error::new_err((message.clone(),));
-    set_attr_quietly(py, &err, "message", message);
-    err
+    set_attr(py, &err, "message", message)?;
+    Ok(err)
 }
 
-pub fn make_cycle_detected_error(py: Python<'_>, message: String, cycle: Vec<String>) -> PyErr {
+pub fn make_cycle_detected_error(
+    py: Python<'_>,
+    message: String,
+    cycle: Vec<String>,
+) -> PyResult<PyErr> {
     let err = CycleDetectedError::new_err((message.clone(),));
-    set_attr_quietly(py, &err, "message", message);
-    set_attr_quietly(py, &err, "cycle", cycle);
-    err
+    set_attr(py, &err, "message", message)?;
+    set_attr(py, &err, "cycle", cycle)?;
+    Ok(err)
 }
 
 pub fn make_reference_resolution_error(
@@ -95,14 +98,14 @@ pub fn make_reference_resolution_error(
     target_table: String,
     row: Option<String>,
     col: Option<String>,
-) -> PyErr {
+) -> PyResult<PyErr> {
     let err = ReferenceResolutionError::new_err((message.clone(),));
-    set_attr_quietly(py, &err, "message", message);
-    set_attr_quietly(py, &err, "coordinate", coordinate);
-    set_attr_quietly(py, &err, "target_table", target_table);
-    set_attr_quietly(py, &err, "row", row);
-    set_attr_quietly(py, &err, "col", col);
-    err
+    set_attr(py, &err, "message", message)?;
+    set_attr(py, &err, "coordinate", coordinate)?;
+    set_attr(py, &err, "target_table", target_table)?;
+    set_attr(py, &err, "row", row)?;
+    set_attr(py, &err, "col", col)?;
+    Ok(err)
 }
 
 pub fn make_specification_error(
@@ -110,12 +113,12 @@ pub fn make_specification_error(
     message: String,
     table: Option<String>,
     reason: String,
-) -> PyErr {
+) -> PyResult<PyErr> {
     let err = SpecificationError::new_err((message.clone(),));
-    set_attr_quietly(py, &err, "message", message);
-    set_attr_quietly(py, &err, "table", table);
-    set_attr_quietly(py, &err, "reason", reason);
-    err
+    set_attr(py, &err, "message", message)?;
+    set_attr(py, &err, "table", table)?;
+    set_attr(py, &err, "reason", reason)?;
+    Ok(err)
 }
 
 pub fn make_formula_parse_error(
@@ -125,31 +128,31 @@ pub fn make_formula_parse_error(
     row: Option<String>,
     col: Option<String>,
     token_offset: Option<usize>,
-) -> PyErr {
+) -> PyResult<PyErr> {
     let err = FormulaParseError::new_err((message.clone(),));
-    set_attr_quietly(py, &err, "message", message);
-    set_attr_quietly(py, &err, "table", table);
-    set_attr_quietly(py, &err, "row", row);
-    set_attr_quietly(py, &err, "col", col);
-    set_attr_quietly(py, &err, "token_offset", token_offset);
-    err
+    set_attr(py, &err, "message", message)?;
+    set_attr(py, &err, "table", table)?;
+    set_attr(py, &err, "row", row)?;
+    set_attr(py, &err, "col", col)?;
+    set_attr(py, &err, "token_offset", token_offset)?;
+    Ok(err)
 }
 
-pub fn make_inspection_error(py: Python<'_>, message: String, entity: String) -> PyErr {
+pub fn make_inspection_error(py: Python<'_>, message: String, entity: String) -> PyResult<PyErr> {
     let err = InspectionError::new_err((message.clone(),));
-    set_attr_quietly(py, &err, "message", message);
-    set_attr_quietly(py, &err, "entity", entity);
-    err
+    set_attr(py, &err, "message", message)?;
+    set_attr(py, &err, "entity", entity)?;
+    Ok(err)
 }
 
-pub fn make_emission_error(py: Python<'_>, message: String) -> PyErr {
+pub fn make_emission_error(py: Python<'_>, message: String) -> PyResult<PyErr> {
     let err = EmissionError::new_err((message.clone(),));
-    set_attr_quietly(py, &err, "message", message);
-    err
+    set_attr(py, &err, "message", message)?;
+    Ok(err)
 }
 
 pub fn diagnostic_to_py_err(py: Python<'_>, diag: ErrorDiagnostic) -> PyErr {
-    match diag {
+    let built = match diag {
         ErrorDiagnostic::F8Error { message } => make_f8_error(py, message),
         ErrorDiagnostic::CycleDetectedError { message, cycle } => {
             make_cycle_detected_error(py, message, cycle)
@@ -177,7 +180,11 @@ pub fn diagnostic_to_py_err(py: Python<'_>, diag: ErrorDiagnostic) -> PyErr {
             make_inspection_error(py, message, entity)
         }
         ErrorDiagnostic::EmissionError { message } => make_emission_error(py, message),
-        ErrorDiagnostic::TypeError { message } => PyTypeError::new_err(message),
+        ErrorDiagnostic::TypeError { message } => Ok(PyTypeError::new_err(message)),
+    };
+    match built {
+        Ok(err) => err,
+        Err(setattr_err) => setattr_err,
     }
 }
 
@@ -191,5 +198,8 @@ pub fn map_compiler_error(py: Python<'_>, err: &CompilerError) -> PyErr {
 
 pub fn map_pythonize_error(py: Python<'_>, err: pythonize::PythonizeError) -> PyErr {
     let msg = err.to_string();
-    make_specification_error(py, msg.clone(), None, msg)
+    match make_specification_error(py, msg.clone(), None, msg) {
+        Ok(spec_err) => spec_err,
+        Err(setattr_err) => setattr_err,
+    }
 }

@@ -2580,3 +2580,31 @@ def test_strict_deny_unknown_fields_across_manifest_table_and_emission_options(
         compiled.emit_workbook(bad_opts)
     with pytest.raises(SpecificationError, match="unknown field"):
         compiled.save(tmp_path / "bad_opts.xlsx", bad_opts)
+
+
+def test_pyerr_setattr_failure_propagates_without_swallowing(
+    sample_model: SampleModelFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    manifest, tables = sample_model
+    compiled = core_compile(manifest, tables)
+
+    def _readonly(_self: object) -> str:
+        return "readonly"
+
+    monkeypatch.setattr(InspectionError, "entity", property(_readonly), raising=False)
+    with pytest.raises(AttributeError):
+        compiled.inspect_table("NOPE")
+
+    blocked_dir = tmp_path / "dir_blocked"
+    blocked_dir.mkdir()
+    monkeypatch.setattr(EmissionError, "message", property(_readonly), raising=False)
+    with pytest.raises(AttributeError) as emission_exc:
+        compiled.save(blocked_dir)
+    assert emission_exc.value.__cause__ is None
+
+    monkeypatch.setattr(SpecificationError, "reason", property(_readonly), raising=False)
+    with pytest.raises(AttributeError) as spec_exc:
+        compiled.recompute({("OPERATIONS", "revenue", "2024E"): 10**400})
+    assert spec_exc.value.__cause__ is None
