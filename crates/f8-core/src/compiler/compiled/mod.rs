@@ -31,7 +31,7 @@ use crate::compiler::lowering::address::format_sheet_address;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle};
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 use crate::model::manifest::ProjectManifest;
-use crate::model::table::{ColumnSpec, RowSpec, TableSpec};
+use crate::model::table::{ColumnSpec, RowSpec, TableSpec, is_valid_table_id};
 use crate::model::theme::Theme;
 use crate::value::{CellValue, format_cell_value_with_unit};
 
@@ -1285,137 +1285,83 @@ impl CompiledModel {
     }
 }
 
-/// Strips optional matching outer quotes (`"..."` or `'...'`) from a table identifier token.
-fn strip_matching_quotes(s: &str) -> Option<&str> {
-    let trimmed = s.trim();
-    if trimmed.starts_with('"') || trimmed.ends_with('"') {
-        return trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
-    }
-    if trimmed.starts_with('\'') || trimmed.ends_with('\'') {
-        return trimmed
-            .strip_prefix('\'')
-            .and_then(|s| s.strip_suffix('\''));
-    }
-    Some(trimmed)
-}
-
-/// Parses a shorthand single-quoted or unquoted axis identifier inside `Table[...]`.
-fn parse_shorthand_axis_id(s: &str) -> Option<&str> {
-    let trimmed = s.trim();
-    if trimmed.starts_with('\'') || trimmed.ends_with('\'') {
-        let inner = trimmed
-            .strip_prefix('\'')
-            .and_then(|s| s.strip_suffix('\''))?;
-        if inner.contains('\'') || inner.trim().is_empty() {
+/// Parses a single shorthand axis identifier (single-quoted `'...'` or bare ASCII `[A-Za-z0-9_]+`),
+/// returning `(axis_id, remaining_slice)`.
+fn parse_shorthand_axis_key(input: &str) -> Option<(&str, &str)> {
+    let cursor = input.trim_start();
+    if let Some(after_open) = cursor.strip_prefix('\'') {
+        let (inner, after_close) = after_open.split_once('\'')?;
+        if inner.trim().is_empty() {
             return None;
         }
-        return Some(inner);
+        return Some((inner, after_close));
     }
-    if trimmed.is_empty() || trimmed.contains(['\'', '"', '@', '.', '(', ')']) {
+
+    let word_len = cursor
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if word_len == 0 {
         return None;
     }
-    Some(trimmed)
+    let (word, rest) = cursor.split_at(word_len);
+    Some((word, rest))
 }
 
-/// Parses coordinate arguments from either 3 positional tokens or 1 canonical IR string.
+/// Parses user-facing shorthand coordinate syntax `Table[row, col]` or `Table['row', 'col']`
+/// from an outer-trimmed coordinate string.
+fn parse_shorthand_coordinate(input: &str) -> Option<(TableId, RowId, ColId)> {
+    let (table_part, rest) = input.split_once('[')?;
+    let table_name = table_part.trim_end();
+    if !is_valid_table_id(table_name) {
+        return None;
+    }
+
+    let (row_key, rest) = parse_shorthand_axis_key(rest)?;
+    let rest = rest.trim_start().strip_prefix(',')?;
+    let (col_key, rest) = parse_shorthand_axis_key(rest)?;
+    let rest = rest.trim_start().strip_prefix(']')?;
+    if !rest.is_empty() {
+        return None;
+    }
+
+    Some((
+        TableId::from(table_name),
+        RowId::from(row_key),
+        ColId::from(col_key),
+    ))
+}
+
+/// Parses coordinate arguments from either 3 positional tokens or 1 canonical/shorthand IR string.
 ///
 /// Supported formats:
 /// - 3 tokens: `("IncomeStatement", Some("cogs"), Some("y2024e"))`
 /// - Canonical IR string: `("IncomeStatement[\"cogs\", \"y2024e\"]", None, None)`
-/// - Shorthand IR string (single-quoted or unquoted IDs): `("IncomeStatement[cogs, y2024e]", None, None)`
+/// - Shorthand IR string (single-quoted or unquoted ASCII word IDs): `("IncomeStatement[cogs, y2024e]", None, None)`
 pub fn parse_coordinate_tokens(
     target: &str,
     row: Option<&str>,
     col: Option<&str>,
 ) -> Result<(TableId, RowId, ColId), InspectionError> {
-    use crate::model::table::is_valid_table_id;
-
-    let input_repr = match (row, col) {
-        (Some(r), Some(c)) => format!("{target} {r} {c}"),
-        (Some(r), None) => format!("{target} {r}"),
-        (None, Some(c)) => format!("{target} {c}"),
-        (None, None) => target.to_string(),
-    };
-
     match (row, col) {
         (Some(r), Some(c)) => {
-            let Some(target_clean) = strip_matching_quotes(target).map(str::trim) else {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            };
-
-            if !is_valid_table_id(target_clean) || r.trim().is_empty() || c.trim().is_empty() {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
+            if !is_valid_table_id(target) || r.trim().is_empty() || c.trim().is_empty() {
+                return Err(InspectionError::InvalidCoordinate(format!(
+                    "{target} {r} {c}"
+                )));
             }
-
-            let table_id = TableId::from(target_clean);
-            let row_id = RowId::from(r);
-            let col_id = ColId::from(c);
-            Ok((table_id, row_id, col_id))
+            Ok((TableId::from(target), RowId::from(r), ColId::from(c)))
         }
         (None, None) => {
             let trimmed = target.trim();
-            match crate::expr::ast::Expr::parse(trimmed) {
-                Ok(crate::expr::ast::Expr::Reference(crate::expr::ast::TableRef {
-                    table: crate::expr::ast::TableSelector::Key(table_id),
-                    row: crate::expr::ast::RowSelector::Key(row_id),
-                    col: crate::expr::ast::ColSelector::Key(col_id),
-                })) => {
-                    if !is_valid_table_id(table_id.as_str())
-                        || row_id.as_str().trim().is_empty()
-                        || col_id.as_str().trim().is_empty()
-                    {
-                        return Err(InspectionError::InvalidCoordinate(input_repr));
-                    }
-                    return Ok((table_id, row_id, col_id));
-                }
-                Ok(_) => return Err(InspectionError::InvalidCoordinate(input_repr)),
-                Err(_) => {}
+            if let Some(coords) = crate::expr::parser::parse_canonical_coordinate(trimmed) {
+                return Ok(coords);
             }
-
-            let Some((table_part, rest)) = trimmed.split_once('[') else {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            };
-
-            if table_part.contains('"') {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            }
-            let Some(table_name) = strip_matching_quotes(table_part).map(str::trim) else {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            };
-            if !is_valid_table_id(table_name) {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            }
-
-            let rest_trimmed = rest.trim();
-            let Some(inner) = rest_trimmed.strip_suffix(']') else {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            };
-
-            if inner.contains('[') || inner.contains(']') || inner.contains('"') {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            }
-
-            let Some((row_part, col_part)) = inner.split_once(',') else {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            };
-            if col_part.contains(',') {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            }
-
-            let (Some(row_name), Some(col_name)) = (
-                parse_shorthand_axis_id(row_part),
-                parse_shorthand_axis_id(col_part),
-            ) else {
-                return Err(InspectionError::InvalidCoordinate(input_repr));
-            };
-
-            Ok((
-                TableId::from(table_name),
-                RowId::from(row_name),
-                ColId::from(col_name),
-            ))
+            parse_shorthand_coordinate(trimmed)
+                .ok_or_else(|| InspectionError::InvalidCoordinate(target.to_string()))
         }
-        (Some(_), None) | (None, Some(_)) => Err(InspectionError::InvalidCoordinate(input_repr)),
+        (Some(r), None) => Err(InspectionError::InvalidCoordinate(format!("{target} {r}"))),
+        (None, Some(c)) => Err(InspectionError::InvalidCoordinate(format!("{target} {c}"))),
     }
 }
 
@@ -1485,6 +1431,89 @@ mod tests {
         let err2 = parse_coordinate_tokens("IncomeStatement[cogs, y2024e, extra]", None, None)
             .unwrap_err();
         assert!(matches!(err2, InspectionError::InvalidCoordinate(_)));
+    }
+
+    #[test]
+    fn test_parse_coordinate_tokens_rejects_parens_quoted_tables_and_expressions() {
+        for bad_one_arg in [
+            "(T1[\"r1\", \"c1\"])",
+            "((T1[\"r1\", \"c1\"]))",
+            "(T1[r1, c1])",
+            "'T1'[r1, c1]",
+            "'T1'['r1', 'c1']",
+            "\"T1\"[r1, c1]",
+            "\"T1\"[\"r1\", \"c1\"]",
+            "T1[a + b, c * d]",
+            "T1[a+b, c*d]",
+            "T1[a - b, c / d]",
+            "T1[foo bar, c1]",
+            "T1[r1, c1] + 1",
+            "T1[\"r1\", \"c1\"] + 1",
+            "T1[\"r1\", 'c1']",
+            "T1[\"r1\", c1]",
+            "T1[\"\", \"c1\"]",
+            "T1[\"r1\", \"\"]",
+            "T1[\"r1\", \"   \"]",
+            "T1['', 'c1']",
+            "T1['   ', 'c1']",
+            "T1['r1', '   ']",
+            "T1[café, c1]",
+            "T1[東京, c1]",
+            "T1['r1, c1]",
+            "T1[r1, c1]]",
+        ] {
+            let err = parse_coordinate_tokens(bad_one_arg, None, None).unwrap_err();
+            assert!(
+                matches!(err, InspectionError::InvalidCoordinate(_)),
+                "expected InvalidCoordinate for {bad_one_arg:?}, got {err:?}"
+            );
+        }
+
+        for bad_table in ["\"T1\"", "'T1'", " T1 "] {
+            let err = parse_coordinate_tokens(bad_table, Some("r1"), Some("c1")).unwrap_err();
+            assert!(
+                matches!(err, InspectionError::InvalidCoordinate(_)),
+                "expected InvalidCoordinate for 3-arg table {bad_table:?}, got {err:?}"
+            );
+        }
+
+        let err = parse_coordinate_tokens("T1", Some("r1"), Some("   ")).unwrap_err();
+        assert!(matches!(err, InspectionError::InvalidCoordinate(_)));
+    }
+
+    #[test]
+    fn test_parse_coordinate_tokens_trimmed_escaped_and_single_quoted_commas() {
+        for input in [
+            " T1[\"r1\", \"c1\"] ",
+            " T1[r1, c1] ",
+            " T1['r1', 'c1'] ",
+            "T1[\"r1\",\"c1\"]",
+        ] {
+            let (table, row, col) =
+                parse_coordinate_tokens(input, None, None).expect("valid coordinate");
+            assert_eq!(table.as_str(), "T1");
+            assert_eq!(row.as_str(), "r1");
+            assert_eq!(col.as_str(), "c1");
+        }
+
+        let (table, row, col) =
+            parse_coordinate_tokens(r#"T1["row\", \"y", "col\", \"x"]"#, None, None)
+                .expect("escaped canonical coordinate");
+        assert_eq!(table.as_str(), "T1");
+        assert_eq!(row.as_str(), r#"row", "y"#);
+        assert_eq!(col.as_str(), r#"col", "x"#);
+
+        let (table, row, col) =
+            parse_coordinate_tokens("T1['a, b', 'c d']", None, None).expect("single-quoted comma");
+        assert_eq!(table.as_str(), "T1");
+        assert_eq!(row.as_str(), "a, b");
+        assert_eq!(col.as_str(), "c d");
+
+        let (table, row, col) = parse_coordinate_tokens("T1['España', '東京']", None, None)
+            .expect("single-quoted unicode");
+        assert_eq!(table.as_str(), "T1");
+        assert_eq!(row.as_str(), "España");
+        assert_eq!(col.as_str(), "東京");
     }
 
     #[test]

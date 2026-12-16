@@ -850,7 +850,7 @@ fn test_scenario_15_coordinate_parsing_strictness_and_special_key_roundtrip() {
         }
     }
 
-    // Dynamic/range TableRefs, unbalanced quotes, and invalid TableIds must fail with InvalidCoordinate
+    // Dynamic/range TableRefs, parens, quoted tables, expressions, unbalanced quotes, and invalid TableIds must fail
     for bad_coord in [
         "T1[@row, @col]",
         "T1[row.prev, col.next]",
@@ -861,6 +861,12 @@ fn test_scenario_15_coordinate_parsing_strictness_and_special_key_roundtrip() {
         "T1['a'b', 'c']",
         "123[r1, c1]",
         "1e5[r1, c1]",
+        "(T1[\"r1\", \"c1\"])",
+        "((T1[\"r1\", \"c1\"]))",
+        "'T1'[r1, c1]",
+        "\"T1\"[r1, c1]",
+        "\"T1\"[\"r1\", \"c1\"]",
+        "T1[a + b, c * d]",
     ] {
         let err = compiled
             .parse_coordinate(bad_coord, None, None)
@@ -870,18 +876,17 @@ fn test_scenario_15_coordinate_parsing_strictness_and_special_key_roundtrip() {
             "expected InvalidCoordinate for {bad_coord:?}, got {err:?}"
         );
     }
-    assert!(matches!(
-        compiled
-            .parse_coordinate("\"T1", Some("r1"), Some("c1"))
-            .unwrap_err(),
-        InspectionError::InvalidCoordinate(_)
-    ));
-    assert!(matches!(
-        compiled
-            .parse_coordinate("123", Some("r1"), Some("c1"))
-            .unwrap_err(),
-        InspectionError::InvalidCoordinate(_)
-    ));
+    for bad_table in ["\"T1", "\"T1\"", "'T1'", "123"] {
+        assert!(
+            matches!(
+                compiled
+                    .parse_coordinate(bad_table, Some("r1"), Some("c1"))
+                    .unwrap_err(),
+                InspectionError::InvalidCoordinate(_)
+            ),
+            "expected InvalidCoordinate for 3-arg table {bad_table:?}"
+        );
+    }
 }
 
 fn build_parity_workbook() -> CompiledModel {

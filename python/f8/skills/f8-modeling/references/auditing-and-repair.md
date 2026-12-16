@@ -37,7 +37,7 @@ r2 = r1.recompute({("Assumptions", "margin", "2026E"): 0.25})
 
 ### Coordinate Addressing
 
-Cell methods (`value`, `num`, `formatted`, `inspect_cell`, `precedents_of`, `dependents_of`) accept either a 1-arg string (`'Table["row", "col"]'` with `\"`/`\\` escapes, shorthand `"Table['row', 'col']"`, or unquoted `'Table[row, col]'` without reserved delimiters) or 3 positional args `(table, row, col)` supporting arbitrary non-empty IDs. Missing entities or malformed strings raise `InspectionError`.
+Cell methods (`value`, `num`, `formatted`, `inspect_cell`, `precedents_of`, `dependents_of`) accept either a 1-arg string (`'Table["row", "col"]'` with `\"`/`\\` escapes, shorthand `"Table['row', 'col']"`, or unquoted `'Table[row, col]'` for ASCII word IDs (`[A-Za-z0-9_]+`)) or 3 positional args `(table, row, col)` supporting arbitrary non-empty IDs. Missing entities or malformed strings raise `InspectionError`.
 
 ### Whole-Workbook Markdown (`compiled.to_markdown`)
 
