@@ -274,15 +274,7 @@ impl ProjectManifest {
     /// or theme validation errors if a custom theme violates palette, metric, or format invariants.
     pub fn resolve_theme(&self) -> Result<Theme, ModelError> {
         match &self.theme {
-            ThemeSpec::Name(name) => {
-                let trimmed = name.trim();
-                let theme_name = if trimmed.is_empty() {
-                    Theme::DEFAULT_NAME
-                } else {
-                    trimmed
-                };
-                Theme::resolve_builtin(theme_name)
-            }
+            ThemeSpec::Name(name) => Theme::resolve_builtin(name),
             ThemeSpec::Custom(theme) => {
                 theme.validate()?;
                 Ok((**theme).clone())
