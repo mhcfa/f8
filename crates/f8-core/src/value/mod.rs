@@ -382,7 +382,13 @@ impl CellValue {
     /// - Mismatched concrete types return `Err(ExcelError::Value)`.
     pub fn compare_relational(&self, other: &Self) -> Result<Ordering, ExcelError> {
         match (self, other) {
-            (Self::Empty, _) | (_, Self::Empty) => Err(ExcelError::Value),
+            (
+                Self::Empty,
+                Self::Number(_) | Self::Text(_) | Self::Boolean(_) | Self::Empty | Self::Error(_),
+            )
+            | (Self::Number(_) | Self::Text(_) | Self::Boolean(_) | Self::Error(_), Self::Empty) => {
+                Err(ExcelError::Value)
+            }
             (
                 Self::Error(e),
                 Self::Number(_) | Self::Text(_) | Self::Boolean(_) | Self::Error(_),

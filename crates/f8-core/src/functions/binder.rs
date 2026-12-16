@@ -33,7 +33,14 @@ impl FunctionRegistry {
             };
 
             match (param.kind, arg_expr) {
-                (ParamKind::Lazy, _) => {
+                (
+                    ParamKind::Lazy,
+                    Expr::Literal(_)
+                    | Expr::Reference(_)
+                    | Expr::Unary { .. }
+                    | Expr::Binary { .. }
+                    | Expr::FunctionCall { .. },
+                ) => {
                     bound.push(FunctionArg::Lazy(arg_expr));
                 }
                 (ParamKind::Range | ParamKind::ScalarOrRange, Expr::Reference(table_ref)) => {
