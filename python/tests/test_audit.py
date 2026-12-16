@@ -280,16 +280,34 @@ def test_scenario_8_dimension_and_metadata_introspection() -> None:
 def test_unbox_cell_value_scalar_variants_and_errors() -> None:
     assert unbox_cell_value({"Number": 100.0}) == 100.0
     assert unbox_cell_value({"Number": 42}) == 42.0
+    assert type(unbox_cell_value({"Number": 42})) is float
+    assert unbox_cell_value({"Number": True}) is None
+    assert unbox_cell_value({"Number": False}) is None
+    assert unbox_cell_value({"Number": "42"}) is None
+    assert unbox_cell_value({"Number": None}) is None
     assert unbox_cell_value({"Text": "Hello"}) == "Hello"
+    assert unbox_cell_value({"Text": "Empty"}) == "Empty"
+    assert unbox_cell_value({"Text": "empty"}) == "empty"
     assert unbox_cell_value({"Boolean": True}) is True
     assert unbox_cell_value({"Boolean": False}) is False
     assert unbox_cell_value("Empty") is None
-    assert unbox_cell_value("empty") is None
+    assert unbox_cell_value("empty") == "empty"
+    assert unbox_cell_value("EMPTY") == "EMPTY"
     assert unbox_cell_value({"Empty": None}) is None
     assert unbox_cell_value(None) is None
     assert unbox_cell_value(123.45) == 123.45
+    assert unbox_cell_value(42) == 42.0
+    assert type(unbox_cell_value(42)) is float
     assert unbox_cell_value("raw text") == "raw text"
     assert unbox_cell_value(True) is True
+    assert unbox_cell_value(False) is False
+
+    # Unrecognized values return None uniformly
+    assert unbox_cell_value([1, 2]) is None
+    assert unbox_cell_value(object()) is None
+    assert unbox_cell_value(lambda: None) is None
+    assert unbox_cell_value({"Unknown": 1}) is None
+    assert unbox_cell_value({}) is None
 
     # Error code mapping
     assert unbox_cell_value({"Error": "Div0"}) == "#DIV/0!"
@@ -298,6 +316,7 @@ def test_unbox_cell_value_scalar_variants_and_errors() -> None:
     assert unbox_cell_value({"Error": "Num"}) == "#NUM!"
     assert unbox_cell_value({"Error": "Na"}) == "#N/A"
     assert unbox_cell_value({"Error": "Name"}) == "#NAME?"
+    assert unbox_cell_value({"Error": "toString"}) == "#toString!"
 
 
 def test_invalid_orient_and_view_mode_validation() -> None:

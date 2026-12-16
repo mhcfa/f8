@@ -29,18 +29,22 @@ _EXCEL_ERROR_MAP: dict[str, str] = {
 
 
 def unbox_cell_value(val: object) -> CellScalarValue:
-    """Unboxes a Serde-tagged or raw cell value into an idiomatic Python scalar."""
+    """Unboxes a Serde-tagged or raw cell value into an idiomatic Python scalar.
+
+    Matches exact `"Empty"` (Rust Serde `CellValue::Empty`) and tagged mappings; returns
+    `None` for unrecognized values or invalid numeric payloads (including `bool`).
+    """
     if val is None:
         return None
     if isinstance(val, str):
-        if val.lower() == "empty":
+        if val == "Empty":
             return None
         return val
     if isinstance(val, Mapping):
         mapping = cast(Mapping[str, object], val)
         if "Number" in mapping:
             num: object = mapping["Number"]
-            if isinstance(num, (int, float)):
+            if isinstance(num, (int, float)) and not isinstance(num, bool):
                 return float(num)
             return None
         if "Text" in mapping:
@@ -61,7 +65,7 @@ def unbox_cell_value(val: object) -> CellScalarValue:
         return val
     if isinstance(val, (int, float)):
         return float(val)
-    return str(val)
+    return None
 
 
 def _escape_markdown_cell(text: str) -> str:

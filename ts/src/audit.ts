@@ -14,6 +14,7 @@ import type {
 } from "./types.js"
 import {
   describeValueKind,
+  isPlainObject,
   parseFormattedOptions,
   validateOptionObject,
 } from "./validation.js"
@@ -55,21 +56,27 @@ function parseOptionalStringArray(
   return result
 }
 
-const EXCEL_ERROR_MAP: Readonly<Record<string, string>> = {
-  Div0: "#DIV/0!",
-  Value: "#VALUE!",
-  Ref: "#REF!",
-  Num: "#NUM!",
-  Na: "#N/A",
-  Name: "#NAME?",
-}
+const EXCEL_ERROR_MAP: ReadonlyMap<string, string> = new Map([
+  ["Div0", "#DIV/0!"],
+  ["Value", "#VALUE!"],
+  ["Ref", "#REF!"],
+  ["Num", "#NUM!"],
+  ["Na", "#N/A"],
+  ["Name", "#NAME?"],
+])
 
+/**
+ * Unboxes a Serde-tagged or raw cell value into an idiomatic scalar.
+ *
+ * Matches exact `"Empty"` (Rust Serde `CellValue::Empty`) and tagged plain objects; returns
+ * `null` for unrecognized values or invalid numeric payloads.
+ */
 export function unboxCellValue(val: unknown): CellScalarValue {
   if (val === null || val === undefined) {
     return null
   }
   if (typeof val === "string") {
-    if (val.toLowerCase() === "empty") {
+    if (val === "Empty") {
       return null
     }
     return val
@@ -80,17 +87,16 @@ export function unboxCellValue(val: unknown): CellScalarValue {
   if (typeof val === "number") {
     return val
   }
-  if (typeof val === "object") {
-    const mapping = val as Record<string, unknown>
-    if ("Number" in mapping) {
-      const num = mapping.Number
+  if (isPlainObject(val)) {
+    if ("Number" in val) {
+      const num = val.Number
       if (typeof num === "number") {
         return num
       }
       return null
     }
-    if ("Text" in mapping) {
-      const text = mapping.Text
+    if ("Text" in val) {
+      const text = val.Text
       if (typeof text === "string") {
         return text
       }
@@ -99,23 +105,20 @@ export function unboxCellValue(val: unknown): CellScalarValue {
       }
       return ""
     }
-    if ("Boolean" in mapping) {
-      return Boolean(mapping.Boolean)
+    if ("Boolean" in val) {
+      return Boolean(val.Boolean)
     }
-    if ("Empty" in mapping) {
+    if ("Empty" in val) {
       return null
     }
-    if ("Error" in mapping) {
-      const err = mapping.Error
+    if ("Error" in val) {
+      const err = val.Error
       if (typeof err === "string") {
-        return EXCEL_ERROR_MAP[err] ?? `#${err}!`
+        return EXCEL_ERROR_MAP.get(err) ?? `#${err}!`
       }
       return "#ERROR!"
     }
     return null
-  }
-  if (typeof val === "bigint") {
-    return String(val)
   }
   return null
 }

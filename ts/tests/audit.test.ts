@@ -219,17 +219,51 @@ describe("TypeScript TableAuditor & Tabular Export", () => {
     // unboxCellValue variants and raw primitives
     expect(unboxCellValue({ Number: 100.0 })).toBe(100.0)
     expect(unboxCellValue({ Number: 42 })).toBe(42.0)
+    expect(unboxCellValue({ Number: true })).toBeNull()
+    expect(unboxCellValue({ Number: false })).toBeNull()
+    expect(unboxCellValue({ Number: "42" })).toBeNull()
+    expect(unboxCellValue({ Number: null })).toBeNull()
     expect(unboxCellValue({ Text: "Hello" })).toBe("Hello")
+    expect(unboxCellValue({ Text: "Empty" })).toBe("Empty")
+    expect(unboxCellValue({ Text: "empty" })).toBe("empty")
     expect(unboxCellValue({ Boolean: true })).toBe(true)
     expect(unboxCellValue({ Boolean: false })).toBe(false)
     expect(unboxCellValue("Empty")).toBeNull()
-    expect(unboxCellValue("empty")).toBeNull()
+    expect(unboxCellValue("empty")).toBe("empty")
+    expect(unboxCellValue("EMPTY")).toBe("EMPTY")
     expect(unboxCellValue({ Empty: null })).toBeNull()
     expect(unboxCellValue(null)).toBeNull()
     expect(unboxCellValue(undefined)).toBeNull()
     expect(unboxCellValue(123.45)).toBe(123.45)
+    expect(unboxCellValue(42)).toBe(42)
     expect(unboxCellValue("raw text")).toBe("raw text")
     expect(unboxCellValue(true)).toBe(true)
+    expect(unboxCellValue(false)).toBe(false)
+
+    // Unrecognized values return null uniformly
+    expect(unboxCellValue([1, 2])).toBeNull()
+    expect(unboxCellValue(new Date())).toBeNull()
+    expect(unboxCellValue(Symbol("x"))).toBeNull()
+    expect(unboxCellValue(10n)).toBeNull()
+    expect(unboxCellValue(() => undefined)).toBeNull()
+    expect(unboxCellValue({ Unknown: 1 })).toBeNull()
+    expect(unboxCellValue({})).toBeNull()
+
+    // Non-plain and prototype-inheriting objects with Serde tag keys return null;
+    // null-prototype plain objects still unbox cleanly
+    class TaggedNumber {
+      readonly Number = 7
+    }
+    expect(unboxCellValue(Object.assign([1, 2], { Number: 7 }))).toBeNull()
+    expect(unboxCellValue(Object.create({ Number: 7 }) as unknown)).toBeNull()
+    expect(unboxCellValue(new TaggedNumber())).toBeNull()
+    expect(
+      unboxCellValue(
+        Object.assign(Object.create(null) as Record<string, unknown>, {
+          Number: 7,
+        })
+      )
+    ).toBe(7)
 
     expect(unboxCellValue({ Error: "Div0" })).toBe("#DIV/0!")
     expect(unboxCellValue({ Error: "Value" })).toBe("#VALUE!")
@@ -237,6 +271,7 @@ describe("TypeScript TableAuditor & Tabular Export", () => {
     expect(unboxCellValue({ Error: "Num" })).toBe("#NUM!")
     expect(unboxCellValue({ Error: "Na" })).toBe("#N/A")
     expect(unboxCellValue({ Error: "Name" })).toBe("#NAME?")
+    expect(unboxCellValue({ Error: "toString" })).toBe("#toString!")
   })
 
   it("Scenario 3: Tabular dictionary exports (toDict)", () => {
