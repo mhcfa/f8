@@ -19,7 +19,7 @@ use crate::compiler::graph::{DependencyGraph, resolve_table_ref};
 use crate::compiler::ir::cell::{CellGrid, CellPayload};
 use crate::compiler::ir::id::CellId;
 use crate::compiler::ir::symbol::SymbolTable;
-use crate::functions::registry::{FunctionRegistry, StageAError, StaticRef};
+use crate::functions::{FunctionRegistry, StageAError, StaticRef};
 use crate::value::{CellValue, ValueType};
 
 /// Statically validates a single cell payload against upstream synthesized types resolved via `lookup_type`.
