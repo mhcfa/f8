@@ -34,3 +34,8 @@ todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
 fn_params_excessive_bools = "warn"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1

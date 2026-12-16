@@ -42,8 +42,10 @@
   "scripts": {
     "build:version": "node scripts/emit-version.mjs",
     "build:wasm": "wasm-pack build crates/f8-wasm --target web --out-dir ../../ts/wasm --no-opt && rm -f ts/wasm/.gitignore ts/wasm/package.json && pnpm build:version",
+    "build:wasm:release": "wasm-pack build crates/f8-wasm --target web --out-dir ../../ts/wasm --no-opt --profile dist && wasm-opt -O3 ts/wasm/f8_wasm_bg.wasm -o ts/wasm/f8_wasm_bg.wasm && rm -f ts/wasm/.gitignore ts/wasm/package.json && pnpm build:version",
     "build:ts": "pnpm build:version && tsc -p tsconfig.build.json && cp -r ts/wasm dist/ && cp -r ts/skills dist/",
     "build": "pnpm build:wasm && pnpm build:ts",
+    "build:release": "pnpm build:wasm:release && pnpm build:ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware",
     "format": "oxfmt",
