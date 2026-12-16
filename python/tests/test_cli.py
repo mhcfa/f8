@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import zipfile
@@ -246,15 +247,29 @@ def test_agent_init_self_copy_rejects_symlink_loops_and_src_subdirectories(
     assert main(["agent", "init", "--dest", str(pkg_alias / "loop")]) == 1
     assert "Destination path resolves to package resource directory" in capsys.readouterr().err
 
-    # 3b. Symlink traversal via '..' into a symlink loop inside pkg_root
+    # 3b. Symlink traversal via '..'
     pkg_sub = fake_pkg / "sub"
     pkg_sub.mkdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     link_to_sub = elsewhere / "link_to_sub"
     link_to_sub.symlink_to(pkg_sub)
-    assert main(["agent", "init", "--dest", str(link_to_sub / ".." / "loop")]) == 1
+    # Traversal staying inside the symlink target resolves into pkg_root on all OSes
+    assert main(["agent", "init", "--dest", str(link_to_sub / "nested" / "..")]) == 1
     assert "Destination path resolves to package resource directory" in capsys.readouterr().err
+    if os.name == "nt":
+        # Win32 collapses '..' lexically before following symlinks, so link_to_sub\..\outside
+        # resolves to elsewhere\outside (outside fake_pkg) rather than fake_pkg\outside.
+        assert main(["agent", "init", "--dest", str(link_to_sub / ".." / "outside_win")]) == 0
+        assert (
+            elsewhere / "outside_win" / ".agents" / "skills" / "f8-modeling" / "SKILL.md"
+        ).is_file()
+        assert not (fake_pkg / "outside_win").exists()
+        capsys.readouterr()
+    else:
+        # POSIX resolves link_to_sub before '..', traversing into fake_pkg/loop.
+        assert main(["agent", "init", "--dest", str(link_to_sub / ".." / "loop")]) == 1
+        assert "Destination path resolves to package resource directory" in capsys.readouterr().err
 
     # 3c. External symlink pointing directly to a symlink loop inside pkg_root
     link_to_loop = elsewhere / "link_to_loop"
