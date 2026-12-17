@@ -23,8 +23,9 @@ description: >-
 ### 1. Explore & align (Lead Orchestrator)
 
 - Ground designs in existing modules, schemas, AST/IR types, and reference docs listed in `AGENTS.md`; inspect git history when changing established ownership or layering so prior rationale is a known constraint, not a guess.
+- Run `AGENTS.md` `Pre-design probing` on load-bearing assumptions before proposing design options or drafting the spec.
 - Default to the simplest unified extension of existing types and passes. When existing boundaries resist a clean fit (per `AGENTS.md` `Architectural tension`), include a preparatory reshape alongside scoped options; when genuine design tensions exist, surface structurally distinct shapes (not minor tweaks inside one shape) with explicit trade-offs.
-- Done when open ambiguities, invariants, and design shape are resolved with the user.
+- Done when load-bearing assumptions are verified or explicitly accepted as risks, and open ambiguities, invariants, and design shape are resolved with the user.
 
 ### 2. Specify (Lead Orchestrator)
 

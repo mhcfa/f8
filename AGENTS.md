@@ -20,7 +20,12 @@
   - Apply to bug fixes, self-contained features, doc or skill updates, and contained internal refactors.
   - Keep refactors direct when reshaping workspace-internal symbols, such as unpublished crate `pub` types or private package exports, whose in-repo callers update together.
   - Settle minor local design choices via `Design alignment`; escalate to `spec-driven-development` only when a durable contract or architectural trade-off emerges.
-- Design alignment: Surface architectural ambiguities, conflicting instructions or invariants, and cases where literal compliance defeats intent before coding; never silently pick a side. Settle empirical questions (runtime, API, or layout behavior) with a throwaway probe in scratch before asking. Separate verified facts from inferences and assumptions.
+- Pre-design probing: Verify load-bearing assumptions before proposing a design, refactor, or feature; skip probes when code, types, and tests already prove the behavior.
+  - Codebase & pinned dependencies: Inspect real callers, invariants, and installed library APIs or sources instead of designing from memory or speculative edge cases.
+  - Self-verifiable probes: When runtime, compiler, CLI, or layout behavior is uncertain, run a minimal throwaway probe in scratch outside the worktree before designing or asking.
+  - User-assisted probes: When external tools cannot be observed (e.g., desktop viewers, native UI), generate a minimal scratch probe artifact with targeted checks and fold user findings into the design.
+  - Stopping rule: Separate verified facts from inferences and open unknowns, and stop probing once every load-bearing assumption is verified or surfaced for decision.
+- Design alignment: Surface architectural ambiguities, conflicting instructions or invariants, and cases where literal compliance defeats intent before coding; never silently pick a side.
 - Architectural tension: When existing structure would force the change into bolted-on branches, cross-layer leaks, duplicated state, or awkward adapters, stop before patching on top, even for a scoped request. Name the structural mismatch and propose a reshape-first plan (or explicit trade-off) for approval.
 - Testing: Every executable behavior change requires falsifiable tests that fail if the behavior regresses. For bug fixes, reproduce the defect with a failing test before changing production code to confirm root cause.
 - Debugging: After two failed attempts sharing one assumption, stop: state the shared premise explicitly and test it directly before writing another fix. Revert changes from refuted hypotheses; never leave "might help" guards behind.
