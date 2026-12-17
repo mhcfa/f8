@@ -1368,6 +1368,12 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
       expect(compiled.num("T", "tot", "2024E")).toBe(130)
       expect(compiled.num("T", "tot", "2025E")).toBe(140)
       expect(compiled.value("T", "tot", "line_item")).toBe("Rev")
+      expect(compiled.inspectCell("T", "tot", "2024E").excelFormula).toBe(
+        '=SUM($D$6:$E$7)+XLOOKUP("Rev",$B$6:$B$7,D6:D7)'
+      )
+      expect(compiled.inspectCell("T", "tot", "line_item").excelFormula).toBe(
+        "=INDEX(B6:B7,2)"
+      )
 
       // 2. Row range spanning RowGutter -> ReferenceResolutionError (col === null, row === null)
       const rgModel = new Model({ name: "RowGutterFail" })

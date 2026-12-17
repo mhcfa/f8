@@ -988,6 +988,11 @@ def test_scenario_15_contiguous_and_discontinuous_range_slice_validation() -> No
     assert compiled.num("T", "tot", "2024E") == pytest.approx(130.0)
     assert compiled.num("T", "tot", "2025E") == pytest.approx(140.0)
     assert compiled.value("T", "tot", "line_item") == "Rev"
+    assert (
+        compiled.inspect_cell("T", "tot", "2024E")["excel_formula"]
+        == '=SUM($D$6:$E$7)+XLOOKUP("Rev",$B$6:$B$7,D6:D7)'
+    )
+    assert compiled.inspect_cell("T", "tot", "line_item")["excel_formula"] == "=INDEX(B6:B7,2)"
 
     # 2. Row range spanning RowGutter -> ReferenceResolutionError (col=None, row=None)
     rg_model = f8.Model(name="RowGutterFail")
