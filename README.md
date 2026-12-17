@@ -4,7 +4,7 @@
 
 I'm a CFA charterholder working in private M&A and project finance. I built `f8` because I believe **code is the best way to leverage AI for financial modeling**. As a bonus, moving your models into code gives you 40 years of software engineering infrastructure (version control, automated tests, reusable modules, and live data pipelines) out of the box.
 
-> Need presentations, tearsheets, or PDF reports from the same workflow? See my companion project [f10](https://github.com/mhcfa/f10), which compiles TypeScript into verified PDF documents.
+> Need presentations, tearsheets, or reports from the same workflow? See my companion project [f10](https://github.com/mhcfa/f10), which compiles TypeScript into verified PDF documents and PowerPoint (`.pptx`) decks.
 
 ## The problem
 
