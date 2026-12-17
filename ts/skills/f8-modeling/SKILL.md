@@ -38,12 +38,13 @@ CLI (`f8` or `npx f8`):
 - Monomorphic branches & omitted functions: 3-arg `IF(cond, t, f)` with `Boolean` condition; branch arms (`IF`, `CHOOSE`, `IFERROR`, `XLOOKUP`) must share one scalar type (`NA()` unifies with any type). Volatile/spill functions and `ISBLANK`, `COUNTA`, `IFS`, `SWITCH`, `IFNA`, `ISNA`, `DAYS`, `*IFS` (`SUMIFS`..`MAXIFS`), `IPMT`, `PPMT`, `CUMIPMT`, `CUMPRINC`, `EFFECT`, `NOMINAL` are omitted (`references/functions.md` has composition patterns).
 - Dates & lookups: `DATE(yyyy, m, d)` requires 4-digit years (`1900..=9999`) with no rollover (use `EDATE`/`EOMONTH`); `XLOOKUP`/`XMATCH` omit wildcard `match_mode = 2`.
 - Verbatim lowering: Formulas lower verbatim without re-rolling; grid range functions (`SUM`, `SUMPRODUCT`, `NPV`) emit Excel ranges (`SUM(C5:G5)`), whereas expanded scalar sums lower term-by-term.
+- Reference lowering: Dynamic selectors (`@col`, `@row`, `prev`, `next`) work in 0D overrides as well as 1D rules and emit relative Excel references; static `Table["r", "c"]` emits `$B$5` (`references/syntax-and-grid.md`).
 
 ## Reference Index
 
 Read on demand — do not load all files up front:
 
 - `references/syntax-and-grid.md`: 2D coordinate grammar, `Model`/`Sheet`/`Table`/`Cell` builders, `addColumn`/`addRow`/`setCell`/`setCells`, and 3-tier specificity lattice.
-- `references/layout-and-styling.md`: Section headers/gutters, `BandInput`/`LaneInput`/`setBands`, `auto`/`grid` modes, `SheetPrintSpecInput`/`HeaderFooterInput`, format presets, styles, shades, currencies, and themes.
+- `references/layout-and-styling.md`: Section headers/gutters, `BandInput`/`LaneInput`/`setBands`, `auto`/`grid` modes, `SheetPrintSpecInput`/`HeaderFooterInput`, format presets, styles, shades, currencies, themes, and conditional formatting (`cf`).
 - `references/functions.md`: 45 built-in functions, type/empty/`_` omission rules, omitted-function composition patterns, lookup modes, `YEARFRAC` bases, and runtime errors.
 - `references/auditing-and-repair.md`: `CompiledModel`, `RecomputedModel`, and `TableAuditor` APIs, Markdown/dict exports, `f8-engine` types, and `F8Error` hierarchy.

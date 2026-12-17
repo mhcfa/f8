@@ -58,6 +58,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: is_cols,
         rows: is_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 2. CapTable table
@@ -91,6 +92,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: cap_cols,
         rows: cap_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 3. BalanceSheet table
@@ -123,6 +125,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: bs_cols,
         rows: bs_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 4. CashFlow table
@@ -147,6 +150,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: cf_cols,
         rows: cf_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 5. DebtSchedule table
@@ -176,6 +180,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: ds_cols,
         rows: ds_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 6. Assumptions table on separate sheet
@@ -197,6 +202,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: assump_cols,
         rows: assump_rows,
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {
@@ -393,8 +399,8 @@ fn test_scenario_9_vertical_range_column_slice_with_active_column() {
 
     // cash..inventory rows are rows 25..27.
     // @col is 2024E (col C).
-    // Relative col, pinned row bounds: C$25:C$27.
-    assert_eq!(lowered, "=SUM(C$25:C$27)");
+    // 1D static vertical slice on a single dynamic col emits unpinned bounds: C25:C27.
+    assert_eq!(lowered, "=SUM(C25:C27)");
 }
 
 #[test]
@@ -1000,6 +1006,7 @@ fn test_scenario_20_range_contiguity_validation_during_lowering() {
                 .with_cell("notes", "n4")
                 .with_cell("2026E", 120.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {
@@ -1100,6 +1107,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2023A", 150.0)
                 .with_cell("2024E", 200.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let detail = TableSpec {
@@ -1122,6 +1130,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2023A", 120.0)
                 .with_cell("2024E", 160.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let schedule = TableSpec {
@@ -1139,6 +1148,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
             RowSpec::new("r2").with_cell("2024E", 30.0),
             RowSpec::new("r3").with_cell("2024E", 40.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let forecast = TableSpec {
@@ -1156,6 +1166,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2024E", 50.0)
                 .with_cell("2025E", 75.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let driver = TableSpec {
@@ -1169,6 +1180,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
             RowSpec::new("r1").with_cell("2024E", 0.0),
             RowSpec::new("r3").with_cell("2024E", 0.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let assumptions = TableSpec {
@@ -1179,6 +1191,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
         collapsible: false,
         columns: vec![ColumnSpec::new("val")],
         rows: vec![RowSpec::new("tax").with_cell("val", 0.21)],
+        conditional_formats: Vec::new(),
     };
 
     let target = TableSpec {
@@ -1198,6 +1211,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2024E", 10.0)
                 .with_cell("2025E", 20.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let origin_tbl = TableSpec {
@@ -1224,6 +1238,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2024E", 5.0)
                 .with_cell("2025E", 6.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let history_a = TableSpec {
@@ -1259,6 +1274,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2025E", 41.0)
                 .with_cell("2026E", 51.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {
@@ -2017,6 +2033,104 @@ fn test_tvm_quintet_lowering_and_intermediate_omission() {
         assert!(
             matches!(err, LoweringError::SyntaxError { .. }),
             "expected LoweringError::SyntaxError for `{bad_trailing}`, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn test_range_pinning_transpose_symmetry() {
+    let (manifest, tables) = create_comprehensive_model();
+    let theme = Theme::corporate_navy();
+    let (symbol_table, grid) = ir::expand_workbook(&manifest, &tables).unwrap();
+    let layout_map = LayoutPlanner::plan(&manifest, &tables, &grid, &theme, None).unwrap();
+
+    // 1D static slices paired with a single dynamic orthogonal selector lower unpinned in both orientations
+    let bs_2025 = CellId::new("BalanceSheet", "total_current_assets", "2025E");
+    let cap_series_a = CellId::new("CapTable", "series_a", "invested_capital");
+    let is_gp_2025 = CellId::new("IncomeStatement", "gross_profit", "2025E");
+    let is_cogs_2024 = CellId::new("IncomeStatement", "cogs", "2024E");
+
+    let cases: &[(&CellId, &str, &str)] = &[
+        // Vertical 1D static slice on @col and col.prev -> unpinned
+        (
+            &bs_2025,
+            "SUM(BalanceSheet[\"cash\"..\"inventory\", @col])",
+            "=SUM(D25:D27)",
+        ),
+        (
+            &bs_2025,
+            "SUM(BalanceSheet[\"cash\"..\"inventory\", col.prev])",
+            "=SUM(C25:C27)",
+        ),
+        // Horizontal 1D static slice on @row and row.prev -> unpinned
+        (
+            &cap_series_a,
+            "SUM(CapTable[@row, \"shares\"..\"share_price\"])",
+            "=SUM(B18:C18)",
+        ),
+        (
+            &cap_series_a,
+            "SUM(CapTable[row.prev, \"shares\"..\"share_price\"])",
+            "=SUM(B17:C17)",
+        ),
+        // Expanding slices keep static anchor pinned in both orientations
+        (
+            &is_gp_2025,
+            "SUM(IncomeStatement[\"revenue\"..@row, @col])",
+            "=SUM(D$6:D8)",
+        ),
+        (
+            &cap_series_a,
+            "SUM(CapTable[@row, \"shares\"..col.prev])",
+            "=SUM($B18:C18)",
+        ),
+        (
+            &is_gp_2025,
+            "SUM(IncomeStatement[\"revenue\"..@row, \"2024E\"])",
+            "=SUM($C$6:$C8)",
+        ),
+        (
+            &is_gp_2025,
+            "SUM(IncomeStatement[\"revenue\", \"2024E\"..@col])",
+            "=SUM($C$6:D$6)",
+        ),
+        // Sliding windows on a static orthogonal selector keep that static axis pinned
+        (
+            &is_gp_2025,
+            "SUM(IncomeStatement[\"revenue\", col.prev..@col])",
+            "=SUM(C$6:D$6)",
+        ),
+        (
+            &is_cogs_2024,
+            "SUM(IncomeStatement[row.prev..@row, \"2024E\"])",
+            "=SUM($C6:$C7)",
+        ),
+        // 2D slices with a dynamic endpoint keep every static endpoint axis pinned
+        (
+            &is_gp_2025,
+            "SUM(IncomeStatement[\"revenue\"..\"cogs\", \"2024E\"..@col])",
+            "=SUM($C$6:D$7)",
+        ),
+        (
+            &is_gp_2025,
+            "SUM(IncomeStatement[\"revenue\"..@row, \"2024E\"..\"2025E\"])",
+            "=SUM($C$6:$D8)",
+        ),
+        // Single-cell static key matching origin's own coordinate still pins ($Col$Row)
+        (
+            &is_gp_2025,
+            "IncomeStatement[\"revenue\", \"2025E\"]",
+            "=$D$6",
+        ),
+    ];
+
+    for (origin, formula, expected) in cases {
+        let expr = Expr::parse(formula).unwrap();
+        let lowered =
+            FormulaLowerer::lower_cell(origin, &expr, &symbol_table, &layout_map).unwrap();
+        assert_eq!(
+            lowered, *expected,
+            "unexpected lowering for `{formula}` at {origin:?}"
         );
     }
 }

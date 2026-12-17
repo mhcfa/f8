@@ -64,7 +64,9 @@ impl EvalContext for CellEvalContext<'_> {
             other @ (EvalError::CellNotFound(_)
             | EvalError::Resolve(_)
             | EvalError::TableNotFound(_)
-            | EvalError::RowNotFound { .. }) => FunctionError::EvaluationFailure {
+            | EvalError::RowNotFound { .. }
+            | EvalError::ConditionalFormatTypeMismatch { .. }
+            | EvalError::ConditionalFormatNullTarget { .. }) => FunctionError::EvaluationFailure {
                 function: "eval_expr",
                 message: other.to_string(),
             },

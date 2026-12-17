@@ -357,6 +357,7 @@ mod tests {
             collapsible: false,
             columns: vec![ColumnSpec::new("c1")],
             rows: row_specs,
+            conditional_formats: Vec::new(),
         };
 
         let mut symbols = SymbolTable::new();

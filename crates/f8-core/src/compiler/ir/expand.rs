@@ -525,6 +525,7 @@ mod tests {
                         map
                     }),
             ],
+            conditional_formats: Vec::new(),
         };
 
         let symbols = make_test_symbol_table(&table);
@@ -568,6 +569,7 @@ mod tests {
             collapsible: false,
             columns: vec![ColumnSpec::new("c1")],
             rows: vec![RowSpec::new("r1").with_expr("1")],
+            conditional_formats: Vec::new(),
         };
 
         let symbols = SymbolTable::new();
@@ -587,6 +589,7 @@ mod tests {
             collapsible: false,
             columns: vec![ColumnSpec::new("c1")],
             rows: vec![RowSpec::new("r1").with_expr("1 + * 2")],
+            conditional_formats: Vec::new(),
         };
 
         let symbols = make_test_symbol_table(&table);
@@ -604,6 +607,7 @@ mod tests {
             collapsible: false,
             columns: vec![ColumnSpec::new("c1")],
             rows: vec![RowSpec::new("r1").with_expr("10")],
+            conditional_formats: Vec::new(),
         };
 
         let symbols = make_test_symbol_table(&table);
@@ -625,6 +629,7 @@ mod tests {
             collapsible: false,
             columns: vec![col],
             rows: vec![RowSpec::new("r1").with_expr("200")],
+            conditional_formats: Vec::new(),
         };
 
         let symbols = make_test_symbol_table(&table);
@@ -651,6 +656,7 @@ mod tests {
             collapsible: false,
             columns: vec![col],
             rows: vec![RowSpec::new("r1").with_expr("200").with_cells(cells)],
+            conditional_formats: Vec::new(),
         };
 
         let symbols = make_test_symbol_table(&table);
@@ -672,6 +678,7 @@ mod tests {
             collapsible: false,
             columns: vec![ColumnSpec::new("c1")],
             rows: vec![RowSpec::new("r1")],
+            conditional_formats: Vec::new(),
         };
 
         let symbols = make_test_symbol_table(&table);
@@ -699,6 +706,7 @@ mod tests {
                     .with_format(Some(FormatPreset::Currency))
                     .with_expr("10"),
             ],
+            conditional_formats: Vec::new(),
         };
 
         let symbols = make_test_symbol_table(&table);
@@ -740,6 +748,7 @@ mod tests {
                     .with_expr("10")
                     .with_cells(cells),
             ],
+            conditional_formats: Vec::new(),
         };
 
         let symbols = make_test_symbol_table(&table);

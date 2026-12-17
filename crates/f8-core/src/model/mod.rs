@@ -1,3 +1,4 @@
+pub mod conditional_format;
 pub mod error;
 pub mod format;
 pub mod id;
@@ -8,6 +9,11 @@ pub mod theme;
 
 use unicode_width::UnicodeWidthStr;
 
+pub use conditional_format::{
+    CellComparisonOp, ConditionalFormatRule, ConditionalFormatSpec, DiscreteFormatStyle,
+    MAX_EXCEL_FORMULA_STRING_UTF16, ScaleAnchor, ScaleAnchorSlot, ScaleDirection, SemanticTone,
+    ThresholdValue, ToneStyleMode,
+};
 pub use error::ModelError;
 pub use format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION, SemanticStyle, Shade};
 pub use id::{ColId, RowId, SheetId, TableId};
@@ -27,8 +33,8 @@ pub use table::{
     SectionHeaderRowSpec, TableSpec, ValueLiteral, validate_tables,
 };
 pub use theme::{
-    BorderStyle, BordersConfig, FormatDefaults, MetricsConfig, NumberFormatsConfig, PaletteConfig,
-    Theme, ThemeSpec, TypographyConfig,
+    BorderStyle, BordersConfig, ConditionalFormatThemeConfig, FormatDefaults, MetricsConfig,
+    NumberFormatsConfig, PaletteConfig, Theme, ThemeSpec, ToneStyle, TypographyConfig,
 };
 
 /// Returns the Unicode display width of `s` in Excel character units (UAX #11),

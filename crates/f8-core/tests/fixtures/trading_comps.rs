@@ -251,6 +251,7 @@ pub fn build_trading_comps_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: comps_cols,
         rows: comps_rows,
+        conditional_formats: Vec::new(),
     };
 
     // =========================================================================
@@ -349,6 +350,7 @@ pub fn build_trading_comps_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: target_val_cols,
         rows: target_val_rows,
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {

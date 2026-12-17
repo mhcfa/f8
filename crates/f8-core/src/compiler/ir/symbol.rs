@@ -270,6 +270,7 @@ mod tests {
                 RowSpec::new("revenue").with_expr("100"),
                 RowSpec::new("cogs").with_expr("50"),
             ],
+            conditional_formats: Vec::new(),
         };
 
         symbols
@@ -328,6 +329,7 @@ mod tests {
                 RowSpec::gutter(),
                 RowSpec::new("r2").with_expr("2"),
             ],
+            conditional_formats: Vec::new(),
         };
 
         let meta = TableMetadata::from_table_spec(SheetId::from("Sheet1"), &table).unwrap();

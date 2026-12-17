@@ -372,6 +372,7 @@ fn test_scenario_7_retired_functions_unknown_function() {
         collapsible: false,
         columns: vec![ColumnSpec::new("c1")],
         rows: vec![RowSpec::new("r1")],
+        conditional_formats: Vec::new(),
     };
     symbols.register_table(sheet, &table).unwrap();
     let origin = CellId::new("Data", "r1", "c1");
@@ -420,6 +421,7 @@ fn test_scenario_8_end_to_end_formula_evaluation() {
         collapsible: false,
         columns: vec![ColumnSpec::new("c1"), ColumnSpec::new("c2")],
         rows: vec![RowSpec::new("r1"), RowSpec::new("r2")],
+        conditional_formats: Vec::new(),
     };
     symbols.register_table(sheet.clone(), &table).unwrap();
 
@@ -546,6 +548,7 @@ fn test_scenario_9_iferror_propagates_function_error_and_traps_domain_errors_onl
         collapsible: false,
         columns: vec![ColumnSpec::new("c1")],
         rows: vec![RowSpec::new("r1")],
+        conditional_formats: Vec::new(),
     };
     symbols.register_table(sheet, &table).unwrap();
 

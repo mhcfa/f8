@@ -79,6 +79,7 @@ pub fn build_three_statement_model() -> (ProjectManifest, Vec<TableSpec>) {
                 .cell_num("val", 0.10)
                 .build(),
         ],
+        conditional_formats: Vec::new(),
     };
 
     // -------------------------------------------------------------------------
@@ -146,6 +147,8 @@ pub fn build_three_statement_model() -> (ProjectManifest, Vec<TableSpec>) {
                 .expr("IncomeStatement[\"operating_income\", @col] - IncomeStatement[\"tax\", @col]")
                 .build(),
         ],
+        conditional_formats: Vec::new(),
+
     };
 
     // -------------------------------------------------------------------------
@@ -218,6 +221,8 @@ pub fn build_three_statement_model() -> (ProjectManifest, Vec<TableSpec>) {
                 .cell_num("y2023a", 50.0)
                 .build(),
         ],
+        conditional_formats: Vec::new(),
+
     };
 
     // -------------------------------------------------------------------------
@@ -300,6 +305,8 @@ pub fn build_three_statement_model() -> (ProjectManifest, Vec<TableSpec>) {
                 .expr("BalanceSheet[\"total_assets\", @col] - BalanceSheet[\"total_liabilities_and_equity\", @col]")
                 .build(),
         ],
+        conditional_formats: Vec::new(),
+
     };
 
     let manifest = ProjectManifest {

@@ -272,7 +272,9 @@ impl CompilerError {
                 | EvalError::Type { .. }
                 | EvalError::SliceInScalarContext { .. }
                 | EvalError::TableNotFound(_)
-                | EvalError::RowNotFound { .. },
+                | EvalError::RowNotFound { .. }
+                | EvalError::ConditionalFormatTypeMismatch { .. }
+                | EvalError::ConditionalFormatNullTarget { .. },
             ) => ErrorDiagnostic::F8Error { message },
             Self::Layout(layout_err) => {
                 let table = match layout_err {
@@ -333,7 +335,20 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::NonFiniteCellNumber { table, .. }
         | ModelError::EmptyColumns { table }
         | ModelError::EmptyRows { table }
-        | ModelError::DuplicateSheetTable { table, .. } => Some(table.to_string()),
+        | ModelError::DuplicateSheetTable { table, .. }
+        | ModelError::EmptyConditionalFormatRows { table, .. }
+        | ModelError::EmptyConditionalFormatCols { table, .. }
+        | ModelError::UnknownConditionalFormatRow { table, .. }
+        | ModelError::UnknownConditionalFormatCol { table, .. }
+        | ModelError::DuplicateConditionalFormatRow { table, .. }
+        | ModelError::DuplicateConditionalFormatCol { table, .. }
+        | ModelError::ConditionalFormatDescriptorColumn { table, .. }
+        | ModelError::InvalidTextComparisonOp { table, .. }
+        | ModelError::NonFiniteConditionalFormatNumber { table, .. }
+        | ModelError::InvalidScalePercentile { table, .. }
+        | ModelError::ConditionalFormatTextTooLong { table, .. }
+        | ModelError::InvalidScaleAnchorSlot { table, .. }
+        | ModelError::InvertedScaleBounds { table, .. } => Some(table.to_string()),
         ModelError::EmptySheets
         | ModelError::DuplicateSheetName { .. }
         | ModelError::InvalidSheetName { .. }

@@ -1,6 +1,6 @@
 # Layout and Styling Reference
 
-Table visual structure, 2D `BandInput`/`LaneInput` sheet placement, `auto` vs. `grid` layout contracts, `SheetPrintSpecInput`/`HeaderFooterInput` page setup, formatting presets, semantic styles, shades, currencies, and themes.
+Table visual structure, 2D `BandInput`/`LaneInput` sheet placement, `auto` vs. `grid` layout contracts, `SheetPrintSpecInput`/`HeaderFooterInput` page setup, formatting presets, semantic styles, shades, currencies, themes, and conditional formatting.
 
 ## 1. Table Structure, Banners, and Spacing
 
@@ -141,4 +141,72 @@ sheet.setBands([
 
 - `string` (default `"corporate_navy"`): Built-in preset name (does not read disk; unknown preset throws `SpecificationError`).
 - `URL` (e.g. `pathToFileURL("theme.json")` or `new URL("./theme.json", import.meta.url)`): Reads JSON theme file via `node:fs` into `model.theme`. Scaffold or inspect the default schema via `f8 theme init` or `defaultTheme()`.
-- `Readonly<Record<string, unknown>>`: Inline theme object validated for hex colors (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, plus `"none"`/`"transparent"` on fills), positive finite typography sizes and layout metrics (`> 0`, except `col_padding >= 0`, and `min_col_width <= max_col_width`), `{dec}`/`{sym}` templates, and default `decimals <= 14`.
+- `Readonly<Record<string, unknown>>`: Inline theme object validated for hex colors (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, plus `"none"`/`"transparent"` on palette fills; `conditional_formats` requires strict hex on every tone fill, tone text, and scale stop and defaults to `corporate_navy` tokens when omitted), positive finite typography sizes and layout metrics (`> 0`, except `col_padding >= 0`, and `min_col_width <= max_col_width`), `{dec}`/`{sym}` templates, and default `decimals <= 14`.
+
+## 6. Conditional Formatting (`addConditionalFormat`, `cf`)
+
+```ts
+import { cf } from "f8-engine"
+
+table.addConditionalFormat({
+  rows: AxisSelector,
+  cols?: AxisSelector, // defaults to all currently declared measure columns
+  rule: ConditionalFormatRuleInput,
+}): this
+
+cf.cellIs(
+  op: CellComparisonOp, // "equal" | "not_equal" | "greater_than" | "greater_than_or_equal" | "less_than" | "less_than_or_equal"
+  value: number | string, // rejects boolean; ordering ops require numbers; text capped at 255 UTF-16 units
+  options: {
+    readonly tone: SemanticTone // "positive" | "negative" | "warning" | "neutral"
+    readonly mode?: ToneStyleMode // "fill_and_text" (default) | "fill_only" | "text_only"
+    readonly stopIfTrue?: boolean // default false
+  },
+)
+
+cf.colorScale(options?: {
+  readonly palette?: "diverging" | "sequential" // default "diverging"
+  readonly direction?: ScaleDirection // "high_is_good" (default) | "low_is_good"
+  readonly min?: ScaleAnchorInput // default cf.lowest()
+  readonly mid?: ScaleAnchorInput // diverging only; default cf.percentile(50)
+  readonly max?: ScaleAnchorInput // default cf.highest()
+})
+// Anchor helpers: cf.lowest(), cf.highest(), cf.number(v), cf.percentile(v)
+```
+
+### Target & Rule Contracts
+
+- Measure-only targets: Rules target `role: "measure"` columns only (omitting `cols` selects all currently declared measure columns). Duplicate row/column IDs and `descriptor` columns throw eagerly.
+- Declaration priority: Excel evaluates rules in declaration order across `rows x cols`. Set `stopIfTrue: true` on stacked `cellIs` thresholds so higher-priority bands short-circuit lower ones.
+- Style modes & precedence: Matching `cellIs` channels and `colorScale` fills override the corresponding static cell fill or text color (including `highlight` and `shade`) while preserving font weight, borders, alignment, and number formats. Use `mode: "fill_only"` to preserve blue `input_text` on driver cells, `mode: "text_only"` to preserve static fills, and `style: "bold"` to mark a sensitivity table's base-case cell inside a color scale.
+- Theme tokens: Rules read `theme.conditional_formats`. In `corporate_navy`, tones map to `positive` green, `negative` red, `warning` amber, and `neutral` gray; `high_is_good` scales run red-white-green (`diverging`) and white-blue (`sequential`), reversed for `low_is_good`.
+- Anchor rules: Pass explicit `cf.lowest()`, `cf.highest()`, `cf.number(v)`, or `cf.percentile(v)` anchors rather than raw numbers. `palette: "sequential"` rejects `mid`, `lowest` is valid only on `min`, `highest` only on `max`, percentiles must lie in `0..=100`, and compared same-kind anchors must satisfy `min <= mid <= max`.
+- Raw `compile()` inputs: `TableSpecInput.conditionalFormats` and `stopIfTrue` normalize to `conditional_formats` and `stop_if_true` automatically while enum literals and `theme.json` keys stay `snake_case`.
+
+### Compile-Time Typing & Emission Behavior
+
+- Static target validation: `cellIs` requires every target cell's static type to match the threshold type (`Number` or `Text`) and rejects `null` (`ValueLiteral::Null`) cells to avoid Excel's blank-as-zero coercion. Narrow `cols` to exclude blank historical periods; standalone error formulas such as `NA()` are allowed.
+- Color-scale targets: `colorScale` requires numeric static types and allows `null` and error cells, which Excel ignores natively.
+- Multi-range packing: Non-contiguous target selections pack into sorted physical A1 rectangles skipping gutters, section headers, and intervening spanned `grid` descriptor columns while keeping one shared distribution for color scales.
+- Layer 2 presentation only: Conditional formatting never alters `CompiledModel`, `RecomputedModel`, or `TableAuditor` outputs.
+- `valuesOnly` caveat: Emitted workbooks preserve all conditional formatting XML under `valuesOnly: true`. Because `valuesOnly: true` writes runtime Excel errors as literal text strings (such as `"#DIV/0!"`), numeric `greater_than`, `greater_than_or_equal`, and `not_equal` rules can match frozen error strings in Excel even though live formula workbooks ignore error cells.
+
+```ts
+table.addConditionalFormat({
+  rows: "dscr",
+  cols: ["2026E", "2027E"],
+  rule: cf.cellIs("less_than", 1.15, {
+    tone: "negative",
+    mode: "fill_only",
+    stopIfTrue: true,
+  }),
+})
+table.addConditionalFormat({
+  rows: { start: "row_low", stop: "row_high" },
+  rule: cf.colorScale({
+    palette: "diverging",
+    direction: "low_is_good",
+    mid: cf.number(0),
+  }),
+})
+```

@@ -11,7 +11,9 @@ pub use compiler::{
     SheetRowInspection, TableCellInfo, TableInspection, col_to_excel_col,
 };
 pub use model::{
-    BandSpec, FormatDefaults, HeaderFooterSpec, LaneSpec, PageOrientation, PaperSize, PrintFitMode,
-    SheetLayoutSpec, SheetPrintSpec,
+    BandSpec, CellComparisonOp, ConditionalFormatRule, ConditionalFormatSpec,
+    ConditionalFormatThemeConfig, DiscreteFormatStyle, FormatDefaults, HeaderFooterSpec, LaneSpec,
+    PageOrientation, PaperSize, PrintFitMode, ScaleAnchor, ScaleAnchorSlot, ScaleDirection,
+    SemanticTone, SheetLayoutSpec, SheetPrintSpec, ThresholdValue, ToneStyle, ToneStyleMode,
 };
 pub use value::{format_accounting_number, format_cell_value, format_cell_value_with_unit};

@@ -68,6 +68,19 @@ type PaperSize = Literal["a4", "letter"]
 type PageOrientation = Literal["landscape", "portrait"]
 type PrintFitMode = Literal["fit_width", "fit_page"]
 
+type SemanticTone = Literal["positive", "negative", "warning", "neutral"]
+type ToneStyleMode = Literal["fill_and_text", "fill_only", "text_only"]
+type CellComparisonOp = Literal[
+    "equal",
+    "not_equal",
+    "greater_than",
+    "greater_than_or_equal",
+    "less_than",
+    "less_than_or_equal",
+]
+type ScaleDirection = Literal["high_is_good", "low_is_good"]
+type ColorScalePalette = Literal["diverging", "sequential"]
+
 
 class CellCoordinate(TypedDict):
     """Discrete cell coordinate identifier."""
@@ -581,6 +594,128 @@ class GutterRowSpecDict(TypedDict):
 type RowSpecDict = DataRowSpecDict | SectionHeaderRowSpecDict | GutterRowSpecDict
 
 
+class ToneStyleDict(TypedDict):
+    """Foreground and background hex color pair for a semantic conditional formatting tone."""
+
+    fill: str
+    text: str
+
+
+class ConditionalFormatThemeDict(TypedDict):
+    """Theme semantic tokens and scale palettes for value-based conditional formatting."""
+
+    positive: ToneStyleDict
+    negative: ToneStyleDict
+    warning: ToneStyleDict
+    neutral: ToneStyleDict
+    diverging_low: str
+    diverging_mid: str
+    diverging_high: str
+    sequential_low: str
+    sequential_high: str
+
+
+class NumberThresholdDict(TypedDict):
+    """Numeric threshold value for a `cell_compare` conditional formatting rule."""
+
+    kind: Literal["number"]
+    value: float
+
+
+class TextThresholdDict(TypedDict):
+    """Exact text threshold value for a `cell_compare` conditional formatting rule."""
+
+    kind: Literal["text"]
+    value: str
+
+
+type ThresholdValueDict = NumberThresholdDict | TextThresholdDict
+
+
+class DiscreteFormatStyleDict(TypedDict):
+    """Semantic tone and channel mode for a discrete conditional formatting rule."""
+
+    tone: SemanticTone
+    mode: NotRequired[ToneStyleMode]
+
+
+class LowestScaleAnchorDict(TypedDict):
+    """Lowest-value anchor for a color-scale conditional formatting rule."""
+
+    kind: Literal["lowest"]
+
+
+class HighestScaleAnchorDict(TypedDict):
+    """Highest-value anchor for a color-scale conditional formatting rule."""
+
+    kind: Literal["highest"]
+
+
+class NumberScaleAnchorDict(TypedDict):
+    """Fixed numeric anchor for a color-scale conditional formatting rule."""
+
+    kind: Literal["number"]
+    value: float
+
+
+class PercentileScaleAnchorDict(TypedDict):
+    """Percentile anchor (`0.0..=100.0`) for a color-scale conditional formatting rule."""
+
+    kind: Literal["percentile"]
+    value: float
+
+
+type ScaleAnchorDict = (
+    LowestScaleAnchorDict
+    | HighestScaleAnchorDict
+    | NumberScaleAnchorDict
+    | PercentileScaleAnchorDict
+)
+
+
+class CellCompareRuleDict(TypedDict):
+    """Cell-comparison conditional formatting rule dictionary."""
+
+    kind: Literal["cell_compare"]
+    op: CellComparisonOp
+    value: ThresholdValueDict
+    style: DiscreteFormatStyleDict
+    stop_if_true: NotRequired[bool]
+
+
+class TwoColorScaleRuleDict(TypedDict):
+    """Two-color sequential heatmap conditional formatting rule dictionary."""
+
+    kind: Literal["two_color_scale"]
+    direction: NotRequired[ScaleDirection]
+    min: ScaleAnchorDict
+    max: ScaleAnchorDict
+
+
+class ThreeColorScaleRuleDict(TypedDict):
+    """Three-color diverging heatmap conditional formatting rule dictionary."""
+
+    kind: Literal["three_color_scale"]
+    direction: NotRequired[ScaleDirection]
+    min: ScaleAnchorDict
+    mid: ScaleAnchorDict
+    max: ScaleAnchorDict
+
+
+type ConditionalFormatRuleDict = (
+    CellCompareRuleDict | TwoColorScaleRuleDict | ThreeColorScaleRuleDict
+)
+type ConditionalFormatRuleInput = ConditionalFormatRuleDict
+
+
+class ConditionalFormatSpecDict(TypedDict):
+    """Table-level conditional formatting rule paired with explicit target rows and columns."""
+
+    rows: Sequence[str]
+    cols: Sequence[str]
+    rule: ConditionalFormatRuleDict
+
+
 class TableSpecDict(TypedDict):
     """Specification dictionary for a complete financial table."""
 
@@ -591,6 +726,7 @@ class TableSpecDict(TypedDict):
     collapsible: NotRequired[bool]
     columns: Sequence[ColumnSpecDict]
     rows: Sequence[RowSpecDict]
+    conditional_formats: NotRequired[Sequence[ConditionalFormatSpecDict]]
 
 
 type ManifestInput = ProjectManifestDict

@@ -21,6 +21,7 @@ fn create_simple_table(table_id: &str, cols: &[&str], rows: Vec<RowSpec>) -> Tab
         collapsible: false,
         columns: cols.iter().map(|&c| ColumnSpec::new(c)).collect(),
         rows,
+        conditional_formats: Vec::new(),
     }
 }
 
@@ -329,6 +330,7 @@ fn test_expand_multi_tier_column_with_vector_rules() {
             ColumnSpec::new("2025E").with_headers(["Forecast", "2025E"]),
         ],
         rows: vec![],
+        conditional_formats: Vec::new(),
     };
 
     let mut cells = IndexMap::new();
@@ -484,6 +486,7 @@ fn test_expand_column_vector_formula_broadcasts_downward() {
             RowSpec::new("cogs").with_cells(cogs_cells),
             RowSpec::new("opex").with_cells(opex_cells),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -553,6 +556,7 @@ fn test_descriptor_column_isolates_formulas_and_enforces_assignment() {
         collapsible: false,
         columns: vec![desc_col.clone(), col1.clone()],
         rows: vec![RowSpec::new("r1").with_expr("100")],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -579,6 +583,7 @@ fn test_descriptor_column_isolates_formulas_and_enforces_assignment() {
         collapsible: false,
         columns: vec![desc_col, col1],
         rows: vec![RowSpec::new("r1").with_expr("100").with_cells(r1_cells)],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols2 = SymbolTable::new();
@@ -611,6 +616,7 @@ fn test_column_formula_parse_error_diagnostic() {
         collapsible: false,
         columns: vec![bad_col],
         rows: vec![RowSpec::new("r1")],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -653,6 +659,7 @@ fn test_descriptor_column_format_isolation() {
         collapsible: false,
         columns: vec![desc_col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -682,6 +689,7 @@ fn test_scenario_1_symmetrical_2d_border_composition_at_matrix_intersection() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -729,6 +737,7 @@ fn test_scenario_2_cell_reset_suppresses_inherited_summary_borders() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -777,6 +786,7 @@ fn test_scenario_3_cell_precision_override_wins_over_vector_decimals() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -802,6 +812,7 @@ fn test_scenario_4_measure_vector_precision_conflict_rejected() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -859,6 +870,7 @@ fn test_scenario_6_point_highlight_override_suppresses_vector_highlight() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -889,6 +901,7 @@ fn test_scenario_7_highlight_inheritance_from_row_or_column() {
         collapsible: false,
         columns: vec![col_highlight, col_normal],
         rows: vec![row_hi, row_norm],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -938,6 +951,7 @@ fn test_scenario_1_point_currency_override_wins_over_vectors_and_table() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -968,6 +982,7 @@ fn test_scenario_2_vector_currency_wins_over_table_default() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -999,6 +1014,7 @@ fn test_scenario_3_measure_vector_currency_conflict_rejected() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1036,6 +1052,7 @@ fn test_scenario_4_harmonious_measure_vector_currencies_accepted() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1064,6 +1081,7 @@ fn test_scenario_5_table_default_applies_when_vectors_omit_currency() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1092,6 +1110,7 @@ fn test_scenario_6_fallback_to_usd_when_omitted_across_all_tiers() {
         collapsible: false,
         columns: vec![col],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1121,6 +1140,7 @@ fn test_scenario_7_non_currency_format_presets_resolve_none() {
         collapsible: false,
         columns: vec![col_num, col_pct, col_date, col_txt],
         rows: vec![row],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1154,6 +1174,7 @@ fn test_scenario_10_descriptor_axis_isolation_suppresses_currency_and_conflicts(
                     map
                 }),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols_desc = SymbolTable::new();
@@ -1199,6 +1220,7 @@ fn test_scenario_11_cell_level_indentation_expansion_and_defaults() {
                 map
             }),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1280,6 +1302,7 @@ fn test_scenario_12_independent_indentation_across_multiple_descriptor_columns()
             map.insert(ColId::from("amount"), CellInput::number(500.0));
             map
         })],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1355,6 +1378,7 @@ fn test_scenario_13_semantic_shade_inheritance_conflict_and_escape_hatch() {
                     map
                 }),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1397,6 +1421,7 @@ fn test_scenario_13_semantic_shade_inheritance_conflict_and_escape_hatch() {
                 .with_shade(Some(Shade::Muted))
                 .with_expr("10"),
         ],
+        conditional_formats: Vec::new(),
     };
     let mut conflict_symbols = SymbolTable::new();
     conflict_symbols
@@ -1427,6 +1452,7 @@ fn test_scenario_13_semantic_shade_inheritance_conflict_and_escape_hatch() {
                 .with_shade(Some(Shade::Muted))
                 .with_expr("10"),
         ],
+        conditional_formats: Vec::new(),
     };
     let mut matching_symbols = SymbolTable::new();
     matching_symbols
@@ -1511,6 +1537,7 @@ fn test_bold_style_composition_and_cell_overrides() {
                 .with_expr("40")
                 .with_cells(total_row_cells),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();

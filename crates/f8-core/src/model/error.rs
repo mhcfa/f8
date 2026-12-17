@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use super::conditional_format::{CellComparisonOp, ScaleAnchorSlot};
 use super::format::{CurrencyCode, FormatPreset};
 use super::id::{ColId, RowId, TableId};
 use super::print::{HeaderFooterSection, HeaderFooterZone};
@@ -190,7 +191,7 @@ pub enum ModelError {
     #[error("Theme '{name}' not found in built-in catalog")]
     ThemeNotFound { name: String },
 
-    #[error("Invalid hex color code '{color}' in theme palette for field '{field}'")]
+    #[error("Invalid hex color code '{color}' in theme for field '{field}'")]
     InvalidThemeColor { field: String, color: String },
 
     #[error("Invalid theme metric '{metric}': expected positive finite value, found {value}")]
@@ -274,5 +275,119 @@ pub enum ModelError {
         section: HeaderFooterSection,
         utf16_len: usize,
         max: usize,
+    },
+
+    #[error("Table '{table}': conditional format rule #{rule_index} must specify at least one row")]
+    EmptyConditionalFormatRows { table: TableId, rule_index: usize },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} must specify at least one column"
+    )]
+    EmptyConditionalFormatCols { table: TableId, rule_index: usize },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} references unknown row '{row}'"
+    )]
+    UnknownConditionalFormatRow {
+        table: TableId,
+        rule_index: usize,
+        row: RowId,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} references unknown column '{column}'"
+    )]
+    UnknownConditionalFormatCol {
+        table: TableId,
+        rule_index: usize,
+        column: ColId,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} specifies duplicate row '{row}'"
+    )]
+    DuplicateConditionalFormatRow {
+        table: TableId,
+        rule_index: usize,
+        row: RowId,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} specifies duplicate column '{column}'"
+    )]
+    DuplicateConditionalFormatCol {
+        table: TableId,
+        rule_index: usize,
+        column: ColId,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} targets descriptor column '{column}', but conditional formatting requires measure columns"
+    )]
+    ConditionalFormatDescriptorColumn {
+        table: TableId,
+        rule_index: usize,
+        column: ColId,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} uses ordering operator '{op}' with a text threshold; text comparisons support only 'equal' and 'not_equal'"
+    )]
+    InvalidTextComparisonOp {
+        table: TableId,
+        rule_index: usize,
+        op: CellComparisonOp,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} specifies non-finite numeric value ({value}) for '{field}'"
+    )]
+    NonFiniteConditionalFormatNumber {
+        table: TableId,
+        rule_index: usize,
+        field: &'static str,
+        value: f64,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} specifies invalid percentile ({value}) for '{slot}'; expected finite value in 0.0..=100.0"
+    )]
+    InvalidScalePercentile {
+        table: TableId,
+        rule_index: usize,
+        slot: ScaleAnchorSlot,
+        value: f64,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} text threshold length ({utf16_len} UTF-16 code units) exceeds Excel's maximum ({max})"
+    )]
+    ConditionalFormatTextTooLong {
+        table: TableId,
+        rule_index: usize,
+        utf16_len: usize,
+        max: usize,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} uses invalid scale anchor '{anchor_kind}' on '{slot}'"
+    )]
+    InvalidScaleAnchorSlot {
+        table: TableId,
+        rule_index: usize,
+        slot: ScaleAnchorSlot,
+        anchor_kind: &'static str,
+    },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} has inverted scale bounds: '{lower_slot}' ({lower_value}) exceeds '{upper_slot}' ({upper_value})"
+    )]
+    InvertedScaleBounds {
+        table: TableId,
+        rule_index: usize,
+        lower_slot: ScaleAnchorSlot,
+        lower_value: f64,
+        upper_slot: ScaleAnchorSlot,
+        upper_value: f64,
     },
 }

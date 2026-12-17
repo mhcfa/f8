@@ -5,8 +5,13 @@ use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, FormatUnderline}
 
 use super::error::EmissionError;
 use crate::compiler::layout::StyleRole;
+use crate::model::conditional_format::{
+    DiscreteFormatStyle, ScaleDirection, SemanticTone, ToneStyleMode,
+};
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
-use crate::model::theme::{BorderStyle, PaletteConfig, Theme, parse_hex_rgb};
+use crate::model::theme::{
+    BorderStyle, ConditionalFormatThemeConfig, PaletteConfig, Theme, ToneStyle, parse_hex_rgb,
+};
 
 /// Parses a hexadecimal color string (`#RGB`, `#RRGGBB`, or `#RRGGBBAA`) into a `rust_xlsxwriter::Color`.
 pub fn parse_hex_color(field: &str, s: &str) -> Result<Color, EmissionError> {
@@ -77,6 +82,68 @@ struct ParsedPalette {
     gridline_color: Color,
     border_color: Color,
     total_border_color: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParsedToneStyle {
+    fill: Color,
+    text: Color,
+}
+
+impl ParsedToneStyle {
+    fn from_config(prefix: &str, tone: &ToneStyle) -> Result<Self, EmissionError> {
+        Ok(Self {
+            fill: parse_hex_color(&format!("{prefix}.fill"), &tone.fill)?,
+            text: parse_hex_color(&format!("{prefix}.text"), &tone.text)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParsedConditionalFormatTheme {
+    positive: ParsedToneStyle,
+    negative: ParsedToneStyle,
+    warning: ParsedToneStyle,
+    neutral: ParsedToneStyle,
+    diverging_low: Color,
+    diverging_mid: Color,
+    diverging_high: Color,
+    sequential_low: Color,
+    sequential_high: Color,
+}
+
+impl ParsedConditionalFormatTheme {
+    fn from_config(cf: &ConditionalFormatThemeConfig) -> Result<Self, EmissionError> {
+        Ok(Self {
+            positive: ParsedToneStyle::from_config("conditional_formats.positive", &cf.positive)?,
+            negative: ParsedToneStyle::from_config("conditional_formats.negative", &cf.negative)?,
+            warning: ParsedToneStyle::from_config("conditional_formats.warning", &cf.warning)?,
+            neutral: ParsedToneStyle::from_config("conditional_formats.neutral", &cf.neutral)?,
+            diverging_low: parse_hex_color("conditional_formats.diverging_low", &cf.diverging_low)?,
+            diverging_mid: parse_hex_color("conditional_formats.diverging_mid", &cf.diverging_mid)?,
+            diverging_high: parse_hex_color(
+                "conditional_formats.diverging_high",
+                &cf.diverging_high,
+            )?,
+            sequential_low: parse_hex_color(
+                "conditional_formats.sequential_low",
+                &cf.sequential_low,
+            )?,
+            sequential_high: parse_hex_color(
+                "conditional_formats.sequential_high",
+                &cf.sequential_high,
+            )?,
+        })
+    }
+
+    const fn tone_style(&self, tone: SemanticTone) -> ParsedToneStyle {
+        match tone {
+            SemanticTone::Positive => self.positive,
+            SemanticTone::Negative => self.negative,
+            SemanticTone::Warning => self.warning,
+            SemanticTone::Neutral => self.neutral,
+        }
+    }
 }
 
 impl ParsedPalette {
@@ -210,6 +277,7 @@ impl CellFormatKey {
 pub struct FormatCache {
     theme: Theme,
     palette: ParsedPalette,
+    cf_theme: ParsedConditionalFormatTheme,
     title_format: Format,
     subtitle_format: Format,
     super_header_format: Format,
@@ -225,6 +293,7 @@ impl FormatCache {
     /// Initializes a new format cache for the given theme, validating and pre-parsing all palette colors.
     pub fn new(theme: &Theme) -> Result<Self, EmissionError> {
         let palette = ParsedPalette::from_config(&theme.palette)?;
+        let cf_theme = ParsedConditionalFormatTheme::from_config(&theme.conditional_formats)?;
 
         // 1. Table Title
         let mut title_format = Format::new()
@@ -326,6 +395,7 @@ impl FormatCache {
         Ok(Self {
             theme: theme.clone(),
             palette,
+            cf_theme,
             title_format,
             subtitle_format,
             super_header_format,
@@ -601,6 +671,53 @@ impl FormatCache {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.cache.is_empty()
+    }
+
+    /// Synthesizes an OpenXML `<dxf>` delta format for a discrete conditional formatting style,
+    /// modifying only fill and/or font color without touching font weight, borders, alignment, or number format.
+    #[must_use]
+    pub fn conditional_format_dxf(&self, style: DiscreteFormatStyle) -> Format {
+        let colors = self.cf_theme.tone_style(style.tone);
+        match style.mode {
+            ToneStyleMode::FillAndText => Format::new()
+                .set_background_color(colors.fill)
+                .set_font_color(colors.text),
+            ToneStyleMode::FillOnly => Format::new().set_background_color(colors.fill),
+            ToneStyleMode::TextOnly => Format::new().set_font_color(colors.text),
+        }
+    }
+
+    /// Resolves `(min_color, max_color)` for a two-color sequential scale honoring scale direction.
+    #[must_use]
+    pub const fn two_color_scale_colors(&self, direction: ScaleDirection) -> (Color, Color) {
+        match direction {
+            ScaleDirection::HighIsGood => {
+                (self.cf_theme.sequential_low, self.cf_theme.sequential_high)
+            }
+            ScaleDirection::LowIsGood => {
+                (self.cf_theme.sequential_high, self.cf_theme.sequential_low)
+            }
+        }
+    }
+
+    /// Resolves `(min_color, mid_color, max_color)` for a three-color diverging scale honoring scale direction.
+    #[must_use]
+    pub const fn three_color_scale_colors(
+        &self,
+        direction: ScaleDirection,
+    ) -> (Color, Color, Color) {
+        match direction {
+            ScaleDirection::HighIsGood => (
+                self.cf_theme.diverging_low,
+                self.cf_theme.diverging_mid,
+                self.cf_theme.diverging_high,
+            ),
+            ScaleDirection::LowIsGood => (
+                self.cf_theme.diverging_high,
+                self.cf_theme.diverging_mid,
+                self.cf_theme.diverging_low,
+            ),
+        }
     }
 
     /// Returns a reference to the active theme.

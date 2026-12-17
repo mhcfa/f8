@@ -34,6 +34,7 @@ fn build_test_symbols() -> (SymbolTable, TableSpec, TableSpec) {
             RowSpec::new("sga"),
             RowSpec::new("ebit"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     // Table 2: Assumptions with different columns
@@ -49,6 +50,7 @@ fn build_test_symbols() -> (SymbolTable, TableSpec, TableSpec) {
             ColumnSpec::new("value"),
         ],
         rows: vec![RowSpec::new("tax"), RowSpec::new("inflation")],
+        conditional_formats: Vec::new(),
     };
 
     symbols
@@ -108,6 +110,7 @@ fn test_scenario_2_resolving_active_column_reference() {
             RowSpec::new("ebit")
                 .with_expr("IncomeStatement[\"rev\", @col] - IncomeStatement[\"cogs\", @col]"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let cells = expand_table(&symbols, &is_table).expect("expand ok");
@@ -514,6 +517,7 @@ fn test_dynamic_expanding_and_prior_period_ranges_resolution_and_eval() {
                 .with_cells(prior_cum_cells)
                 .with_expr("SUM(Debt[\"sched\", \"2024E\"..col.prev])"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     symbols
@@ -702,6 +706,7 @@ fn test_active_table_selector_model_compilation_and_inspection() {
                 .with_cell("y1", CellInput::number(0.0))
                 .with_cell("y2", CellInput::formula("@table[\"rev\", col.prev]")),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let table_explicit = TableSpec {
@@ -730,6 +735,7 @@ fn test_active_table_selector_model_compilation_and_inspection() {
                     CellInput::formula("IncomeStatementExplicit[\"rev\", col.prev]"),
                 ),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {
@@ -884,6 +890,7 @@ fn test_contiguous_data_row_and_measure_col_ranges_with_surrounding_dividers() {
                 .with_cell("line_item", "2x2 Subtotal")
                 .with_expr("SUM(@table[\"r1\"..\"r2\", \"2024E\"..\"2025E\"])"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {
@@ -962,6 +969,8 @@ fn test_vertical_range_on_single_descriptor_column_succeeds() {
                     "XLOOKUP(\"Rev\", @table[\"r1\"..\"r3\", \"line_item\"], @table[\"r1\"..\"r3\", @col])",
                 ),
         ],
+        conditional_formats: Vec::new(),
+
     };
 
     let manifest = ProjectManifest {
@@ -1013,6 +1022,7 @@ fn test_row_range_spanning_gutter_rejected() {
             RowSpec::new("r2").with_cell("2024E", 20.0),
             RowSpec::new("tot").with_expr("SUM(T[\"r1\"..\"r2\", @col])"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1098,6 +1108,7 @@ fn test_row_range_spanning_section_header_rejected_including_untaken_branch() {
                 RowSpec::new("r2").with_cell("2024E", 20.0),
                 RowSpec::new("tot").with_expr(expr_str),
             ],
+            conditional_formats: Vec::new(),
         };
 
         let manifest = ProjectManifest {
@@ -1156,6 +1167,7 @@ fn test_col_range_spanning_gutter_rejected() {
                 .with_cell("2024E", 10.0)
                 .with_cell("2025E", 20.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1204,6 +1216,7 @@ fn test_col_range_including_descriptor_endpoint_or_intermediate_rejected() {
             ColumnSpec::new("m2"),
         ],
         rows: vec![RowSpec::new("r1")],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1301,6 +1314,7 @@ fn test_inverted_range_precedes_discontinuity_and_first_discontinuity_order() {
             RowSpec::section_header("OpEx"),
             RowSpec::new("r2"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1388,6 +1402,7 @@ fn test_cross_table_col_offset_at_origin_boundary_and_range() {
                 .with_cell("2023A", 150.0)
                 .with_cell("2024E", CellInput::formula("Forecast[\"rev\", col.next]")),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let forecast = TableSpec {
@@ -1408,6 +1423,7 @@ fn test_cross_table_col_offset_at_origin_boundary_and_range() {
                 )
                 .with_cell("2025E", 0.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1570,6 +1586,7 @@ fn test_cross_table_col_offset_steps_along_target_measure_columns() {
                 .with_cell("2023A", 120.0)
                 .with_cell("2024E", 160.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let summary = TableSpec {
@@ -1587,6 +1604,7 @@ fn test_cross_table_col_offset_steps_along_target_measure_columns() {
                 .with_cell("2022A", 0.0)
                 .with_cell("2024E", CellInput::formula("Detail[\"rev\", col.prev(2)]")),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1685,6 +1703,7 @@ fn test_cross_table_row_offset_steps_along_target_data_rows() {
             RowSpec::new("r2").with_cell("2024E", 30.0),
             RowSpec::new("r3").with_cell("2024E", 40.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let driver_scalar = TableSpec {
@@ -1698,6 +1717,7 @@ fn test_cross_table_row_offset_steps_along_target_data_rows() {
             RowSpec::new("r1").with_expr("Schedule[row.prev, @col]"),
             RowSpec::new("r3").with_expr("Schedule[row.prev, @col]"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -1830,6 +1850,7 @@ fn test_cross_table_row_offset_steps_along_target_data_rows() {
             RowSpec::new("r1").with_expr("Schedule[row.prev, @col]"),
             RowSpec::new("r3").with_expr("SUM(Schedule[\"r2\"..row.prev, @col])"),
         ],
+        conditional_formats: Vec::new(),
     };
     let compiled_range =
         Compiler::compile(&manifest, &[schedule, driver_range]).expect("compile ok");
@@ -1863,6 +1884,7 @@ fn test_cross_table_offset_active_mismatch_rejected() {
         collapsible: false,
         columns: vec![ColumnSpec::new("val")],
         rows: vec![RowSpec::new("tax").with_cell("val", 0.21)],
+        conditional_formats: Vec::new(),
     };
 
     let forecast_base = TableSpec {
@@ -1873,6 +1895,7 @@ fn test_cross_table_offset_active_mismatch_rejected() {
         collapsible: false,
         columns: vec![ColumnSpec::new("2024E")],
         rows: vec![RowSpec::new("ebitda").with_cell("2024E", 100.0)],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -2009,6 +2032,7 @@ fn test_cross_table_offset_target_bounds_descriptor_anchor_and_inverted_range() 
             ColumnSpec::new("2025E"),
         ],
         rows: vec![RowSpec::new("r1"), RowSpec::new("r2")],
+        conditional_formats: Vec::new(),
     };
 
     // Origin has earlier column "2023A" and earlier row "r0" so origin-stepping would not underflow,
@@ -2026,6 +2050,7 @@ fn test_cross_table_offset_target_bounds_descriptor_anchor_and_inverted_range() 
             ColumnSpec::new("2025E"),
         ],
         rows: vec![RowSpec::new("r0"), RowSpec::new("r1"), RowSpec::new("r2")],
+        conditional_formats: Vec::new(),
     };
 
     let origin_measure_label = TableSpec {
@@ -2041,6 +2066,7 @@ fn test_cross_table_offset_target_bounds_descriptor_anchor_and_inverted_range() 
             ColumnSpec::new("2025E"),
         ],
         rows: vec![RowSpec::new("r1")],
+        conditional_formats: Vec::new(),
     };
 
     let mut symbols = SymbolTable::new();
@@ -2204,6 +2230,7 @@ fn test_cross_table_offset_target_bounds_descriptor_anchor_and_inverted_range() 
                 .with_cell("2025E", 42.0)
                 .with_cell("2026E", 52.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let target_full = TableSpec {
@@ -2227,6 +2254,7 @@ fn test_cross_table_offset_target_bounds_descriptor_anchor_and_inverted_range() 
                 .with_cell("2024E", 30.0)
                 .with_cell("2025E", 40.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let multi_cases = [
@@ -2310,6 +2338,7 @@ fn test_cross_table_offset_target_bounds_descriptor_anchor_and_inverted_range() 
                 RowSpec::new("r1").with_cells(r1_cells),
                 RowSpec::new("r2").with_cells(r2_cells),
             ],
+            conditional_formats: Vec::new(),
         };
 
         let compile_err = Compiler::compile(
