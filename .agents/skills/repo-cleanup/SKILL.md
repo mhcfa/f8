@@ -88,6 +88,7 @@ Scope: Production code and missing defect/edge-case tests across `<modules / pac
 Lifecycle: Ephemeral draft checklist; keep untracked during batch commits and delete once all selected batches finish.
 
 Baseline mechanical checks:
+
 - Tooling suppressions, banned APIs, debug macros, placeholders: `<count / clean>`.
 - Static gates: `<applicable AGENTS.md verification commands>` `<clean / failing details>`.
 
