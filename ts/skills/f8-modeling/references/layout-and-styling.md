@@ -178,7 +178,8 @@ cf.colorScale(options?: {
 
 - Measure-only targets: Rules target `role: "measure"` columns only (omitting `cols` selects all currently declared measure columns). Duplicate row/column IDs and `descriptor` columns throw eagerly.
 - Declaration priority: Excel evaluates rules in declaration order across `rows x cols`. Set `stopIfTrue: true` on stacked `cellIs` thresholds so higher-priority bands short-circuit lower ones.
-- Style modes: Use `mode: "fill_only"` to preserve blue `input_text` on driver cells, and `mode: "text_only"` to color text cleanly over white or shaded rows. Rules use `theme.conditional_formats` tokens and never override borders, alignment, number formats, or font weight.
+- Style modes & precedence: Matching `cellIs` channels and `colorScale` fills override the corresponding static cell fill or text color (including `highlight` and `shade`) while preserving font weight, borders, alignment, and number formats. Use `mode: "fill_only"` to preserve blue `input_text` on driver cells, `mode: "text_only"` to preserve static fills, and `style: "bold"` to mark a sensitivity table's base-case cell inside a color scale.
+- Theme tokens: Rules read `theme.conditional_formats`. In `corporate_navy`, tones map to `positive` green, `negative` red, `warning` amber, and `neutral` gray; `high_is_good` scales run red-white-green (`diverging`) and white-blue (`sequential`), reversed for `low_is_good`.
 - Anchor rules: Pass explicit `cf.lowest()`, `cf.highest()`, `cf.number(v)`, or `cf.percentile(v)` anchors rather than raw numbers. `palette: "sequential"` rejects `mid`, `lowest` is valid only on `min`, `highest` only on `max`, percentiles must lie in `0..=100`, and compared same-kind anchors must satisfy `min <= mid <= max`.
 - Raw `compile()` inputs: `TableSpecInput.conditionalFormats` and `stopIfTrue` normalize to `conditional_formats` and `stop_if_true` automatically while enum literals and `theme.json` keys stay `snake_case`.
 
