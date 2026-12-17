@@ -412,6 +412,7 @@ fn sample_table() -> TableSpec {
                 .with_format(Some(FormatPreset::Number))
                 .with_expr("1.0"),
         ],
+        conditional_formats: Vec::new(),
     }
 }
 

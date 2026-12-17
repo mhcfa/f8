@@ -58,6 +58,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: is_cols,
         rows: is_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 2. CapTable table
@@ -91,6 +92,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: cap_cols,
         rows: cap_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 3. BalanceSheet table
@@ -123,6 +125,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: bs_cols,
         rows: bs_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 4. CashFlow table
@@ -147,6 +150,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: cf_cols,
         rows: cf_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 5. DebtSchedule table
@@ -176,6 +180,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: ds_cols,
         rows: ds_rows,
+        conditional_formats: Vec::new(),
     };
 
     // 6. Assumptions table on separate sheet
@@ -197,6 +202,7 @@ fn create_comprehensive_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: assump_cols,
         rows: assump_rows,
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {
@@ -1000,6 +1006,7 @@ fn test_scenario_20_range_contiguity_validation_during_lowering() {
                 .with_cell("notes", "n4")
                 .with_cell("2026E", 120.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {
@@ -1100,6 +1107,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2023A", 150.0)
                 .with_cell("2024E", 200.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let detail = TableSpec {
@@ -1122,6 +1130,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2023A", 120.0)
                 .with_cell("2024E", 160.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let schedule = TableSpec {
@@ -1139,6 +1148,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
             RowSpec::new("r2").with_cell("2024E", 30.0),
             RowSpec::new("r3").with_cell("2024E", 40.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let forecast = TableSpec {
@@ -1156,6 +1166,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2024E", 50.0)
                 .with_cell("2025E", 75.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let driver = TableSpec {
@@ -1169,6 +1180,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
             RowSpec::new("r1").with_cell("2024E", 0.0),
             RowSpec::new("r3").with_cell("2024E", 0.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let assumptions = TableSpec {
@@ -1179,6 +1191,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
         collapsible: false,
         columns: vec![ColumnSpec::new("val")],
         rows: vec![RowSpec::new("tax").with_cell("val", 0.21)],
+        conditional_formats: Vec::new(),
     };
 
     let target = TableSpec {
@@ -1198,6 +1211,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2024E", 10.0)
                 .with_cell("2025E", 20.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let origin_tbl = TableSpec {
@@ -1224,6 +1238,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2024E", 5.0)
                 .with_cell("2025E", 6.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let history_a = TableSpec {
@@ -1259,6 +1274,7 @@ fn test_scenario_21_cross_table_relative_offsets_lowering_and_diagnostics() {
                 .with_cell("2025E", 41.0)
                 .with_cell("2026E", 51.0),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {

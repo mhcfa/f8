@@ -1201,6 +1201,7 @@ fn test_end_to_end_formula_evaluation() {
             ColumnSpec::new("c3"),
         ],
         rows: vec![RowSpec::new("headers"), RowSpec::new("values")],
+        conditional_formats: Vec::new(),
     };
     symbols
         .register_table(sheet_id, &assumptions)
@@ -1567,6 +1568,7 @@ fn test_xlookup_dormant_if_not_found_static_validation() {
         collapsible: false,
         columns: vec![ColumnSpec::new("k"), ColumnSpec::new("v")],
         rows: vec![RowSpec::new("r1"), RowSpec::new("r2")],
+        conditional_formats: Vec::new(),
     };
     symbols.register_table(sheet, &table).unwrap();
 
@@ -1643,6 +1645,7 @@ fn test_lookup_positional_omission_contract() {
             RowSpec::new("r3"),
             RowSpec::new("r_vec"),
         ],
+        conditional_formats: Vec::new(),
     };
     symbols.register_table(sheet, &table).unwrap();
 

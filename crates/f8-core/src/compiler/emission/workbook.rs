@@ -4,7 +4,11 @@
 //! applying sheet settings, layout dimensions, deduplicated format caches,
 //! structural headers, hierarchical row outlines, formula caching, and values-only freezing.
 
-use rust_xlsxwriter::{DocProperties, ExcelDateTime, Format, Formula, Workbook, Worksheet};
+use rust_xlsxwriter::{
+    ConditionalFormat2ColorScale, ConditionalFormat3ColorScale, ConditionalFormatCell,
+    ConditionalFormatCellRule, ConditionalFormatType, DocProperties, ExcelDateTime, Format,
+    Formula, Workbook, Worksheet,
+};
 use serde::{Deserialize, Serialize};
 
 use super::error::EmissionError;
@@ -13,12 +17,19 @@ use crate::compiler::eval::EvaluatedModel;
 use crate::compiler::ir::cell::{CellGrid, CellPayload};
 use crate::compiler::ir::id::CellId;
 use crate::compiler::layout::{
-    HeaderCellContent, HeaderTierPosition, LayoutMap, StyleRole, resolve_header_tiers,
+    HeaderCellContent, HeaderTierPosition, LayoutMap, StyleRole, col_to_excel_col,
+    resolve_header_tiers,
 };
 use crate::compiler::lowering::LoweredFormulaMap;
+use crate::expr::ast::format_number_literal;
+use crate::model::conditional_format::{
+    CellComparisonOp, ConditionalFormatRule, ConditionalFormatSpec, ScaleAnchor, ScaleAnchorSlot,
+    ThresholdValue,
+};
+use crate::model::error::ModelError;
 use crate::model::format::SemanticStyle;
 use crate::model::id::SheetId;
-use crate::model::manifest::ProjectManifest;
+use crate::model::manifest::{MAX_EXCEL_ROWS, ProjectManifest};
 use crate::model::print::{
     HeaderFooterSection, PRINT_MARGIN_BOTTOM, PRINT_MARGIN_FOOTER, PRINT_MARGIN_HEADER,
     PRINT_MARGIN_LEFT, PRINT_MARGIN_RIGHT, PRINT_MARGIN_TOP, PageOrientation, PrintFitMode,
@@ -700,6 +711,9 @@ impl WorkbookEmitter {
                         }
                     }
                 }
+
+                // Emit table-level value-based conditional formatting rules in declaration order
+                emit_table_conditional_formats(worksheet, table, layout_map, &format_cache)?;
             }
         }
 
@@ -816,6 +830,311 @@ fn excel_col_u16(col: u32) -> Result<u16, EmissionError> {
         return Err(rust_xlsxwriter::XlsxError::RowColumnLimitError.into());
     };
     Ok(col_u16)
+}
+
+fn excel_row_u32(row: u32) -> Result<u32, EmissionError> {
+    if row >= MAX_EXCEL_ROWS {
+        return Err(rust_xlsxwriter::XlsxError::RowColumnLimitError.into());
+    }
+    Ok(row)
+}
+
+/// Partitions a sorted, deduplicated slice of indices into maximal contiguous inclusive runs.
+fn partition_contiguous_runs(sorted_unique: &[u32]) -> Vec<(u32, u32)> {
+    let mut runs = Vec::new();
+    let mut iter = sorted_unique.iter().copied();
+    let Some(mut start) = iter.next() else {
+        return runs;
+    };
+    let mut end = start;
+    for idx in iter {
+        if idx == end + 1 {
+            end = idx;
+        } else {
+            runs.push((start, end));
+            start = idx;
+            end = idx;
+        }
+    }
+    runs.push((start, end));
+    runs
+}
+
+/// Formats a 0-indexed physical rectangle as a canonical OpenXML A1 range (`C3` or `C3:D4`).
+fn format_a1_rect(first_row: u32, first_col: u16, last_row: u32, last_col: u16) -> String {
+    let start_col = col_to_excel_col(u32::from(first_col));
+    let start_row = first_row + 1;
+    if first_row == last_row && first_col == last_col {
+        format!("{start_col}{start_row}")
+    } else {
+        let end_col = col_to_excel_col(u32::from(last_col));
+        let end_row = last_row + 1;
+        format!("{start_col}{start_row}:{end_col}{end_row}")
+    }
+}
+
+/// Projects a conditional format rule's `rows x cols` target onto minimal sorted row-major
+/// physical Cartesian rectangles (`row_runs x col_runs`), excluding intervening gutters,
+/// section headers, unselected axes, and `grid`-mode spanned descriptor runways.
+fn resolve_conditional_format_rects(
+    table: &TableSpec,
+    rule_index: usize,
+    cf: &ConditionalFormatSpec,
+    layout_map: &LayoutMap,
+) -> Result<Vec<(u32, u16, u32, u16)>, EmissionError> {
+    if cf.rows.is_empty() {
+        return Err(ModelError::EmptyConditionalFormatRows {
+            table: table.id.clone(),
+            rule_index,
+        }
+        .into());
+    }
+    if cf.cols.is_empty() {
+        return Err(ModelError::EmptyConditionalFormatCols {
+            table: table.id.clone(),
+            rule_index,
+        }
+        .into());
+    }
+
+    let mut phys_rows: Vec<u32> = Vec::with_capacity(cf.rows.len());
+    let mut phys_cols: Vec<u32> = Vec::with_capacity(cf.cols.len());
+
+    for (r_idx, row_id) in cf.rows.iter().enumerate() {
+        for (c_idx, col_id) in cf.cols.iter().enumerate() {
+            let cell_id = CellId::new(table.id.clone(), row_id.clone(), col_id.clone());
+            let coord =
+                layout_map
+                    .get_cell(&cell_id)
+                    .ok_or_else(|| EmissionError::MissingCell {
+                        cell: cell_id.clone(),
+                    })?;
+            let validated_row = excel_row_u32(coord.row)?;
+            let _validated_col = excel_col_u16(coord.col)?;
+            if c_idx == 0 {
+                phys_rows.push(validated_row);
+            }
+            if r_idx == 0 {
+                phys_cols.push(coord.col);
+            }
+        }
+    }
+
+    phys_rows.sort_unstable();
+    phys_rows.dedup();
+    phys_cols.sort_unstable();
+    phys_cols.dedup();
+
+    let row_runs = partition_contiguous_runs(&phys_rows);
+    let col_runs = partition_contiguous_runs(&phys_cols);
+
+    let mut rects = Vec::with_capacity(row_runs.len() * col_runs.len());
+    for &(r0, r1) in &row_runs {
+        for &(c0, c1) in &col_runs {
+            rects.push((r0, excel_col_u16(c0)?, r1, excel_col_u16(c1)?));
+        }
+    }
+    Ok(rects)
+}
+
+fn format_excel_text_formula(s: &str) -> Formula {
+    Formula::new(format!("\"{}\"", s.replace('"', "\"\"")))
+}
+
+fn format_excel_number_formula(value: f64) -> Result<Formula, EmissionError> {
+    let finite = finite_excel_number(value)?;
+    Ok(Formula::new(format_number_literal(finite)))
+}
+
+fn format_scale_percentile_formula(
+    table: &TableSpec,
+    rule_index: usize,
+    slot: ScaleAnchorSlot,
+    value: f64,
+) -> Result<Formula, EmissionError> {
+    if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+        return Err(ModelError::InvalidScalePercentile {
+            table: table.id.clone(),
+            rule_index,
+            slot,
+            value,
+        }
+        .into());
+    }
+    Ok(Formula::new(format_number_literal(normalize_zero(value))))
+}
+
+fn resolve_scale_anchor(
+    table: &TableSpec,
+    rule_index: usize,
+    slot: ScaleAnchorSlot,
+    anchor: &ScaleAnchor,
+) -> Result<Option<(ConditionalFormatType, Formula)>, EmissionError> {
+    match (slot, anchor) {
+        (ScaleAnchorSlot::Min, ScaleAnchor::Lowest)
+        | (ScaleAnchorSlot::Max, ScaleAnchor::Highest) => Ok(None),
+        (
+            ScaleAnchorSlot::Min | ScaleAnchorSlot::Mid | ScaleAnchorSlot::Max,
+            ScaleAnchor::Number { value },
+        ) => Ok(Some((
+            ConditionalFormatType::Number,
+            format_excel_number_formula(*value)?,
+        ))),
+        (
+            ScaleAnchorSlot::Min | ScaleAnchorSlot::Mid | ScaleAnchorSlot::Max,
+            ScaleAnchor::Percentile { value },
+        ) => Ok(Some((
+            ConditionalFormatType::Percentile,
+            format_scale_percentile_formula(table, rule_index, slot, *value)?,
+        ))),
+        (ScaleAnchorSlot::Min, ScaleAnchor::Highest)
+        | (ScaleAnchorSlot::Max, ScaleAnchor::Lowest)
+        | (ScaleAnchorSlot::Mid, ScaleAnchor::Lowest | ScaleAnchor::Highest) => {
+            Err(ModelError::InvalidScaleAnchorSlot {
+                table: table.id.clone(),
+                rule_index,
+                slot,
+                anchor_kind: anchor.kind_name(),
+            }
+            .into())
+        }
+    }
+}
+
+/// Emits all value-based conditional formatting rules for `table` onto `worksheet`
+/// in declaration priority order.
+fn emit_table_conditional_formats(
+    worksheet: &mut Worksheet,
+    table: &TableSpec,
+    layout_map: &LayoutMap,
+    format_cache: &FormatCache,
+) -> Result<(), EmissionError> {
+    for (rule_index, cf) in table.conditional_formats.iter().enumerate() {
+        let rects = resolve_conditional_format_rects(table, rule_index, cf, layout_map)?;
+        let Some(&(first_r0, first_c0, first_r1, first_c1)) = rects.first() else {
+            return Err(ModelError::EmptyConditionalFormatRows {
+                table: table.id.clone(),
+                rule_index,
+            }
+            .into());
+        };
+        let multi_range = if rects.len() > 1 {
+            Some(
+                rects
+                    .iter()
+                    .map(|&(r0, c0, r1, c1)| format_a1_rect(r0, c0, r1, c1))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        } else {
+            None
+        };
+
+        match &cf.rule {
+            ConditionalFormatRule::CellCompare {
+                op,
+                value,
+                style,
+                stop_if_true,
+            } => {
+                let threshold_formula = match value {
+                    ThresholdValue::Number { value } => format_excel_number_formula(*value)?,
+                    ThresholdValue::Text { value } => format_excel_text_formula(value),
+                };
+                let cell_rule = match op {
+                    CellComparisonOp::Equal => {
+                        ConditionalFormatCellRule::EqualTo(threshold_formula)
+                    }
+                    CellComparisonOp::NotEqual => {
+                        ConditionalFormatCellRule::NotEqualTo(threshold_formula)
+                    }
+                    CellComparisonOp::GreaterThan => {
+                        ConditionalFormatCellRule::GreaterThan(threshold_formula)
+                    }
+                    CellComparisonOp::GreaterThanOrEqual => {
+                        ConditionalFormatCellRule::GreaterThanOrEqualTo(threshold_formula)
+                    }
+                    CellComparisonOp::LessThan => {
+                        ConditionalFormatCellRule::LessThan(threshold_formula)
+                    }
+                    CellComparisonOp::LessThanOrEqual => {
+                        ConditionalFormatCellRule::LessThanOrEqualTo(threshold_formula)
+                    }
+                };
+                let mut cf_cell = ConditionalFormatCell::new()
+                    .set_rule(cell_rule)
+                    .set_format(format_cache.conditional_format_dxf(*style));
+                if *stop_if_true {
+                    cf_cell = cf_cell.set_stop_if_true(true);
+                }
+                if let Some(sqref) = multi_range {
+                    cf_cell = cf_cell.set_multi_range(sqref);
+                }
+                worksheet
+                    .add_conditional_format(first_r0, first_c0, first_r1, first_c1, &cf_cell)?;
+            }
+            ConditionalFormatRule::TwoColorScale {
+                direction,
+                min,
+                max,
+            } => {
+                let (min_color, max_color) = format_cache.two_color_scale_colors(*direction);
+                let mut scale = ConditionalFormat2ColorScale::new()
+                    .set_minimum_color(min_color)
+                    .set_maximum_color(max_color);
+
+                if let Some((ty, formula)) =
+                    resolve_scale_anchor(table, rule_index, ScaleAnchorSlot::Min, min)?
+                {
+                    scale = scale.set_minimum(ty, formula);
+                }
+                if let Some((ty, formula)) =
+                    resolve_scale_anchor(table, rule_index, ScaleAnchorSlot::Max, max)?
+                {
+                    scale = scale.set_maximum(ty, formula);
+                }
+                if let Some(sqref) = multi_range {
+                    scale = scale.set_multi_range(sqref);
+                }
+                worksheet.add_conditional_format(first_r0, first_c0, first_r1, first_c1, &scale)?;
+            }
+            ConditionalFormatRule::ThreeColorScale {
+                direction,
+                min,
+                mid,
+                max,
+            } => {
+                let (min_color, mid_color, max_color) =
+                    format_cache.three_color_scale_colors(*direction);
+                let mut scale = ConditionalFormat3ColorScale::new()
+                    .set_minimum_color(min_color)
+                    .set_midpoint_color(mid_color)
+                    .set_maximum_color(max_color);
+
+                if let Some((ty, formula)) =
+                    resolve_scale_anchor(table, rule_index, ScaleAnchorSlot::Min, min)?
+                {
+                    scale = scale.set_minimum(ty, formula);
+                }
+                if let Some((ty, formula)) =
+                    resolve_scale_anchor(table, rule_index, ScaleAnchorSlot::Mid, mid)?
+                {
+                    scale = scale.set_midpoint(ty, formula);
+                }
+                if let Some((ty, formula)) =
+                    resolve_scale_anchor(table, rule_index, ScaleAnchorSlot::Max, max)?
+                {
+                    scale = scale.set_maximum(ty, formula);
+                }
+                if let Some(sqref) = multi_range {
+                    scale = scale.set_multi_range(sqref);
+                }
+                worksheet.add_conditional_format(first_r0, first_c0, first_r1, first_c1, &scale)?;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Returns `true` when `s` would be misclassified by `rust_xlsxwriter::Formula::set_result`

@@ -166,6 +166,7 @@ mod tests {
                 ColumnSpec::new("c3"),
             ],
             rows: vec![RowSpec::new("r1"), RowSpec::new("r2")],
+            conditional_formats: Vec::new(),
         };
         symbols
             .register_table(SheetId::from("Sheet1"), &table)

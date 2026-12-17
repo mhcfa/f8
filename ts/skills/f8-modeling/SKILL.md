@@ -44,6 +44,6 @@ CLI (`f8` or `npx f8`):
 Read on demand — do not load all files up front:
 
 - `references/syntax-and-grid.md`: 2D coordinate grammar, `Model`/`Sheet`/`Table`/`Cell` builders, `addColumn`/`addRow`/`setCell`/`setCells`, and 3-tier specificity lattice.
-- `references/layout-and-styling.md`: Section headers/gutters, `BandInput`/`LaneInput`/`setBands`, `auto`/`grid` modes, `SheetPrintSpecInput`/`HeaderFooterInput`, format presets, styles, shades, currencies, and themes.
+- `references/layout-and-styling.md`: Section headers/gutters, `BandInput`/`LaneInput`/`setBands`, `auto`/`grid` modes, `SheetPrintSpecInput`/`HeaderFooterInput`, format presets, styles, shades, currencies, themes, and conditional formatting (`cf`).
 - `references/functions.md`: 45 built-in functions, type/empty/`_` omission rules, omitted-function composition patterns, lookup modes, `YEARFRAC` bases, and runtime errors.
 - `references/auditing-and-repair.md`: `CompiledModel`, `RecomputedModel`, and `TableAuditor` APIs, Markdown/dict exports, `f8-engine` types, and `F8Error` hierarchy.

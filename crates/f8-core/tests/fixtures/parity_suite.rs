@@ -2087,6 +2087,7 @@ fn build_category_table(group: &ParityGroup) -> TableSpec {
         collapsible: false,
         columns: cols,
         rows,
+        conditional_formats: Vec::new(),
     }
 }
 
@@ -2122,6 +2123,8 @@ fn build_divergence_table() -> TableSpec {
         collapsible: false,
         columns: cols,
         rows,
+        conditional_formats: Vec::new(),
+
     }
 }
 
@@ -2257,6 +2260,7 @@ pub fn build_parity_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: seed_cols,
         rows: seed_rows,
+        conditional_formats: Vec::new(),
     };
 
     let mut tables = Vec::with_capacity(2 + PARITY_GROUPS.len());

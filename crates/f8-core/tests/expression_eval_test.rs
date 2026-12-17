@@ -35,6 +35,7 @@ fn build_test_environment() -> (SymbolTable, FunctionRegistry) {
             RowSpec::new("flag"),
             RowSpec::new("empty_row"),
         ],
+        conditional_formats: Vec::new(),
     };
     symbols
         .register_table(sheet.clone(), &assumptions_table)
@@ -57,6 +58,7 @@ fn build_test_environment() -> (SymbolTable, FunctionRegistry) {
             RowSpec::new("sga"),
             RowSpec::new("ebit"),
         ],
+        conditional_formats: Vec::new(),
     };
     symbols
         .register_table(sheet, &is_table)

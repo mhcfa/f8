@@ -1,6 +1,8 @@
+import { validateConditionalFormatRule } from "./cf.js"
 import { compile as coreCompile } from "./compile.js"
 import type { CompiledModel } from "./model.js"
 import type {
+  AddConditionalFormatOptions,
   AxisRole,
   AxisSelector,
   BandInputItem,
@@ -11,6 +13,7 @@ import type {
   CellValueLiteral,
   ColumnOptions,
   ColumnSpecInput,
+  ConditionalFormatSpecInput,
   CurrencyCode,
   CurrencyCodeInput,
   DataColumnSpecInput,
@@ -94,6 +97,12 @@ const ALLOWED_ROW_OPTION_KEYS: ReadonlySet<string> = new Set([
 const ALLOWED_SECTION_HEADER_OPTION_KEYS: ReadonlySet<string> = new Set([
   "indent",
   "note",
+])
+
+const ALLOWED_CONDITIONAL_FORMAT_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "rows",
+  "cols",
+  "rule",
 ])
 
 const ALLOWED_AXIS_SLICE_KEYS: ReadonlySet<string> = new Set(["start", "stop"])
@@ -408,8 +417,10 @@ export class Table {
 
   readonly #columns: ColumnItem[] = []
   readonly #colIds: Set<string> = new Set()
+  readonly #colRoles: Map<string, AxisRole> = new Map()
   readonly #rows: RowItem[] = []
   readonly #dataRows: Map<string, DataRowItem> = new Map()
+  readonly #conditionalFormats: ConditionalFormatSpecInput[] = []
 
   constructor(id: string, title: string, options?: TableOptions) {
     validateOptionalBuilderOptions(
@@ -471,6 +482,7 @@ export class Table {
     }
     this.#columns.push(col)
     this.#colIds.add(id)
+    this.#colRoles.set(id, col.role)
     return this
   }
 
@@ -783,6 +795,73 @@ export class Table {
     return this
   }
 
+  addConditionalFormat(options: AddConditionalFormatOptions): this {
+    assertPlainObjectKeys(
+      options,
+      "ConditionalFormat options",
+      ALLOWED_CONDITIONAL_FORMAT_OPTION_KEYS
+    )
+    if (options.rows === undefined) {
+      throw new Error(
+        `ConditionalFormat options for table '${this.id}' requires 'rows'`
+      )
+    }
+    if (options.rule === undefined) {
+      throw new Error(
+        `ConditionalFormat options for table '${this.id}' requires 'rule'`
+      )
+    }
+
+    const rowIds = this.#resolveRowSelector(options.rows)
+    const seenRows = new Set<string>()
+    for (const rowId of rowIds) {
+      if (seenRows.has(rowId)) {
+        throw new Error(
+          `Duplicate row '${rowId}' in conditional format for table '${this.id}'`
+        )
+      }
+      seenRows.add(rowId)
+    }
+
+    let colIds: string[]
+    if (options.cols === undefined) {
+      colIds = this.#columns
+        .filter(
+          (c): c is DataColumnItem => c.kind === "data" && c.role === "measure"
+        )
+        .map((c) => c.id)
+      if (colIds.length === 0) {
+        throw new Error(
+          `Table '${this.id}' has no measure columns for conditional formatting`
+        )
+      }
+    } else {
+      colIds = this.#resolveColSelector(options.cols)
+      const seenCols = new Set<string>()
+      for (const colId of colIds) {
+        if (seenCols.has(colId)) {
+          throw new Error(
+            `Duplicate column '${colId}' in conditional format for table '${this.id}'`
+          )
+        }
+        seenCols.add(colId)
+        if (this.#colRoles.get(colId) === "descriptor") {
+          throw new Error(
+            `Column '${colId}' in table '${this.id}' is a descriptor column and cannot be targeted by conditional formatting`
+          )
+        }
+      }
+    }
+
+    const validatedRule = validateConditionalFormatRule(options.rule)
+    this.#conditionalFormats.push({
+      rows: rowIds,
+      cols: colIds,
+      rule: validatedRule,
+    })
+    return this
+  }
+
   toSpec(): TableSpecInput {
     const colsSpec: ColumnSpecInput[] = this.#columns.map(
       (col): ColumnSpecInput => {
@@ -858,6 +937,17 @@ export class Table {
       ...(this.subtitles.length > 0 ? { subtitles: [...this.subtitles] } : {}),
       ...(this.currency !== null
         ? { currency: normalizeCurrency(this.currency) }
+        : {}),
+      ...(this.#conditionalFormats.length > 0
+        ? {
+            conditionalFormats: this.#conditionalFormats.map(
+              (spec): ConditionalFormatSpecInput => ({
+                rows: [...spec.rows],
+                cols: [...spec.cols],
+                rule: validateConditionalFormatRule(spec.rule),
+              })
+            ),
+          }
         : {}),
     }
   }

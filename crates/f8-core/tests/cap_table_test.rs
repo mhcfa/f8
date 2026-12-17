@@ -66,6 +66,7 @@ fn test_orthogonal_column_based_cap_table_and_waterfall() {
             make_shareholder_row("option_pool", 2_000_000.0, 0.0),
             total_row,
         ],
+        conditional_formats: Vec::new(),
     };
 
     // 2. Valuation Table: Exit valuation scenario
@@ -89,6 +90,7 @@ fn test_orthogonal_column_based_cap_table_and_waterfall() {
                     "Valuation[\"exit_valuation\", \"val\"] / CapTable[\"total\", \"shares\"]",
                 ),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let manifest = ProjectManifest {

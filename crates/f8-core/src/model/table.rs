@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 
+use super::conditional_format::{ConditionalFormatSpec, validate_table_conditional_formats};
 use super::error::ModelError;
 use super::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION, SemanticStyle, Shade};
 use super::id::{ColId, RowId, TableId};
@@ -1325,6 +1326,8 @@ pub struct TableSpec {
     pub collapsible: bool,
     pub columns: Vec<ColumnSpec>,
     pub rows: Vec<RowSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditional_formats: Vec<ConditionalFormatSpec>,
 }
 
 impl TableSpec {
@@ -1338,6 +1341,7 @@ impl TableSpec {
             collapsible: false,
             columns: Vec::new(),
             rows: Vec::new(),
+            conditional_formats: Vec::new(),
         }
     }
 
@@ -1365,6 +1369,21 @@ impl TableSpec {
     /// Builder method attaching default table currency.
     pub fn with_currency(mut self, currency: Option<CurrencyCode>) -> Self {
         self.currency = currency;
+        self
+    }
+
+    /// Builder method appending a value-based conditional formatting rule.
+    pub fn with_conditional_format(mut self, rule: ConditionalFormatSpec) -> Self {
+        self.conditional_formats.push(rule);
+        self
+    }
+
+    /// Builder method attaching a sequence of value-based conditional formatting rules.
+    pub fn with_conditional_formats(
+        mut self,
+        rules: impl IntoIterator<Item = ConditionalFormatSpec>,
+    ) -> Self {
+        self.conditional_formats = rules.into_iter().collect();
         self
     }
 
@@ -1420,6 +1439,7 @@ impl TableSpec {
         self.validate_columns()?;
         self.validate_rows()?;
         self.validate_cells()?;
+        validate_table_conditional_formats(self)?;
         Ok(())
     }
 

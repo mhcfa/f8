@@ -43,6 +43,7 @@ fn make_table(id: &str, cols: Vec<ColumnSpec>, rows: Vec<RowSpec>) -> TableSpec 
         collapsible: false,
         columns: cols,
         rows,
+        conditional_formats: Vec::new(),
     }
 }
 

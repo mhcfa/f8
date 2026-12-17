@@ -213,6 +213,8 @@ pub fn build_styling_showcase_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: t1_cols,
         rows: t1_rows,
+        conditional_formats: Vec::new(),
+
     };
 
     // =========================================================================
@@ -480,6 +482,8 @@ pub fn build_styling_showcase_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: t2_cols,
         rows: t2_rows,
+        conditional_formats: Vec::new(),
+
     };
 
     // =========================================================================
@@ -663,6 +667,8 @@ pub fn build_styling_showcase_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: t3_cols,
         rows: t3_rows,
+        conditional_formats: Vec::new(),
+
     };
 
     // =========================================================================
@@ -812,6 +818,8 @@ pub fn build_styling_showcase_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: t4_cols,
         rows: t4_rows,
+        conditional_formats: Vec::new(),
+
     };
 
     // =========================================================================
@@ -923,6 +931,8 @@ pub fn build_styling_showcase_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: t5_cols,
         rows: t5_rows,
+        conditional_formats: Vec::new(),
+
     };
 
     // =========================================================================
@@ -1024,6 +1034,7 @@ pub fn build_styling_showcase_model() -> (ProjectManifest, Vec<TableSpec>) {
         collapsible: false,
         columns: t6_cols,
         rows: t6_rows,
+        conditional_formats: Vec::new(),
     };
 
     // =========================================================================

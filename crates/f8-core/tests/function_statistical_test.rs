@@ -52,6 +52,7 @@ fn make_eval_fixture() -> (SymbolTable, CellId, IndexMap<CellId, CellValue>) {
             RowSpec::new("r4"),
             RowSpec::new("empty"),
         ],
+        conditional_formats: Vec::new(),
     };
     symbols.register_table(sheet_id, &spec).unwrap();
 

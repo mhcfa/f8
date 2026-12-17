@@ -20,6 +20,10 @@ use crate::compiler::ir::cell::{CellGrid, CellPayload};
 use crate::compiler::ir::id::CellId;
 use crate::compiler::ir::symbol::SymbolTable;
 use crate::functions::{FunctionRegistry, StageAError, StaticRef};
+use crate::model::conditional_format::{ConditionalFormatRule, ThresholdValue};
+use crate::model::id::TableId;
+use crate::model::manifest::ProjectManifest;
+use crate::model::table::{TableSpec, ValueLiteral};
 use crate::value::{CellValue, ValueType};
 
 /// Statically validates a single cell payload against upstream synthesized types resolved via `lookup_type`.
@@ -136,4 +140,116 @@ impl Evaluator {
             symbol_table.clone(),
         ))
     }
+}
+
+/// Statically validates all declared conditional formatting rules across the workbook in canonical
+/// `sheet -> band -> lane -> table` order against Pass 4a synthesized cell types and `CellGrid` payloads.
+///
+/// - `CellCompare`: rejects explicit `ValueLiteral::Null` target cells and requires every statically
+///   typed target cell (`Some(vt)`) to match the threshold's value type (`Number` or `Text`), while
+///   permitting standalone error-typed formulas such as `NA()` whose static type is `None`.
+/// - `TwoColorScale` / `ThreeColorScale`: requires every statically typed target cell (`Some(vt)`)
+///   to have `ValueType::Number`, permitting explicit `ValueLiteral::Null` and error-typed cells.
+///
+/// # Errors
+/// Returns [`EvalError`] on missing table/cell entries, `ValueLiteral::Null` targets on `CellCompare`,
+/// or static value-type mismatches between rule targets and thresholds/scales.
+pub fn validate_conditional_formats(
+    manifest: &ProjectManifest,
+    tables: &[TableSpec],
+    grid: &CellGrid,
+    cell_types: &IndexMap<CellId, Option<ValueType>>,
+) -> Result<(), EvalError> {
+    let table_map: IndexMap<&TableId, &TableSpec> =
+        tables.iter().map(|table| (&table.id, table)).collect();
+
+    for sheet in &manifest.sheets {
+        for table_id in sheet.table_ids() {
+            let table = table_map
+                .get(table_id)
+                .copied()
+                .ok_or_else(|| EvalError::table_not_found(table_id.clone()))?;
+
+            for (rule_index, cf) in table.conditional_formats.iter().enumerate() {
+                match &cf.rule {
+                    ConditionalFormatRule::CellCompare {
+                        op: _,
+                        value,
+                        style: _,
+                        stop_if_true: _,
+                    } => {
+                        let expected = match value {
+                            ThresholdValue::Number { .. } => ValueType::Number,
+                            ThresholdValue::Text { .. } => ValueType::Text,
+                        };
+
+                        for row_id in &cf.rows {
+                            for col_id in &cf.cols {
+                                let cell_id =
+                                    CellId::new(table.id.clone(), row_id.clone(), col_id.clone());
+                                let cell_node = grid
+                                    .get(&cell_id)
+                                    .ok_or_else(|| EvalError::cell_not_found(cell_id.clone()))?;
+                                if matches!(
+                                    cell_node.payload,
+                                    CellPayload::Literal(ValueLiteral::Null)
+                                ) {
+                                    return Err(EvalError::ConditionalFormatNullTarget {
+                                        table: table.id.clone(),
+                                        rule_index,
+                                        cell: Box::new(cell_id),
+                                    });
+                                }
+
+                                let opt_vt = cell_types
+                                    .get(&cell_id)
+                                    .copied()
+                                    .ok_or_else(|| EvalError::cell_not_found(cell_id.clone()))?;
+                                if let Some(actual) = opt_vt
+                                    && actual != expected
+                                {
+                                    return Err(EvalError::ConditionalFormatTypeMismatch {
+                                        table: table.id.clone(),
+                                        rule_index,
+                                        cell: Box::new(cell_id),
+                                        expected,
+                                        actual,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    ConditionalFormatRule::TwoColorScale { .. }
+                    | ConditionalFormatRule::ThreeColorScale { .. } => {
+                        for row_id in &cf.rows {
+                            for col_id in &cf.cols {
+                                let cell_id =
+                                    CellId::new(table.id.clone(), row_id.clone(), col_id.clone());
+                                if !grid.contains(&cell_id) {
+                                    return Err(EvalError::cell_not_found(cell_id));
+                                }
+                                let opt_vt = cell_types
+                                    .get(&cell_id)
+                                    .copied()
+                                    .ok_or_else(|| EvalError::cell_not_found(cell_id.clone()))?;
+                                if let Some(actual) = opt_vt
+                                    && actual != ValueType::Number
+                                {
+                                    return Err(EvalError::ConditionalFormatTypeMismatch {
+                                        table: table.id.clone(),
+                                        rule_index,
+                                        cell: Box::new(cell_id),
+                                        expected: ValueType::Number,
+                                        actual,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
 }

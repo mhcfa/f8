@@ -70,6 +70,8 @@ pub struct Theme {
     pub palette: PaletteConfig,
     pub borders: BordersConfig,
     pub number_formats: NumberFormatsConfig,
+    #[serde(default)]
+    pub conditional_formats: ConditionalFormatThemeConfig,
 }
 
 fn default_section_header_underline() -> bool {
@@ -162,6 +164,88 @@ pub struct PaletteConfig {
     pub gridline_color: String,
     pub border_color: String,
     pub total_border_color: String,
+}
+
+/// Foreground and background hex color pair for a semantic conditional formatting tone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToneStyle {
+    pub fill: String,
+    pub text: String,
+}
+
+/// Centralized semantic tokens and scale palettes for value-based conditional formatting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConditionalFormatThemeConfig {
+    pub positive: ToneStyle,
+    pub negative: ToneStyle,
+    pub warning: ToneStyle,
+    pub neutral: ToneStyle,
+    pub diverging_low: String,
+    pub diverging_mid: String,
+    pub diverging_high: String,
+    pub sequential_low: String,
+    pub sequential_high: String,
+}
+
+impl Default for ConditionalFormatThemeConfig {
+    fn default() -> Self {
+        Self {
+            positive: ToneStyle {
+                fill: "#DCFCE7".to_string(),
+                text: "#166534".to_string(),
+            },
+            negative: ToneStyle {
+                fill: "#FEE2E2".to_string(),
+                text: "#991B1B".to_string(),
+            },
+            warning: ToneStyle {
+                fill: "#FEF3C7".to_string(),
+                text: "#92400E".to_string(),
+            },
+            neutral: ToneStyle {
+                fill: "#F5F5F5".to_string(),
+                text: "#525252".to_string(),
+            },
+            diverging_low: "#FECACA".to_string(),
+            diverging_mid: "#FFFFFF".to_string(),
+            diverging_high: "#BBF7D0".to_string(),
+            sequential_low: "#FFFFFF".to_string(),
+            sequential_high: "#BFDBFE".to_string(),
+        }
+    }
+}
+
+impl ConditionalFormatThemeConfig {
+    /// Validates that all conditional formatting tone and scale colors are strict hex codes.
+    pub fn validate(&self) -> Result<(), ModelError> {
+        let color_fields = [
+            ("conditional_formats.positive.fill", &self.positive.fill),
+            ("conditional_formats.positive.text", &self.positive.text),
+            ("conditional_formats.negative.fill", &self.negative.fill),
+            ("conditional_formats.negative.text", &self.negative.text),
+            ("conditional_formats.warning.fill", &self.warning.fill),
+            ("conditional_formats.warning.text", &self.warning.text),
+            ("conditional_formats.neutral.fill", &self.neutral.fill),
+            ("conditional_formats.neutral.text", &self.neutral.text),
+            ("conditional_formats.diverging_low", &self.diverging_low),
+            ("conditional_formats.diverging_mid", &self.diverging_mid),
+            ("conditional_formats.diverging_high", &self.diverging_high),
+            ("conditional_formats.sequential_low", &self.sequential_low),
+            ("conditional_formats.sequential_high", &self.sequential_high),
+        ];
+
+        for (field, color) in color_fields {
+            if !is_valid_hex_color(color) {
+                return Err(ModelError::InvalidThemeColor {
+                    field: field.to_string(),
+                    color: color.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Line style for cell borders.
@@ -484,12 +568,14 @@ impl Theme {
     /// Default institutional theme name.
     pub const DEFAULT_NAME: &'static str = "corporate_navy";
 
-    /// Validates all palette colors, positive dimension metrics, template placeholders, and precision bounds.
+    /// Validates all palette colors, positive dimension metrics, template placeholders, precision bounds,
+    /// and conditional formatting theme tokens.
     pub fn validate(&self) -> Result<(), ModelError> {
         self.typography.validate()?;
         self.metrics.validate()?;
         self.palette.validate()?;
         self.number_formats.validate()?;
+        self.conditional_formats.validate()?;
         Ok(())
     }
 
@@ -590,6 +676,7 @@ impl Theme {
             },
             borders: BordersConfig::default(),
             number_formats: NumberFormatsConfig::default(),
+            conditional_formats: ConditionalFormatThemeConfig::default(),
         }
     }
 }

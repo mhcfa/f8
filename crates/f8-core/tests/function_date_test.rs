@@ -696,6 +696,7 @@ fn test_end_to_end_date_formula_evaluation() {
             ColumnSpec::new("c3"),
         ],
         rows: vec![RowSpec::new("dates"), RowSpec::new("fractions")],
+        conditional_formats: Vec::new(),
     };
     symbols
         .register_table(sheet_id, &dates_table)

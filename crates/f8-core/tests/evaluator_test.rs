@@ -29,6 +29,7 @@ fn create_table(table_id: &str, cols: &[&str], rows: Vec<RowSpec>) -> TableSpec 
         collapsible: false,
         columns: cols.iter().map(|&c| ColumnSpec::new(c)).collect(),
         rows,
+        conditional_formats: Vec::new(),
     }
 }
 
@@ -1189,6 +1190,7 @@ fn test_scenario_11_positional_omission_end_to_end_evaluation_and_lowering() {
             xmatch_2arg,
             index_2arg,
         ],
+        conditional_formats: Vec::new(),
     };
 
     let compiled = Compiler::compile(&manifest, &[table]).expect("compile omission scenarios");
@@ -1868,6 +1870,7 @@ fn test_scenario_15_na_dormant_empty_guards_sparse_and_and_domain_errors() {
             ColumnSpec::new("c1").with_header("C1"),
         ],
         rows,
+        conditional_formats: Vec::new(),
     };
 
     let compiled = Compiler::compile(&manifest, &[table]).expect("compile Scenario 15 model");
@@ -2558,6 +2561,7 @@ fn test_scenario_17_cluster_b_aggregation_descriptor_and_date_domain_strictness(
                     (ColId::from("c1"), CellInput::formula(target_formula)),
                 ])),
             ],
+            conditional_formats: Vec::new(),
         }
     };
 
@@ -2763,6 +2767,7 @@ fn test_scenario_18_error_introspection() {
             rows: vec![
                 num_row_1, num_row_2, num_row_3, num_row_4, helper_row, target_row,
             ],
+            conditional_formats: Vec::new(),
         }
     };
 
@@ -2913,6 +2918,7 @@ fn test_power_zero_zero_domain_and_precedence_parity() {
         collapsible: false,
         columns: vec![ColumnSpec::new("val").with_header("Val")],
         rows,
+        conditional_formats: Vec::new(),
     };
 
     let compiled = Compiler::compile(&manifest, &[table]).expect("power parity table must compile");

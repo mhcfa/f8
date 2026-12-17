@@ -11,12 +11,15 @@ from typing import Literal, cast
 
 from f8._core import CompiledModel
 from f8._core import compile as core_compile
+from f8.cf import validate_rule
 from f8.types import (
     AxisRole,
     BandSpecDict,
     CellOptionsDict,
     CellValueLiteral,
     ColumnSpecDict,
+    ConditionalFormatRuleInput,
+    ConditionalFormatSpecDict,
     CurrencyCode,
     CurrencyCodeInput,
     DataColumnSpecDict,
@@ -284,9 +287,11 @@ class Table:
         self._sheet = sheet
         self._columns: list[_ColumnItem] = []
         self._col_ids: set[str] = set()
+        self._col_roles: dict[str, AxisRole] = {}
         self._rows: list[_RowItem] = []
         self._row_ids: set[str] = set()
         self._data_rows: dict[str, _DataRow] = {}
+        self._conditional_formats: list[ConditionalFormatSpecDict] = []
 
     def add_column(
         self,
@@ -333,6 +338,7 @@ class Table:
         )
         self._columns.append(col)
         self._col_ids.add(id)
+        self._col_roles[id] = role
         return self
 
     def add_column_gutter(self) -> Table:
@@ -666,6 +672,53 @@ class Table:
 
         return self
 
+    def add_conditional_format(
+        self,
+        rows: AxisSelector,
+        rule: ConditionalFormatRuleInput,
+        cols: AxisSelector | None = None,
+    ) -> Table:
+        """Appends a value-based conditional formatting rule targeting `rows x cols`."""
+        row_ids = self._resolve_row_selector(rows)
+        seen_rows: set[str] = set()
+        for row_id in row_ids:
+            if row_id in seen_rows:
+                msg = f"Duplicate row '{row_id}' in conditional format for table '{self.id}'"
+                raise ValueError(msg)
+            seen_rows.add(row_id)
+
+        if cols is None:
+            col_ids = [
+                c.id for c in self._columns if isinstance(c, _DataColumn) and c.role == "measure"
+            ]
+            if not col_ids:
+                msg = f"Table '{self.id}' has no measure columns for conditional formatting"
+                raise ValueError(msg)
+        else:
+            col_ids = self._resolve_col_selector(cols)
+            seen_cols: set[str] = set()
+            for col_id in col_ids:
+                if col_id in seen_cols:
+                    msg = f"Duplicate column '{col_id}' in conditional format for table '{self.id}'"
+                    raise ValueError(msg)
+                seen_cols.add(col_id)
+                if self._col_roles[col_id] == "descriptor":
+                    msg = (
+                        f"Column '{col_id}' in table '{self.id}' is a descriptor column "
+                        "and cannot be targeted by conditional formatting"
+                    )
+                    raise ValueError(msg)
+
+        normalized_rule = validate_rule(rule)
+        self._conditional_formats.append(
+            {
+                "rows": row_ids,
+                "cols": col_ids,
+                "rule": normalized_rule,
+            }
+        )
+        return self
+
     def __f8_spec__(self) -> TableSpecDict:
         """Serializes the table into a canonical `TableSpecDict` payload."""
         cols_spec: list[ColumnSpecDict] = []
@@ -750,6 +803,15 @@ class Table:
             table_spec["subtitles"] = list(self.subtitles)
         if self.currency is not None:
             table_spec["currency"] = _normalize_currency(self.currency)
+        if self._conditional_formats:
+            table_spec["conditional_formats"] = [
+                {
+                    "rows": list(spec["rows"]),
+                    "cols": list(spec["cols"]),
+                    "rule": validate_rule(spec["rule"]),
+                }
+                for spec in self._conditional_formats
+            ]
         return table_spec
 
 

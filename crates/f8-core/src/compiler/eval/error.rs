@@ -4,7 +4,7 @@ use crate::compiler::graph::ResolveError;
 use crate::compiler::ir::id::CellId;
 use crate::functions::error::FunctionError;
 use crate::model::id::{RowId, TableId};
-use crate::value::TypeError;
+use crate::value::{TypeError, ValueType};
 
 /// Structured compiler and evaluation errors encountered during formula calculation.
 #[derive(Debug, Error)]
@@ -63,6 +63,28 @@ pub enum EvalError {
         table: TableId,
         /// Row identifier.
         row: RowId,
+    },
+
+    /// Conditional formatting rule targets a cell whose static value type does not match the rule.
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} expects {expected} target cells, but cell '{cell}' has static type {actual}"
+    )]
+    ConditionalFormatTypeMismatch {
+        table: TableId,
+        rule_index: usize,
+        cell: Box<CellId>,
+        expected: ValueType,
+        actual: ValueType,
+    },
+
+    /// Cell-comparison conditional formatting rule targets an explicit null cell.
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} (cell_compare) cannot target null cell '{cell}'; narrow target rows/cols to exclude blank cells"
+    )]
+    ConditionalFormatNullTarget {
+        table: TableId,
+        rule_index: usize,
+        cell: Box<CellId>,
     },
 }
 

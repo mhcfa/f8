@@ -90,6 +90,114 @@ export type PageOrientation = "landscape" | "portrait"
 
 export type PrintFitMode = "fit_width" | "fit_page"
 
+export type SemanticTone = "positive" | "negative" | "warning" | "neutral"
+
+export type ToneStyleMode = "fill_and_text" | "fill_only" | "text_only"
+
+export type CellComparisonOp =
+  | "equal"
+  | "not_equal"
+  | "greater_than"
+  | "greater_than_or_equal"
+  | "less_than"
+  | "less_than_or_equal"
+
+export type ScaleDirection = "high_is_good" | "low_is_good"
+
+export type ColorScalePalette = "diverging" | "sequential"
+
+export interface ToneStyleConfig {
+  readonly fill: string
+  readonly text: string
+}
+
+export interface ConditionalFormatThemeConfig {
+  readonly positive: ToneStyleConfig
+  readonly negative: ToneStyleConfig
+  readonly warning: ToneStyleConfig
+  readonly neutral: ToneStyleConfig
+  readonly diverging_low: string
+  readonly diverging_mid: string
+  readonly diverging_high: string
+  readonly sequential_low: string
+  readonly sequential_high: string
+}
+
+export interface NumberThresholdInput {
+  readonly kind: "number"
+  readonly value: number
+}
+
+export interface TextThresholdInput {
+  readonly kind: "text"
+  readonly value: string
+}
+
+export type ThresholdValueInput = NumberThresholdInput | TextThresholdInput
+
+export interface DiscreteFormatStyleInput {
+  readonly tone: SemanticTone
+  readonly mode?: ToneStyleMode
+}
+
+export interface LowestScaleAnchorInput {
+  readonly kind: "lowest"
+}
+
+export interface HighestScaleAnchorInput {
+  readonly kind: "highest"
+}
+
+export interface NumberScaleAnchorInput {
+  readonly kind: "number"
+  readonly value: number
+}
+
+export interface PercentileScaleAnchorInput {
+  readonly kind: "percentile"
+  readonly value: number
+}
+
+export type ScaleAnchorInput =
+  | LowestScaleAnchorInput
+  | HighestScaleAnchorInput
+  | NumberScaleAnchorInput
+  | PercentileScaleAnchorInput
+
+export interface CellCompareRuleInput {
+  readonly kind: "cell_compare"
+  readonly op: CellComparisonOp
+  readonly value: ThresholdValueInput
+  readonly style: DiscreteFormatStyleInput
+  readonly stopIfTrue?: boolean
+}
+
+export interface TwoColorScaleRuleInput {
+  readonly kind: "two_color_scale"
+  readonly direction?: ScaleDirection
+  readonly min: ScaleAnchorInput
+  readonly max: ScaleAnchorInput
+}
+
+export interface ThreeColorScaleRuleInput {
+  readonly kind: "three_color_scale"
+  readonly direction?: ScaleDirection
+  readonly min: ScaleAnchorInput
+  readonly mid: ScaleAnchorInput
+  readonly max: ScaleAnchorInput
+}
+
+export type ConditionalFormatRuleInput =
+  | CellCompareRuleInput
+  | TwoColorScaleRuleInput
+  | ThreeColorScaleRuleInput
+
+export interface ConditionalFormatSpecInput {
+  readonly rows: readonly string[]
+  readonly cols: readonly string[]
+  readonly rule: ConditionalFormatRuleInput
+}
+
 export interface HeaderFooterInput {
   readonly left?: string
   readonly center?: string
@@ -467,6 +575,7 @@ export interface TableSpecInput {
   readonly collapsible?: boolean
   readonly columns: readonly ColumnSpecInput[]
   readonly rows: readonly RowSpecInput[]
+  readonly conditionalFormats?: readonly ConditionalFormatSpecInput[]
 }
 
 export type ThemeInput = string | Readonly<Record<string, unknown>> | URL
@@ -548,4 +657,35 @@ export interface RowOptions {
 export interface SectionHeaderOptions {
   readonly indent?: number
   readonly note?: string
+}
+
+export interface CellIsOptions {
+  readonly tone: SemanticTone
+  readonly mode?: ToneStyleMode
+  readonly stopIfTrue?: boolean
+}
+
+export interface SequentialColorScaleOptions {
+  readonly palette: "sequential"
+  readonly direction?: ScaleDirection
+  readonly min?: ScaleAnchorInput
+  readonly max?: ScaleAnchorInput
+}
+
+export interface DivergingColorScaleOptions {
+  readonly palette?: "diverging"
+  readonly direction?: ScaleDirection
+  readonly min?: ScaleAnchorInput
+  readonly mid?: ScaleAnchorInput
+  readonly max?: ScaleAnchorInput
+}
+
+export type ColorScaleOptions =
+  | SequentialColorScaleOptions
+  | DivergingColorScaleOptions
+
+export interface AddConditionalFormatOptions {
+  readonly rows: AxisSelector
+  readonly cols?: AxisSelector
+  readonly rule: ConditionalFormatRuleInput
 }

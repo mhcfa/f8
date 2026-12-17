@@ -79,6 +79,7 @@ pub fn build_lbo_model(active_case: &str) -> (ProjectManifest, Vec<TableSpec>) {
                 .cell_num_format("exit_multiple", 8.0, FormatPreset::Multiple, 1)
                 .build(),
         ],
+        conditional_formats: Vec::new(),
     };
 
     // -------------------------------------------------------------------------
@@ -228,6 +229,8 @@ pub fn build_lbo_model(active_case: &str) -> (ProjectManifest, Vec<TableSpec>) {
                 )
                 .build(),
         ],
+        conditional_formats: Vec::new(),
+
     };
 
     // -------------------------------------------------------------------------
@@ -325,6 +328,8 @@ pub fn build_lbo_model(active_case: &str) -> (ProjectManifest, Vec<TableSpec>) {
                 )
                 .build(),
         ],
+        conditional_formats: Vec::new(),
+
     };
 
     // -------------------------------------------------------------------------
@@ -416,6 +421,8 @@ pub fn build_lbo_model(active_case: &str) -> (ProjectManifest, Vec<TableSpec>) {
                 )
                 .build(),
         ],
+        conditional_formats: Vec::new(),
+
     };
 
     // -------------------------------------------------------------------------
@@ -451,6 +458,7 @@ pub fn build_lbo_model(active_case: &str) -> (ProjectManifest, Vec<TableSpec>) {
                 .cell_num("y0", 0.0)
                 .build(),
         ],
+        conditional_formats: Vec::new(),
     };
 
     // -------------------------------------------------------------------------
@@ -530,6 +538,8 @@ pub fn build_lbo_model(active_case: &str) -> (ProjectManifest, Vec<TableSpec>) {
                 .cell_num("y0", 0.0)
                 .build(),
         ],
+        conditional_formats: Vec::new(),
+
     };
 
     // -------------------------------------------------------------------------
@@ -627,6 +637,8 @@ pub fn build_lbo_model(active_case: &str) -> (ProjectManifest, Vec<TableSpec>) {
                 .expr("DebtSchedule[\"senior_end\", @col] + DebtSchedule[\"sub_end\", @col]")
                 .build(),
         ],
+        conditional_formats: Vec::new(),
+
     };
 
     // -------------------------------------------------------------------------
@@ -655,6 +667,7 @@ pub fn build_lbo_model(active_case: &str) -> (ProjectManifest, Vec<TableSpec>) {
                 .cell_formula("y5", "ReturnsSummary[\"exit_equity_proceeds\", \"val\"]")
                 .build(),
         ],
+        conditional_formats: Vec::new(),
     };
 
     // -------------------------------------------------------------------------

@@ -929,6 +929,7 @@ fn test_cluster_b_aggregate_overflow_and_dormant_empty_guard() {
         collapsible: false,
         columns: vec![ColumnSpec::new("val")],
         rows: vec![RowSpec::new("r1"), RowSpec::new("r2")],
+        conditional_formats: Vec::new(),
     };
     symbols.register_table(sheet_id, &spec).unwrap();
 
@@ -963,6 +964,7 @@ fn make_eval_fixture() -> (SymbolTable, CellId, IndexMap<CellId, CellValue>) {
             RowSpec::new("r2"),
             RowSpec::new("empty"),
         ],
+        conditional_formats: Vec::new(),
     };
     symbols.register_table(sheet_id, &spec).unwrap();
 

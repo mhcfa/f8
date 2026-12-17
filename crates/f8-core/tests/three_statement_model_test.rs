@@ -158,6 +158,7 @@ fn test_compiler_facade_error_propagation() {
             RowSpec::new("r1").with_expr("CyclicTable[\"r2\", @col]"),
             RowSpec::new("r2").with_expr("CyclicTable[\"r1\", @col]"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let cyclic_manifest = ProjectManifest {
@@ -197,6 +198,7 @@ fn test_compiler_facade_error_propagation() {
             }),
             RowSpec::new("r2").with_expr("SUM(SumTable[\"r1\", @col])"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     let sum_manifest = ProjectManifest {

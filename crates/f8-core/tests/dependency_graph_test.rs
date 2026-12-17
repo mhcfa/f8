@@ -39,6 +39,7 @@ fn create_table(
         collapsible: false,
         columns,
         rows: row_specs,
+        conditional_formats: Vec::new(),
     }
 }
 
@@ -293,6 +294,7 @@ fn test_scenario_7_full_pipeline_spec_ast_to_dependency_graph() {
         collapsible: false,
         columns: vec![ColumnSpec::new("value")],
         rows: vec![assumptions_row_tax, assumptions_row_base],
+        conditional_formats: Vec::new(),
     };
 
     let mut rev_cells = IndexMap::new();
@@ -321,6 +323,7 @@ fn test_scenario_7_full_pipeline_spec_ast_to_dependency_graph() {
         collapsible: false,
         columns: vec![ColumnSpec::new("2023A"), ColumnSpec::new("2024E")],
         rows: vec![forecast_row_rev, forecast_row_tax],
+        conditional_formats: Vec::new(),
     };
 
     // Full Pipeline: Spec AST -> expand_workbook -> DependencyGraph::from_grid

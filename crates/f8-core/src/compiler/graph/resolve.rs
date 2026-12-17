@@ -630,6 +630,7 @@ mod tests {
             collapsible: false,
             columns: vec![ColumnSpec::new("2024E")],
             rows: vec![RowSpec::new("rev")],
+            conditional_formats: Vec::new(),
         };
         symbols
             .register_table(SheetId::from("Sheet1"), &target_table)

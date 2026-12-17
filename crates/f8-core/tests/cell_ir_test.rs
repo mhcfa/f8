@@ -156,6 +156,7 @@ fn test_scenario_5_symbol_table_table_registration() {
             RowSpec::new("r_and_d").with_expr("20"),
             RowSpec::new("s_and_m").with_expr("30"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     symbols
@@ -208,6 +209,7 @@ fn test_scenario_6_symbol_table_duplicate_table_rejection() {
         collapsible: false,
         columns: vec![ColumnSpec::new("2024E")],
         rows: vec![RowSpec::new("fcf").with_expr("100")],
+        conditional_formats: Vec::new(),
     };
 
     symbols
@@ -268,6 +270,7 @@ fn test_scenario_7_symbol_table_filters_gutters_and_section_headers() {
             RowSpec::gutter(),
             RowSpec::new("ar").with_expr("50"),
         ],
+        conditional_formats: Vec::new(),
     };
 
     symbols
@@ -305,6 +308,7 @@ fn test_scenario_8_symbol_table_empty_table_rejection() {
         collapsible: false,
         columns: vec![],
         rows: vec![],
+        conditional_formats: Vec::new(),
     };
 
     let err = symbols

@@ -1148,6 +1148,7 @@ fn test_scenario_8_end_to_end_formula_evaluation() {
             RowSpec::new("cf2"),
             RowSpec::new("cf3"),
         ],
+        conditional_formats: Vec::new(),
     };
     symbols.register_table(sheet, &table).unwrap();
 
@@ -1365,6 +1366,7 @@ fn test_tvm_pmt_numerical_upgrade_and_pv_fv_closed_form() {
         collapsible: false,
         columns: vec![ColumnSpec::new("val")],
         rows: vec![RowSpec::new("origin")],
+        conditional_formats: Vec::new(),
     };
     symbols
         .register_table(SheetId::from("Sheet1"), &table)
@@ -1490,6 +1492,7 @@ fn test_tvm_nper_and_rate_accuracy_conditioning_and_domains() {
         collapsible: false,
         columns: vec![ColumnSpec::new("val")],
         rows: vec![RowSpec::new("origin")],
+        conditional_formats: Vec::new(),
     };
     symbols
         .register_table(SheetId::from("Sheet1"), &table)
@@ -1810,6 +1813,7 @@ fn test_tvm_strict_stage_a_stage_b_empty_and_left_to_right_error_bubbling() {
         collapsible: false,
         columns: vec![ColumnSpec::new("val")],
         rows: vec![RowSpec::new("empty"), RowSpec::new("origin")],
+        conditional_formats: Vec::new(),
     };
     symbols
         .register_table(SheetId::from("Sheet1"), &table)

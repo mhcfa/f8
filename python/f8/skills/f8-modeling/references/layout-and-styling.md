@@ -1,6 +1,6 @@
 # Layout and Styling Reference
 
-Table visual structure, 2D `Band`/`Lane` sheet placement, `auto` vs. `grid` layout contracts, `PrintSetup`/`HeaderFooter` page setup, formatting presets, semantic styles, shades, currencies, and themes.
+Table visual structure, 2D `Band`/`Lane` sheet placement, `auto` vs. `grid` layout contracts, `PrintSetup`/`HeaderFooter` page setup, formatting presets, semantic styles, shades, currencies, themes, and conditional formatting.
 
 ## 1. Table Structure, Banners, and Spacing
 
@@ -134,4 +134,62 @@ sheet.set_bands(
 
 - `str` (default `"corporate_navy"`): Built-in preset name (does not read disk; unknown preset raises `SpecificationError`).
 - `Path` (e.g. `Path("theme.json")`): Reads JSON theme file into `model.theme`. Scaffold or inspect the default schema via `f8 theme init` or `f8.default_theme()`.
-- `Mapping[str, object]`: Inline theme dict validated for hex colors (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, plus `"none"`/`"transparent"` on fills), positive finite typography sizes and layout metrics (`> 0`, except `col_padding >= 0`, and `min_col_width <= max_col_width`), `{dec}`/`{sym}` templates, and default `decimals <= 14`.
+- `Mapping[str, object]`: Inline theme dict validated for hex colors (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, plus `"none"`/`"transparent"` on palette fills; `conditional_formats` requires strict hex on every tone fill, tone text, and scale stop and defaults to `corporate_navy` tokens when omitted), positive finite typography sizes and layout metrics (`> 0`, except `col_padding >= 0`, and `min_col_width <= max_col_width`), `{dec}`/`{sym}` templates, and default `decimals <= 14`.
+
+## 6. Conditional Formatting (`add_conditional_format`, `cf`)
+
+```python
+from f8 import cf
+
+table.add_conditional_format(
+    rows: AxisSelector,
+    rule: ConditionalFormatRuleInput,
+    cols: AxisSelector | None = None,
+) -> Table
+
+cf.cell_is(
+    op: CellComparisonOp,           # "equal" | "not_equal" | "greater_than" | "greater_than_or_equal" | "less_than" | "less_than_or_equal"
+    value: int | float | str,       # rejects bool; ordering ops require numbers; text capped at 255 UTF-16 units
+    *,
+    tone: SemanticTone,             # "positive" | "negative" | "warning" | "neutral"
+    mode: ToneStyleMode = "fill_and_text",  # "fill_and_text" | "fill_only" | "text_only"
+    stop_if_true: bool = False,
+)
+
+cf.color_scale(
+    palette: Literal["diverging", "sequential"] = "diverging",
+    *,
+    direction: ScaleDirection = "high_is_good",  # "high_is_good" | "low_is_good"
+    min: ScaleAnchorDict | None = None,          # default cf.lowest()
+    mid: ScaleAnchorDict | None = None,          # diverging only; default cf.percentile(50)
+    max: ScaleAnchorDict | None = None,          # default cf.highest()
+)
+# Anchor helpers: cf.lowest(), cf.highest(), cf.number(v), cf.percentile(v)
+```
+
+### Target & Rule Contracts
+
+- Measure-only targets: Rules target `role="measure"` columns only (`cols=None` selects all currently declared measure columns). Duplicate row/column IDs and `descriptor` columns fail eagerly with `ValueError`.
+- Declaration priority: Excel evaluates rules in declaration order across `rows x cols`. Set `stop_if_true=True` on stacked `cell_is` thresholds so higher-priority bands short-circuit lower ones.
+- Style modes: Use `mode="fill_only"` to preserve blue `input_text` on driver cells, and `mode="text_only"` to color text cleanly over white or shaded rows. Rules use `theme.conditional_formats` tokens and never override borders, alignment, number formats, or font weight.
+- Anchor rules: Pass explicit `cf.lowest()`, `cf.highest()`, `cf.number(v)`, or `cf.percentile(v)` anchors rather than raw numbers. `palette="sequential"` rejects `mid`, `lowest` is valid only on `min`, `highest` only on `max`, percentiles must lie in `0..=100`, and compared same-kind anchors must satisfy `min <= mid <= max`.
+
+### Compile-Time Typing & Emission Behavior
+
+- Static target validation: `cell_is` requires every target cell's static type to match the threshold type (`Number` or `Text`) and rejects `None` (`ValueLiteral::Null`) cells to avoid Excel's blank-as-zero coercion. Narrow `cols` to exclude blank historical periods; standalone error formulas such as `NA()` are allowed.
+- Color-scale targets: `color_scale` requires numeric static types and allows `None` and error cells, which Excel ignores natively.
+- Multi-range packing: Non-contiguous target selections pack into sorted physical A1 rectangles skipping gutters, section headers, and intervening spanned `grid` descriptor columns while keeping one shared distribution for color scales.
+- Layer 2 presentation only: Conditional formatting never alters `CompiledModel`, `RecomputedModel`, or `TableAuditor` outputs.
+- `values_only` caveat: Emitted workbooks preserve all conditional formatting XML under `values_only=True`. Because `values_only=True` writes runtime Excel errors as literal text strings (such as `"#DIV/0!"`), numeric `greater_than`, `greater_than_or_equal`, and `not_equal` rules can match frozen error strings in Excel even though live formula workbooks ignore error cells.
+
+```python
+table.add_conditional_format(
+    "dscr",
+    cf.cell_is("less_than", 1.15, tone="negative", mode="fill_only", stop_if_true=True),
+    cols=["2026E", "2027E"],
+)
+table.add_conditional_format(
+    slice("row_low", "row_high"),
+    cf.color_scale("diverging", direction="low_is_good", mid=cf.number(0.0)),
+)
+```

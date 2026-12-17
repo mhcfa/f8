@@ -1,5 +1,6 @@
 export { TableAuditor, unboxCellValue } from "./audit.js"
 export { Cell, Model, Sheet, Table } from "./builder.js"
+export { cf } from "./cf.js"
 export { compile, defaultTheme } from "./compile.js"
 export {
   CycleDetectedError,

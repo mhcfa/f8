@@ -125,6 +125,23 @@ function normalizeTables(tables: readonly TableSpecInput[]): unknown {
         return r
       })
     }
+    renameKey(normTable, "conditionalFormats", "conditional_formats")
+    if (Array.isArray(normTable.conditional_formats)) {
+      normTable.conditional_formats = normTable.conditional_formats.map(
+        (cfEntry: unknown) => {
+          if (!isPlainObject(cfEntry)) {
+            return cfEntry
+          }
+          const normEntry: Record<string, unknown> = { ...cfEntry }
+          if (isPlainObject(normEntry.rule)) {
+            const normRule: Record<string, unknown> = { ...normEntry.rule }
+            renameKey(normRule, "stopIfTrue", "stop_if_true")
+            normEntry.rule = normRule
+          }
+          return normEntry
+        }
+      )
+    }
     return normTable
   })
 }

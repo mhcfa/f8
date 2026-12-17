@@ -23,7 +23,7 @@ pub use emission::{
     CellFormatKey, EmissionError, EmissionOptions, FormatCache, SpanEdge, WorkbookEmitter,
 };
 pub use error::{CompilerError, ErrorDiagnostic};
-pub use eval::{EvalError, EvaluatedModel, Evaluator, eval_expr};
+pub use eval::{EvalError, EvaluatedModel, Evaluator, eval_expr, validate_conditional_formats};
 pub use layout::{
     LayoutError, LayoutMap, LayoutPlanner, PhysicalCoordinate, PrintArea, SheetLayout,
     SheetPrintLayout, StyleRole, TablePlacement, col_to_excel_col,
@@ -80,6 +80,7 @@ impl Compiler {
         let (symbol_table, grid) = ir::expand::expand_validated_workbook(manifest, tables)?;
         let graph = graph::DependencyGraph::from_grid(&grid, &symbol_table)?;
         let evaluated_model = eval::Evaluator::evaluate(&grid, &graph, &symbol_table, registry)?;
+        eval::validate_conditional_formats(manifest, tables, &grid, evaluated_model.cell_types())?;
 
         Ok(evaluated_model)
     }
@@ -145,6 +146,7 @@ impl Compiler {
         let (symbol_table, grid) = ir::expand::expand_validated_workbook(manifest, tables)?;
         let graph = graph::DependencyGraph::from_grid(&grid, &symbol_table)?;
         let evaluated = eval::Evaluator::evaluate(&grid, &graph, &symbol_table, registry)?;
+        eval::validate_conditional_formats(manifest, tables, &grid, evaluated.cell_types())?;
         let layout_map = layout::LayoutPlanner::plan_validated(
             manifest,
             tables,
