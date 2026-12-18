@@ -30,6 +30,13 @@ CLI (`f8` or `npx f8`):
 - `f8 agent init [--dest DIR] [-f|--force]`: Scaffold `.agents/skills/f8-modeling` into workspace.
 - `f8 theme init [-f|--force]`: Write default `corporate_navy` theme to `theme.json`.
 
+## Authoring Principles
+
+- Formulas over host pre-computation: Express derived metrics, totals, and ratios as `expr` formulas rather than computing them in TypeScript, preserving live `.xlsx` formulas, input/formula styling, and `recompute()` dependencies. Reserve literal `measure` values for inputs (historical actuals, raw data, explicit assumptions) and non-DAG outputs such as `recompute()` sweep tables.
+- Single-source linking: Link downstream schedules and summary tables to source cells via `expr` (`Assump["tax_rate", "val"]`, `IS["ebitda", @col]`) instead of repeating assumptions or copying values across tables and sheets.
+- Grid decomposition: Because `f8` lowers `expr` verbatim without re-rolling, range functions (`SUM`, `SUMPRODUCT`, `NPV`) emit Excel ranges (`SUM(C5:G5)`) while expanded sums lower term-by-term. Put intermediate steps in helper rows, columns, or tables instead of host string interpolation or unrolled scalar chains.
+- Formula auditing: Numeric checks pass even on hardcoded or bloated cells. Spot-check `compiled.summary()` driver and formula counts alongside `compiled.table(id).toMarkdown("formulas")` on key tables.
+
 ## Core Contracts & Excel Divergences
 
 - 2D coordinates: Use bare table ID or `@table` with double-quoted keys (`Table["row", @col]`, `@table["row", col.prev]`, `Table["r1".."r2", @col]`). No dot access, unquoted keys, or slices across gutters, section headers, or horizontal `descriptor` columns (`references/syntax-and-grid.md`).
@@ -37,7 +44,6 @@ CLI (`f8` or `npx f8`):
 - Strict DAG, typing & empties: Zero circular references (use closed-form algebra). No implicit coercions between `Number`, `Text`, `Boolean`, and `null`. Formulas reject empty cells except sparse `start..end` slices in math/statistical/logical aggregations and unselected lookup slice elements (`NPV`/`IRR`/`XNPV`/`XIRR` require explicit `0.0`); numeric/statistical/financial aggregations reject `descriptor` columns (`references/functions.md`).
 - Monomorphic branches & omitted functions: 3-arg `IF(cond, t, f)` with `Boolean` condition; branch arms (`IF`, `CHOOSE`, `IFERROR`, `XLOOKUP`) must share one scalar type (`NA()` unifies with any type). Volatile/spill functions and `ISBLANK`, `COUNTA`, `IFS`, `SWITCH`, `IFNA`, `ISNA`, `DAYS`, `*IFS` (`SUMIFS`..`MAXIFS`), `IPMT`, `PPMT`, `CUMIPMT`, `CUMPRINC`, `EFFECT`, `NOMINAL` are omitted (`references/functions.md` has composition patterns).
 - Dates & lookups: `DATE(yyyy, m, d)` requires 4-digit years (`1900..=9999`) with no rollover (use `EDATE`/`EOMONTH`); `XLOOKUP`/`XMATCH` omit wildcard `match_mode = 2`.
-- Verbatim lowering: Formulas lower verbatim without re-rolling; grid range functions (`SUM`, `SUMPRODUCT`, `NPV`) emit Excel ranges (`SUM(C5:G5)`), whereas expanded scalar sums lower term-by-term.
 - Reference lowering: Dynamic selectors (`@col`, `@row`, `prev`, `next`) work in 0D overrides as well as 1D rules and emit relative Excel references; static `Table["r", "c"]` emits `$B$5` (`references/syntax-and-grid.md`).
 
 ## Reference Index
