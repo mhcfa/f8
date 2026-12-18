@@ -203,8 +203,14 @@ def test_scenario_5_model_and_sheet_summary_inspection(
     assert summary["total_sheets"] == 1
     assert summary["total_tables"] == 1
     assert summary["total_cells"] == 8
-    assert summary["total_drivers"] == 6
-    assert summary["total_formulas"] == 2
+    assert summary["total_measure_inputs"] == 2
+    assert summary["total_formula_cells"] == 2
+    assert summary["total_descriptor_cells"] == 4
+    assert summary["total_empty_cells"] == 0
+    assert summary["error_count"] == 0
+    assert summary["root_error_count"] == 0
+    assert summary["warning_count"] == 0
+    assert summary["diagnostics_by_code"] == {}
 
     sheet = compiled.inspect_sheet("Operations")
     assert sheet["sheet_id"] == "Operations"

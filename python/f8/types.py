@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict, run
 from f8._core import RecomputedModel
 
 if TYPE_CHECKING:
+    from f8.audit import CheckReport as CheckReport
     from f8.builder import AxisSelector as AxisSelector
     from f8.builder import CellInputValue as CellInputValue
 
@@ -48,6 +49,23 @@ type CellValueDict = (
 )
 
 type ExcelErrorCode = Literal["#DIV/0!", "#VALUE!", "#REF!", "#NUM!", "#N/A", "#NAME?"]
+
+type DiagnosticCode = Literal[
+    "RUNTIME_ERROR",
+    "PRINT_LOW_SCALE",
+    "PRINT_PAGE_OVERFLOW",
+    "SUBTITLE_OVERFLOW",
+    "HEADER_CLIP",
+    "GRID_MEASURE_TEXT_INFLATION",
+    "FORMULA_COMPLEXITY",
+    "VECTOR_LITERAL_OVERRIDE",
+    "UNREFERENCED_INPUT",
+]
+type DiagnosticSeverity = Literal["error", "warning"]
+type RuntimeErrorOrigin = Literal["root", "propagated"]
+type CheckStatus = Literal["clean", "warnings", "errors"]
+type DependencyTruncation = Literal["none", "already_expanded", "max_depth"]
+type DependencyTraceFormat = Literal["tree", "flat"]
 
 type ModelMarkdownDetail = Literal["values", "index", "layout"]
 
@@ -97,20 +115,90 @@ class CellError(TypedDict):
     sheet: str
     physical_address: str
     error: ExcelErrorCode
+    origin: RuntimeErrorOrigin
+    root_causes: list[CellCoordinate]
     formula_expr: str | None
     excel_formula: str | None
 
 
+class DiagnosticsNextAction(TypedDict):
+    """Structured drill-down action targeting `diagnostics(...)`."""
+
+    kind: Literal["diagnostics"]
+    codes: list[DiagnosticCode]
+    severity: DiagnosticSeverity | None
+    roots_only: bool
+    sheets: list[str]
+    tables: list[str]
+
+
+class LayoutNextAction(TypedDict):
+    """Structured drill-down action targeting `to_markdown("layout", ...)`."""
+
+    kind: Literal["layout"]
+    sheets: list[str]
+
+
+class UnreferencedInputsNextAction(TypedDict):
+    """Structured drill-down action targeting `unreferenced_inputs(...)`."""
+
+    kind: Literal["unreferenced_inputs"]
+    tables: list[str]
+
+
+type NextAction = DiagnosticsNextAction | LayoutNextAction | UnreferencedInputsNextAction
+
+
+class Diagnostic(TypedDict):
+    """Structured diagnostic record emitted by `diagnostics(...)`."""
+
+    code: DiagnosticCode
+    severity: DiagnosticSeverity
+    origin: RuntimeErrorOrigin | None
+    excel_error: ExcelErrorCode | None
+    is_explicit_na: bool | None
+    sheet: str | None
+    table: str | None
+    coordinate: CellCoordinate | None
+    physical_address: str | None
+    root_causes: list[CellCoordinate]
+    message: str
+
+
+class CheckItem(TypedDict):
+    """Grouped bounded triage entry within a `CheckReport`."""
+
+    code: DiagnosticCode
+    severity: DiagnosticSeverity
+    count: int
+    root_count: int | None
+    affected_targets: list[str]
+    truncated_count: int
+    next_action: NextAction
+
+
+class CheckReportDict(TypedDict):
+    """Serialized dictionary representation of a `CheckReport`."""
+
+    status: CheckStatus
+    error_count: int
+    root_error_count: int
+    warning_count: int
+    items: list[CheckItem]
+
+
 class TableSummary(TypedDict):
-    """Table-level dimension and cell classification summary."""
+    """Table-level dimension and disjoint cell classification summary."""
 
     id: str
     title: str
     row_count: int
     col_count: int
     cell_count: int
-    driver_count: int
-    formula_count: int
+    measure_inputs: int
+    formula_cells: int
+    descriptor_cells: int
+    empty_cells: int
 
 
 class SheetSummary(TypedDict):
@@ -122,7 +210,7 @@ class SheetSummary(TypedDict):
 
 
 class ModelSummary(TypedDict):
-    """High-level compiled model statistics and structure."""
+    """High-level compiled model statistics, structure, and diagnostic rollups."""
 
     model_name: str
     theme_name: str
@@ -130,8 +218,14 @@ class ModelSummary(TypedDict):
     total_sheets: int
     total_tables: int
     total_cells: int
-    total_drivers: int
-    total_formulas: int
+    total_measure_inputs: int
+    total_formula_cells: int
+    total_descriptor_cells: int
+    total_empty_cells: int
+    error_count: int
+    root_error_count: int
+    warning_count: int
+    diagnostics_by_code: dict[DiagnosticCode, int]
 
 
 class CellNeighborInspection(TypedDict):
@@ -166,14 +260,16 @@ class CellInspection(TypedDict):
 
 
 class DependencyNode(TypedDict):
-    """Node in a hierarchical precedent or dependent calculation tree."""
+    """Node in a hierarchical or flat precedent/dependent calculation trace."""
 
     cell_id: CellCoordinate
     sheet_address: str
     value: CellValueDict | None
     formatted_value: str | None
+    formula_expr: str | None
     excel_formula: str | None
-    is_pruned: bool
+    depth: int
+    truncation: DependencyTruncation
     children: list[DependencyNode]
 
 
@@ -208,6 +304,7 @@ class RowInspection(TypedDict):
     indent: int
     style: SemanticStyle | None
     shade: Shade | None
+    note: str | None
 
 
 class TableCellInfo(TypedDict):
@@ -224,6 +321,7 @@ class TableCellInfo(TypedDict):
     format: FormatPreset | None
     decimals: int | None
     currency: CurrencyCode | None
+    note: str | None
 
 
 class FormatDefaults(TypedDict):
@@ -292,6 +390,7 @@ class EmissionOptions(TypedDict, total=False):
 
     values_only: bool
     omit_formula_cache: bool
+    strict: bool
     title: str
     author: str
 
@@ -364,14 +463,35 @@ type CellOverrides = (
 
 @runtime_checkable
 class ModelView(Protocol):
-    """Shared read and recompute protocol implemented by `CompiledModel` and `RecomputedModel`."""
+    """Shared read, diagnostic, and recompute protocol for compiled and recomputed models."""
 
     def recompute(self, overrides: CellOverrides) -> RecomputedModel:
         """Incrementally recomputes affected downstream cells after pinning `overrides`."""
         ...
 
+    def check(self, *, input_tables: Sequence[str] | None = None) -> CheckReport:
+        """Runs the unified model health check and returns a bounded `CheckReport`."""
+        ...
+
+    def diagnostics(
+        self,
+        *,
+        codes: Sequence[DiagnosticCode] | None = None,
+        severity: DiagnosticSeverity | None = None,
+        sheets: Sequence[str] | None = None,
+        tables: Sequence[str] | None = None,
+        roots_only: bool = False,
+        input_tables: Sequence[str] | None = None,
+    ) -> list[Diagnostic]:
+        """Queries structured model diagnostics with optional filtering."""
+        ...
+
+    def has_errors(self) -> bool:
+        """Returns `True` iff at least one error-severity runtime error is active."""
+        ...
+
     def errors(self) -> list[CellError]:
-        """Returns all active runtime Excel domain errors in deterministic canonical order."""
+        """Returns all active runtime Excel domain errors sorted roots-first in canonical order."""
         ...
 
     def value(

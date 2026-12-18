@@ -3,6 +3,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::compiler::compiled::diagnostics::{DiagnosticCode, RuntimeErrorOrigin};
 use crate::compiler::ir::id::CellId;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
 use crate::model::id::{ColId, RowId, SheetId, TableId};
@@ -24,10 +25,22 @@ pub struct ModelSummary {
     pub total_tables: usize,
     /// Total number of cells across all tables.
     pub total_cells: usize,
-    /// Total number of driver/literal input cells.
-    pub total_drivers: usize,
-    /// Total number of formula calculation cells.
-    pub total_formulas: usize,
+    /// Total number of non-null literal input cells in measure columns.
+    pub total_measure_inputs: usize,
+    /// Total number of formula calculation cells (including 0D descriptor formulas).
+    pub total_formula_cells: usize,
+    /// Total number of non-null literal cells in descriptor columns.
+    pub total_descriptor_cells: usize,
+    /// Total number of explicit null/empty cells across all columns.
+    pub total_empty_cells: usize,
+    /// Total number of error-severity diagnostics across the model.
+    pub error_count: usize,
+    /// Total number of root error-severity runtime errors across the model.
+    pub root_error_count: usize,
+    /// Total number of warning-severity diagnostics across the model (excluding opt-in `UNREFERENCED_INPUT`).
+    pub warning_count: usize,
+    /// Sparse diagnostic counts by code (non-zero codes only, in `DiagnosticCode` discriminant order).
+    pub diagnostics_by_code: IndexMap<DiagnosticCode, usize>,
 }
 
 /// Sheet-level summary of contained tables and cell counts.
@@ -41,7 +54,7 @@ pub struct SheetSummary {
     pub total_cells: usize,
 }
 
-/// Table-level summary of dimensions and cell classifications.
+/// Table-level summary of dimensions and disjoint cell classifications.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TableSummary {
     /// Table programmatic identifier.
@@ -54,10 +67,14 @@ pub struct TableSummary {
     pub col_count: usize,
     /// Total cell count in table (`R x C`).
     pub cell_count: usize,
-    /// Number of literal input driver cells.
-    pub driver_count: usize,
-    /// Number of formula calculation cells.
-    pub formula_count: usize,
+    /// Number of non-null literal input cells in measure columns.
+    pub measure_inputs: usize,
+    /// Number of formula calculation cells (including 0D descriptor formulas).
+    pub formula_cells: usize,
+    /// Number of non-null literal cells in descriptor columns.
+    pub descriptor_cells: usize,
+    /// Number of explicit null/empty cells across all columns.
+    pub empty_cells: usize,
 }
 
 /// Comprehensive inspection record for an individual cell.
@@ -232,6 +249,9 @@ pub struct RowInspection {
     pub style: Option<SemanticStyle>,
     /// Semantic background shade if this is a calculable data row.
     pub shade: Option<Shade>,
+    /// Audit note attached to a section header row, if present.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// Cell-level audit information within a table inspection view.
@@ -259,6 +279,45 @@ pub struct TableCellInfo {
     pub decimals: Option<u32>,
     /// Currency code if assigned.
     pub currency: Option<CurrencyCode>,
+    /// Audit note attached to this cell, if present.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Reason a [`DependencyNode`]'s children were not expanded further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyTruncation {
+    /// Node was fully expanded (or is a leaf with no further neighbors).
+    #[default]
+    None,
+    /// Node was already expanded earlier in traversal.
+    AlreadyExpanded,
+    /// Traversal reached `max_depth` while this node still has unreached neighbors.
+    MaxDepth,
+}
+
+/// Output structure format for [`CompiledModel::precedents_of`] and [`CompiledModel::dependents_of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyTraceFormat {
+    /// Hierarchical DFS tree with nested `children`.
+    #[default]
+    Tree,
+    /// Deduplicated flat BFS list with `children: []` and 1-indexed hop `depth`.
+    Flat,
+}
+
+/// Query options for [`CompiledModel::precedents_of`] and [`CompiledModel::dependents_of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DependencyTraceOptions {
+    /// Whether to traverse transitively (`None` defaults to depth 1 unless `max_depth` is set).
+    pub recursive: Option<bool>,
+    /// Optional positive maximum hop depth (`>= 1`).
+    pub max_depth: Option<usize>,
+    /// Output representation (`tree` or `flat`).
+    pub format: DependencyTraceFormat,
 }
 
 /// Hierarchical dependency or blast-radius calculation tree.
@@ -268,13 +327,13 @@ pub struct DependencyTree {
     pub root: CellId,
     /// Number of immediate direct child nodes.
     pub direct_count: usize,
-    /// Total count of unique transitively reached cell nodes.
+    /// Total count of unique transitively reachable cell nodes in the full DAG (excluding `root`).
     pub transitive_count: usize,
-    /// Hierarchical tree nodes representing incoming or outgoing calculation paths.
+    /// Hierarchical tree nodes or flat BFS nodes representing incoming or outgoing calculation paths.
     pub nodes: Vec<DependencyNode>,
 }
 
-/// A node within a hierarchical dependency or blast-radius tree.
+/// A node within a hierarchical or flat dependency / blast-radius trace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DependencyNode {
     /// Coordinate identifier of this cell.
@@ -286,12 +345,17 @@ pub struct DependencyNode {
     /// Pre-formatted runtime value string (e.g. `"$182.4"`, `"15.0%"`).
     #[serde(default)]
     pub formatted_value: Option<String>,
+    /// Source DSL formula expression string if this is a formula cell.
+    #[serde(default)]
+    pub formula_expr: Option<String>,
     /// Lowered Excel formula string if applicable.
     pub excel_formula: Option<String>,
-    /// `true` if this calculation subtree was already expanded earlier in traversal.
+    /// 1-indexed hop distance from the queried `root` cell.
+    pub depth: usize,
+    /// Truncation status explaining why `children` were not expanded further.
     #[serde(default)]
-    pub is_pruned: bool,
-    /// Nested child calculation nodes.
+    pub truncation: DependencyTruncation,
+    /// Nested child calculation nodes (always empty in `flat` format).
     pub children: Vec<DependencyNode>,
 }
 
@@ -409,6 +473,11 @@ pub struct CellError {
         deserialize_with = "deserialize_excel_error_code"
     )]
     pub error: ExcelError,
+    /// Whether this cell is an original error root or a downstream propagated cascade.
+    pub origin: RuntimeErrorOrigin,
+    /// Deduplicated canonical-ordered root cell coordinates for propagated errors (empty for roots).
+    #[serde(default)]
+    pub root_causes: Vec<CellId>,
     /// Source DSL formula expression string if this is a formula cell.
     pub formula_expr: Option<String>,
     /// Lowered concrete Excel formula string (prefixed with `=`) if applicable.
@@ -479,6 +548,7 @@ mod tests {
             format: None,
             decimals: None,
             currency: None,
+            note: None,
         })
         .unwrap()
     }

@@ -19,7 +19,7 @@ Deterministic financial model compiler, in-memory evaluator, and Python DSL. Com
 
 1. Define: Build `Model` -> `add_sheet` -> `add_table` -> `add_column` / `add_row`; optionally set 2D bands/page breaks via `sheet.set_bands(...)`.
 2. Compile: Call `compiled = model.compile()` (or `f8.compile(manifest, tables)`).
-3. Inspect & sweep: Check runtime errors with `compiled.errors()`, overview via `compiled.to_markdown("values" | "index" | "layout")`, drill in via `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspect_cell(...)`, or `compiled.precedents_of(...)` / `dependents_of(...)`, and run fast what-if / sensitivity sweeps via `compiled.recompute(overrides)` (`RecomputedModel`).
+3. Inspect & sweep: Start with `compiled.check()` for bounded triage (pass `input_tables=[...]` to catch unused inputs), follow `next_action` via `compiled.diagnostics(...)` or `compiled.to_markdown("layout" | "values" | "index")`, drill in via `compiled.errors()`, `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspect_cell(...)`, or `compiled.precedents_of(...)` / `dependents_of(...)`, and run sensitivity sweeps via `compiled.recompute(overrides)` (`RecomputedModel`).
 4. Diagnose: Catch `F8Error` subclasses (`CycleDetectedError`, `ReferenceResolutionError`, `FormulaParseError`, `SpecificationError`, `InspectionError`, `EmissionError`).
 5. Emit (optional): Write `.xlsx` via `compiled.save(path, options=...)` or bytes via `compiled.emit_workbook(options=...)`.
 
@@ -34,7 +34,7 @@ CLI (`f8` or `python -m f8`):
 - Formulas over host pre-computation: Express derived metrics, totals, and ratios as `expr` formulas rather than computing them in Python, preserving live `.xlsx` formulas, input/formula styling, and `recompute()` dependencies. Reserve literal `measure` values for inputs (historical actuals, raw data, explicit assumptions) and non-DAG outputs such as `recompute()` sweep tables.
 - Single-source linking: Link downstream schedules and summary tables to source cells via `expr` (`Assump["tax_rate", "val"]`, `IS["ebitda", @col]`) instead of repeating assumptions or copying values across tables and sheets.
 - Grid decomposition: Because `f8` lowers `expr` verbatim without re-rolling, range functions (`SUM`, `SUMPRODUCT`, `NPV`) emit Excel ranges (`SUM(C5:G5)`) while expanded sums lower term-by-term. Put intermediate steps in helper rows, columns, or tables instead of host string interpolation or unrolled scalar chains.
-- Formula auditing: Numeric checks pass even on hardcoded or bloated cells. Spot-check `compiled.summary()` driver and formula counts alongside `compiled.table(id).to_markdown("formulas")` on key tables.
+- Formula auditing: Numeric checks pass even on hardcoded or bloated cells. Run `compiled.check()` and spot-check `compiled.summary()` (`total_measure_inputs` vs. `total_formula_cells`) alongside `compiled.table(id).to_markdown("formulas")` on key tables.
 
 ## Core Contracts & Excel Divergences
 

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping, Sequence
 from typing import Literal, cast, overload
 
 from f8._core import format_cell_value as _format_cell_value
+from f8._core import render_check_report_markdown as _render_check_report_markdown
 from f8.types import (
     CellScalarValue,
+    CheckItem,
+    CheckReportDict,
+    CheckStatus,
     ColumnInspection,
     FormatDefaults,
     RowInspection,
@@ -84,6 +89,94 @@ class MarkdownTable(str):
     def _repr_markdown_(self) -> str:
         """Returns the raw GFM string for IPython/Jupyter/Quarto rich display."""
         return str(self)
+
+
+class CheckReport:
+    """Immutable, value-equality health check summary with Markdown triage rendering."""
+
+    __slots__ = (
+        "_raw",
+        "_status",
+        "_error_count",
+        "_root_error_count",
+        "_warning_count",
+        "_items",
+    )
+
+    _raw: CheckReportDict
+    _status: CheckStatus
+    _error_count: int
+    _root_error_count: int
+    _warning_count: int
+    _items: list[CheckItem]
+
+    def __init__(self, raw: CheckReportDict) -> None:
+        raw_copy: CheckReportDict = copy.deepcopy(raw)
+        object.__setattr__(self, "_raw", raw_copy)
+        object.__setattr__(self, "_status", raw_copy["status"])
+        object.__setattr__(self, "_error_count", raw_copy["error_count"])
+        object.__setattr__(self, "_root_error_count", raw_copy["root_error_count"])
+        object.__setattr__(self, "_warning_count", raw_copy["warning_count"])
+        object.__setattr__(self, "_items", raw_copy["items"])
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("CheckReport is immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("CheckReport is immutable")
+
+    @property
+    def status(self) -> CheckStatus:
+        """Overall health status (`"clean"`, `"warnings"`, or `"errors"`)."""
+        return self._status
+
+    @property
+    def error_count(self) -> int:
+        """Total count of error-severity diagnostics."""
+        return self._error_count
+
+    @property
+    def root_error_count(self) -> int:
+        """Count of distinct root causes among error-severity runtime errors."""
+        return self._root_error_count
+
+    @property
+    def warning_count(self) -> int:
+        """Total count of warning-severity diagnostics."""
+        return self._warning_count
+
+    @property
+    def items(self) -> list[CheckItem]:
+        """Grouped bounded triage items ordered by severity and diagnostic code."""
+        return copy.deepcopy(self._items)
+
+    def to_dict(self) -> CheckReportDict:
+        """Returns a defensive copy of the canonical serialized report dictionary."""
+        return copy.deepcopy(self._raw)
+
+    def to_markdown(self) -> str:
+        """Renders a concise Markdown triage summary with Python drill-down snippets.
+
+        Layout (`to_markdown("layout")`) and `unreferenced_inputs` snippets target the base
+        `CompiledModel`, even when the report was produced by `RecomputedModel.check()`.
+        """
+        return _render_check_report_markdown(self._raw)
+
+    def _repr_markdown_(self) -> str:
+        """IPython / Quarto rich Markdown representation hook."""
+        return self.to_markdown()
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, CheckReport):
+            return NotImplemented
+        return self._raw == other._raw
+
+    def __repr__(self) -> str:
+        return (
+            f"CheckReport(status={self._status!r}, error_count={self._error_count}, "
+            f"root_error_count={self._root_error_count}, warning_count={self._warning_count}, "
+            f"items={self._items!r})"
+        )
 
 
 class _RenderColumn:

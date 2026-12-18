@@ -20,7 +20,7 @@ Deterministic financial model compiler, in-memory WebAssembly evaluator, and Typ
 1. Initialize (browsers only): Server runtimes (Node.js, Bun, Deno) auto-init WASM synchronously on import; browsers call `await init()` once before compilation.
 2. Define: Build `new Model(...)` -> `addSheet` -> `addTable` -> `addColumn` / `addRow`; optionally set 2D bands/page breaks via `sheet.setBands(...)`.
 3. Compile: Call `const compiled = model.compile()` (or `compile(manifest, tables)`).
-4. Inspect & sweep: Check runtime errors with `compiled.errors()`, overview via `compiled.toMarkdown("values" | "index" | "layout")`, drill in via `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspectCell(...)`, or `compiled.precedentsOf(...)` / `dependentsOf(...)`, and run fast what-if / sensitivity sweeps via `compiled.recompute(overrides)` (`RecomputedModel`).
+4. Inspect & sweep: Start with `compiled.check()` for bounded triage (pass `{ inputTables: [...] }` to catch unused inputs), follow `nextAction` via `compiled.diagnostics(...)` or `compiled.toMarkdown("layout" | "values" | "index")`, drill in via `compiled.errors()`, `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspectCell(...)`, or `compiled.precedentsOf(...)` / `dependentsOf(...)`, and run sensitivity sweeps via `compiled.recompute(overrides)` (`RecomputedModel`).
 5. Diagnose: Catch `F8Error` subclasses (`CycleDetectedError`, `ReferenceResolutionError`, `FormulaParseError`, `SpecificationError`, `InspectionError`, `EmissionError`).
 6. Emit (optional): Write `.xlsx` via `compiled.save(path, options)` or bytes (`Uint8Array`) via `compiled.emitWorkbook(options)`; free WASM memory on `CompiledModel` and `RecomputedModel` handles via `dispose()` or `using`.
 
@@ -35,7 +35,7 @@ CLI (`f8` or `npx f8`):
 - Formulas over host pre-computation: Express derived metrics, totals, and ratios as `expr` formulas rather than computing them in TypeScript, preserving live `.xlsx` formulas, input/formula styling, and `recompute()` dependencies. Reserve literal `measure` values for inputs (historical actuals, raw data, explicit assumptions) and non-DAG outputs such as `recompute()` sweep tables.
 - Single-source linking: Link downstream schedules and summary tables to source cells via `expr` (`Assump["tax_rate", "val"]`, `IS["ebitda", @col]`) instead of repeating assumptions or copying values across tables and sheets.
 - Grid decomposition: Because `f8` lowers `expr` verbatim without re-rolling, range functions (`SUM`, `SUMPRODUCT`, `NPV`) emit Excel ranges (`SUM(C5:G5)`) while expanded sums lower term-by-term. Put intermediate steps in helper rows, columns, or tables instead of host string interpolation or unrolled scalar chains.
-- Formula auditing: Numeric checks pass even on hardcoded or bloated cells. Spot-check `compiled.summary()` driver and formula counts alongside `compiled.table(id).toMarkdown("formulas")` on key tables.
+- Formula auditing: Numeric checks pass even on hardcoded or bloated cells. Run `compiled.check()` and spot-check `compiled.summary()` (`totalMeasureInputs` vs. `totalFormulaCells`) alongside `compiled.table(id).toMarkdown("formulas")` on key tables.
 
 ## Core Contracts & Excel Divergences
 

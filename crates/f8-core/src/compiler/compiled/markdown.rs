@@ -3,68 +3,27 @@
 use indexmap::{IndexMap, IndexSet};
 
 use crate::compiler::compiled::CompiledModel;
+use crate::compiler::compiled::diagnostics::{
+    Diagnostic, DiagnosticCode, DiagnosticFilter, DiagnosticSeverity, collect_base_diagnostics,
+    filter_diagnostics,
+};
 use crate::compiler::compiled::error::InspectionError;
-use crate::compiler::compiled::model::{CellError, ModelMarkdownDetail, ModelMarkdownOptions};
+use crate::compiler::compiled::layout_metrics::{
+    PlacedTable, PrintFitMetrics, SheetGeometry, WIDTH_EPS, build_sheet_geometry, col_width_at,
+    collect_wrap_counts, compute_sheet_print_metrics, normalize_inline_text, range_width,
+    subtitle_required_width,
+};
+use crate::compiler::compiled::model::{ModelMarkdownDetail, ModelMarkdownOptions};
 use crate::compiler::ir::id::CellId;
 use crate::compiler::layout::{
     PrintArea, SheetLayout, SheetPrintLayout, TablePlacement, col_to_excel_col, coordinate_to_a1,
-    grid_table_descriptor_req_widths,
+    grid_base_width, grid_table_descriptor_req_widths, round2,
 };
-use crate::model::display_width;
 use crate::model::format::SemanticStyle;
-use crate::model::id::{SheetId, TableId};
+use crate::model::id::TableId;
 use crate::model::manifest::{DEFAULT_VERTICAL_TABLE_GAP, FreezePanes, SheetLayoutSpec, SheetSpec};
-use crate::model::print::PrintFitMode;
 use crate::model::table::{AxisRole, ColumnSpec, DataColumnSpec, RowSpec, TableSpec};
 use crate::value::CellValue;
-
-const WIDTH_EPS: f64 = 1e-9;
-const POINTS_PER_INCH: f64 = 72.0;
-const NORMAL_COL_CHAR_PT: f64 = 5.25;
-const DEFAULT_ROW_HEIGHT_PT: f64 = 15.0;
-const LINE_HEIGHT_RATIO: f64 = 1.35;
-const WRAP_CHAR_WIDTH_RATIO: f64 = 0.50;
-const WRAP_ROW_PADDING_PT: f64 = 2.0;
-const LOW_SCALE_THRESHOLD_PCT: u32 = 60;
-const PAGE_OVERFLOW_THRESHOLD: f64 = 0.95;
-
-fn estimate_single_line_row_height_pt(font_size: f64) -> f64 {
-    (font_size * LINE_HEIGHT_RATIO).max(DEFAULT_ROW_HEIGHT_PT)
-}
-
-fn col_width_to_points(w: f64) -> f64 {
-    if w <= 0.0 {
-        0.0
-    } else if w < 1.0 {
-        w * 9.0
-    } else {
-        w * NORMAL_COL_CHAR_PT + 3.75
-    }
-}
-
-fn estimate_wrapped_cell_lines(text: &str, col_width: f64, indent: u8, data_size: f64) -> usize {
-    let inner_pt = col_width.max(0.0) * NORMAL_COL_CHAR_PT;
-    let char_pt = (data_size * WRAP_CHAR_WIDTH_RATIO).max(1.0);
-    let chars_per_line = (inner_pt / char_pt - f64::from(indent) * 2.0).max(1.0);
-
-    let mut total_lines = 0usize;
-    for raw_segment in text.split('\n') {
-        let segment = raw_segment.strip_suffix('\r').unwrap_or(raw_segment);
-        let seg_chars = display_width(segment);
-        let seg_lines = if seg_chars == 0 {
-            1
-        } else {
-            ((seg_chars as f64) / chars_per_line).ceil() as usize
-        };
-        total_lines += seg_lines.max(1);
-    }
-    total_lines.max(1)
-}
-
-fn round2(v: f64) -> f64 {
-    let r = (v * 100.0).round() / 100.0;
-    if r == 0.0 { 0.0 } else { r }
-}
 
 fn format_width(v: f64) -> String {
     let rounded = round2(v);
@@ -118,30 +77,6 @@ fn format_freeze_panes(fp: FreezePanes) -> String {
     format!(" | Freeze: {a1} ({split_desc})")
 }
 
-#[derive(Clone, Copy)]
-struct PlacedTable<'a> {
-    table: &'a TableSpec,
-    placement: &'a TablePlacement,
-}
-
-struct RenderedLane<'a> {
-    table_gap: Option<u32>,
-    min_col: u32,
-    max_col: u32,
-    min_row: u32,
-    max_row: u32,
-    tables: Vec<PlacedTable<'a>>,
-}
-
-struct RenderedBand<'a> {
-    min_row: u32,
-    max_row: u32,
-    min_col: u32,
-    max_col: u32,
-    page_break_before: bool,
-    lanes: Vec<RenderedLane<'a>>,
-}
-
 #[derive(Debug, Clone, Copy)]
 enum ColRun {
     DescSingle {
@@ -161,14 +96,6 @@ enum ColRun {
         start_col: u32,
         end_col: u32,
     },
-}
-
-fn max_subtitle_chars(subtitles: &[String]) -> usize {
-    subtitles
-        .iter()
-        .map(|s| display_width(&normalize_inline_text(s)))
-        .max()
-        .unwrap_or(0)
 }
 
 fn format_table_structure(
@@ -193,8 +120,7 @@ fn format_table_structure(
 
     if !table.subtitles.is_empty() {
         let count = table.subtitles.len();
-        let max_chars = max_subtitle_chars(&table.subtitles);
-        let sub_w = round2(max_chars as f64 * char_width_multiplier);
+        let (max_chars, sub_w) = subtitle_required_width(&table.subtitles, char_width_multiplier);
         if sub_w > table_w + WIDTH_EPS {
             tokens.push(format!("sub:{count}({max_chars}ch>w)"));
         } else {
@@ -225,10 +151,6 @@ fn format_table_structure(
     }
 
     tokens.join(" ")
-}
-
-fn normalize_inline_text(text: &str) -> String {
-    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 fn escape_markdown_cell(text: &str) -> String {
@@ -291,16 +213,63 @@ const fn semantic_style_tag(style: Option<SemanticStyle>) -> Option<&'static str
     }
 }
 
-fn render_error_line(err: &CellError) -> String {
-    let coord = normalize_inline_text(&err.coordinate.to_string());
-    let addr = normalize_inline_text(&err.physical_address);
-    let code = err.error.as_str();
-    match &err.excel_formula {
+fn render_runtime_error_line(model: &CompiledModel, diag: &Diagnostic) -> String {
+    let coord_str = diag
+        .coordinate
+        .as_ref()
+        .map(|c| normalize_inline_text(&c.to_string()))
+        .unwrap_or_default();
+    let addr = diag
+        .physical_address
+        .as_deref()
+        .map(normalize_inline_text)
+        .unwrap_or_default();
+    let code = diag
+        .excel_error
+        .map_or("#ERROR!", crate::value::ExcelError::as_str);
+    let excel_formula = diag
+        .coordinate
+        .as_ref()
+        .and_then(|c| model.lowered_map.get(c));
+    match excel_formula {
         Some(formula) => {
             let norm_formula = normalize_inline_text(formula);
-            format!("- `{coord}` (`{addr}`): `{code}` (`{norm_formula}`)")
+            format!("- `{coord_str}` (`{addr}`): `{code}` (`{norm_formula}`)")
         }
-        None => format!("- `{coord}` (`{addr}`): `{code}`"),
+        None => format!("- `{coord_str}` (`{addr}`): `{code}`"),
+    }
+}
+
+fn render_diagnostic_line(diag: &Diagnostic) -> String {
+    let severity = diag.severity.as_str();
+    let code = diag.code.as_str();
+    let msg = normalize_inline_text(&diag.message);
+    if let Some(coord) = &diag.coordinate {
+        let coord_s = normalize_inline_text(&coord.to_string());
+        let addr = diag
+            .physical_address
+            .as_deref()
+            .map(normalize_inline_text)
+            .unwrap_or_default();
+        if addr.is_empty() {
+            format!("- [{severity}] `{code}` `{coord_s}`: {msg}")
+        } else {
+            format!("- [{severity}] `{code}` `{coord_s}` (`{addr}`): {msg}")
+        }
+    } else if let Some(table) = &diag.table {
+        let table_s = normalize_inline_text(table.as_str());
+        match &diag.sheet {
+            Some(sheet) => {
+                let sheet_s = normalize_inline_text(sheet.as_str());
+                format!("- [{severity}] `{code}` `{table_s}` (sheet `{sheet_s}`): {msg}")
+            }
+            None => format!("- [{severity}] `{code}` `{table_s}`: {msg}"),
+        }
+    } else if let Some(sheet) = &diag.sheet {
+        let sheet_s = normalize_inline_text(sheet.as_str());
+        format!("- [{severity}] `{code}` sheet `{sheet_s}`: {msg}")
+    } else {
+        format!("- [{severity}] `{code}`: {msg}")
     }
 }
 
@@ -377,24 +346,11 @@ impl CompiledModel {
             }
         }
 
-        let summary = self.summary();
-        let all_errors = self.errors();
-        let total_errors = all_errors.len();
-        let scoped_errors: Vec<CellError> = all_errors
-            .into_iter()
-            .filter(|err| selected_table_ids.contains(&err.coordinate.table))
-            .collect();
+        let base_diagnostics = collect_base_diagnostics(self);
+        let summary = self.summary_with_diagnostics(&base_diagnostics);
 
         let wrap_counts = match options.detail {
-            ModelMarkdownDetail::Layout => {
-                let mut counts: IndexMap<&TableId, usize> = IndexMap::new();
-                for (cell_id, coord) in &self.layout_map.cells {
-                    if coord.wrap_text {
-                        *counts.entry(&cell_id.table).or_insert(0) += 1;
-                    }
-                }
-                counts
-            }
+            ModelMarkdownDetail::Layout => collect_wrap_counts(self),
             ModelMarkdownDetail::Values | ModelMarkdownDetail::Index => IndexMap::new(),
         };
 
@@ -412,22 +368,60 @@ impl CompiledModel {
 
         // Line 2: Full-model summary counts
         lines.push(format!(
-            "Sheets: {} | Tables: {} | Cells: {} ({} drivers, {} formulas) | Errors: {}",
+            "Sheets: {} | Tables: {} | Cells: {} ({} inputs, {} formulas, {} descriptors, {} empty) | Errors: {} | Warnings: {}",
             summary.total_sheets,
             summary.total_tables,
             summary.total_cells,
-            summary.total_drivers,
-            summary.total_formulas,
-            total_errors
+            summary.total_measure_inputs,
+            summary.total_formula_cells,
+            summary.total_descriptor_cells,
+            summary.total_empty_cells,
+            summary.error_count,
+            summary.warning_count
         ));
 
-        // Optional scoped runtime errors section
-        if !scoped_errors.is_empty() {
-            lines.push(String::new());
-            lines.push("## Runtime Errors".to_string());
-            lines.push(String::new());
-            for err in &scoped_errors {
-                lines.push(render_error_line(err));
+        // Optional scoped diagnostics / runtime errors section (filtered from the single pass)
+        match options.detail {
+            ModelMarkdownDetail::Layout => {
+                let scoped_diags = filter_diagnostics(
+                    self,
+                    base_diagnostics,
+                    &DiagnosticFilter {
+                        sheets: options.sheets.clone(),
+                        tables: options.tables.clone(),
+                        ..Default::default()
+                    },
+                )?;
+                if !scoped_diags.is_empty() {
+                    lines.push(String::new());
+                    lines.push("## Diagnostics".to_string());
+                    lines.push(String::new());
+                    for diag in &scoped_diags {
+                        lines.push(render_diagnostic_line(diag));
+                    }
+                }
+            }
+            ModelMarkdownDetail::Values | ModelMarkdownDetail::Index => {
+                let scoped_runtime_errors = filter_diagnostics(
+                    self,
+                    base_diagnostics,
+                    &DiagnosticFilter {
+                        codes: Some(vec![DiagnosticCode::RuntimeError]),
+                        severity: Some(DiagnosticSeverity::Error),
+                        sheets: options.sheets.clone(),
+                        tables: options.tables.clone(),
+                        roots_only: false,
+                        input_tables: None,
+                    },
+                )?;
+                if !scoped_runtime_errors.is_empty() {
+                    lines.push(String::new());
+                    lines.push("## Runtime Errors".to_string());
+                    lines.push(String::new());
+                    for diag in &scoped_runtime_errors {
+                        lines.push(render_runtime_error_line(self, diag));
+                    }
+                }
             }
         }
 
@@ -762,20 +756,6 @@ impl CompiledModel {
         }
     }
 
-    fn col_width_at(&self, sheet_layout: Option<&SheetLayout>, col: u32) -> f64 {
-        sheet_layout
-            .and_then(|sl| sl.col_widths.get(&col).copied())
-            .unwrap_or(self.theme.metrics.gutter_col_width)
-    }
-
-    fn range_width(&self, sheet_layout: Option<&SheetLayout>, start_col: u32, end_col: u32) -> f64 {
-        let mut total = 0.0;
-        for col in start_col..=end_col {
-            total += self.col_width_at(sheet_layout, col);
-        }
-        round2(total)
-    }
-
     fn format_sheet_mode(
         &self,
         sheet_spec: &SheetSpec,
@@ -785,7 +765,7 @@ impl CompiledModel {
         match sheet_spec.layout {
             SheetLayoutSpec::Auto => "auto".to_string(),
             SheetLayoutSpec::Grid { col_width } => {
-                let base_w = round2(col_width.unwrap_or(self.theme.metrics.min_col_width));
+                let base_w = grid_base_width(col_width, &self.theme.metrics);
                 let first_data_col = placed_tables.iter().find_map(|pt| {
                     pt.table
                         .columns
@@ -815,7 +795,7 @@ impl CompiledModel {
     fn format_rle_columns(&self, sheet_layout: Option<&SheetLayout>, max_col: u32) -> String {
         let mut runs: Vec<(u32, u32, f64)> = Vec::new();
         for col in 0..=max_col {
-            let w = round2(self.col_width_at(sheet_layout, col));
+            let w = round2(col_width_at(self, sheet_layout, col));
             match runs.last_mut() {
                 Some((_, run_end, run_w)) if (w - *run_w).abs() <= WIDTH_EPS => {
                     *run_end = col;
@@ -949,11 +929,11 @@ impl CompiledModel {
                     let col_range = format_col_range(start_col, end_col);
                     let phys_count = end_col.saturating_sub(start_col).saturating_add(1);
                     let widened = (start_col..=end_col).any(|c| {
-                        (self.col_width_at(sheet_layout, c) - default_gutter).abs() > WIDTH_EPS
+                        (col_width_at(self, sheet_layout, c) - default_gutter).abs() > WIDTH_EPS
                     });
                     if widened {
                         let gutter_w =
-                            format_width(self.range_width(sheet_layout, start_col, end_col));
+                            format_width(range_width(self, sheet_layout, start_col, end_col));
                         format!("gutter {col_range}({phys_count}c, w:{gutter_w})")
                     } else {
                         format!("gutter {col_range}({phys_count}c)")
@@ -983,7 +963,7 @@ impl CompiledModel {
         let end_a1 = format_a1(p.end_col, p.end_row);
         let rows = p.end_row.saturating_sub(p.start_row).saturating_add(1);
         let cols = p.end_col.saturating_sub(p.start_col).saturating_add(1);
-        let table_w_num = self.range_width(sheet_layout, p.start_col, p.end_col);
+        let table_w_num = range_width(self, sheet_layout, p.start_col, p.end_col);
         let table_w = format_width(table_w_num);
         let structure_str = format_table_structure(
             table,
@@ -1012,91 +992,20 @@ impl CompiledModel {
         wrap_counts: &IndexMap<&TableId, usize>,
         lines: &mut Vec<String>,
     ) {
-        let mut rendered_bands: Vec<RenderedBand<'_>> = Vec::new();
-        let mut placed_tables: Vec<PlacedTable<'_>> = Vec::new();
-
-        for band_spec in &sheet_spec.bands {
-            let mut rendered_lanes: Vec<RenderedLane<'_>> = Vec::new();
-            for lane_spec in &band_spec.lanes {
-                let mut lane_tables: Vec<PlacedTable<'_>> = Vec::new();
-                for tid in &lane_spec.tables {
-                    if let (Some(table), Some(placement)) =
-                        (self.tables.get(tid), self.layout_map.get_table(tid))
-                    {
-                        let pt = PlacedTable { table, placement };
-                        lane_tables.push(pt);
-                        placed_tables.push(pt);
-                    }
-                }
-                if lane_tables.is_empty() {
-                    continue;
-                }
-                let mut min_col = u32::MAX;
-                let mut max_col = 0u32;
-                let mut min_row = u32::MAX;
-                let mut max_row = 0u32;
-                for pt in &lane_tables {
-                    min_col = min_col.min(pt.placement.start_col);
-                    max_col = max_col.max(pt.placement.end_col);
-                    min_row = min_row.min(pt.placement.start_row);
-                    max_row = max_row.max(pt.placement.end_row);
-                }
-                rendered_lanes.push(RenderedLane {
-                    table_gap: lane_spec.table_gap,
-                    min_col,
-                    max_col,
-                    min_row,
-                    max_row,
-                    tables: lane_tables,
-                });
-            }
-            if rendered_lanes.is_empty() {
-                continue;
-            }
-            let mut min_row = u32::MAX;
-            let mut max_row = 0u32;
-            let mut min_col = u32::MAX;
-            let mut max_col = 0u32;
-            for lane in &rendered_lanes {
-                min_row = min_row.min(lane.min_row);
-                max_row = max_row.max(lane.max_row);
-                min_col = min_col.min(lane.min_col);
-                max_col = max_col.max(lane.max_col);
-            }
-            rendered_bands.push(RenderedBand {
-                min_row,
-                max_row,
-                min_col,
-                max_col,
-                page_break_before: band_spec.page_break_before,
-                lanes: rendered_lanes,
-            });
-        }
-
-        if placed_tables.is_empty() {
+        let geom = build_sheet_geometry(self, sheet_spec);
+        if geom.placed_tables.is_empty() {
             lines.push(String::new());
             lines.push("_(no tables)_".to_string());
             return;
         }
 
-        let sheet_id = SheetId::from(sheet_spec.name.as_str());
-        let sheet_layout = self.layout_map.get_sheet(&sheet_id);
+        let sheet_layout = geom.sheet_layout;
+        let sheet_min_col = geom.min_col;
+        let sheet_max_col = geom.max_col;
+        let sheet_min_row = geom.min_row;
+        let sheet_max_row = geom.max_row;
 
-        let (sheet_min_col, sheet_max_col, sheet_min_row, sheet_max_row) = {
-            let mut min_col = u32::MAX;
-            let mut max_col = 0u32;
-            let mut min_row = u32::MAX;
-            let mut max_row = 0u32;
-            for pt in &placed_tables {
-                min_col = min_col.min(pt.placement.start_col);
-                max_col = max_col.max(pt.placement.end_col);
-                min_row = min_row.min(pt.placement.start_row);
-                max_row = max_row.max(pt.placement.end_row);
-            }
-            (min_col, max_col, min_row, max_row)
-        };
-
-        let mode = self.format_sheet_mode(sheet_spec, sheet_layout, &placed_tables);
+        let mode = self.format_sheet_mode(sheet_spec, sheet_layout, &geom.placed_tables);
         let min_a1 = format_a1(sheet_min_col, sheet_min_row);
         let max_a1 = format_a1(sheet_max_col, sheet_max_row);
         let total_rows = sheet_max_row
@@ -1105,7 +1014,12 @@ impl CompiledModel {
         let total_cols = sheet_max_col
             .saturating_sub(sheet_min_col)
             .saturating_add(1);
-        let canvas_w = format_width(self.range_width(sheet_layout, sheet_min_col, sheet_max_col));
+        let canvas_w = format_width(range_width(
+            self,
+            sheet_layout,
+            sheet_min_col,
+            sheet_max_col,
+        ));
 
         let freeze_panes = sheet_layout.map_or(sheet_spec.freeze_panes, |sl| sl.freeze_panes);
         let show_gridlines = sheet_layout.map_or(sheet_spec.show_gridlines, |sl| sl.show_gridlines);
@@ -1135,25 +1049,18 @@ impl CompiledModel {
         if let Some(print_layout) = sheet_layout.and_then(|sl| sl.print.as_ref())
             && let Some(area) = print_layout.print_area
         {
-            lines.push(self.format_print_line(
-                sheet_layout,
-                print_layout,
-                area,
-                &rendered_bands,
-                &placed_tables,
-                wrap_counts,
-            ));
+            lines.push(self.format_print_line(&geom, print_layout, area, wrap_counts));
         }
         lines.push(String::new());
 
         let mut prev_band_max_row: Option<u32> = None;
 
-        for (band_idx, band) in rendered_bands.into_iter().enumerate() {
+        for (band_idx, band) in geom.bands.into_iter().enumerate() {
             let band_num = band_idx + 1;
             let band_row_range = format_row_range(band.min_row, band.max_row);
             let band_rows = band.max_row.saturating_sub(band.min_row).saturating_add(1);
             let band_col_range = format_col_range(band.min_col, band.max_col);
-            let band_w = format_width(self.range_width(sheet_layout, band.min_col, band.max_col));
+            let band_w = format_width(range_width(self, sheet_layout, band.min_col, band.max_col));
 
             let mut band_line = format!(
                 "- Band {band_num} ({band_row_range}, {band_rows}r x cols {band_col_range}, w:{band_w}"
@@ -1167,7 +1074,7 @@ impl CompiledModel {
                 let n = sheet_max_col - band.max_col;
                 let range = format_col_range(empty_start, sheet_max_col);
                 let empty_w =
-                    format_width(self.range_width(sheet_layout, empty_start, sheet_max_col));
+                    format_width(range_width(self, sheet_layout, empty_start, sheet_max_col));
                 band_line.push_str(&format!(", right_empty:{range} ({n}c, w:{empty_w})"));
             }
             if band.lanes.len() == 1
@@ -1210,7 +1117,7 @@ impl CompiledModel {
                     let lane_col_range = format_col_range(lane.min_col, lane.max_col);
                     let lane_cols = lane.max_col.saturating_sub(lane.min_col).saturating_add(1);
                     let lane_w =
-                        format_width(self.range_width(sheet_layout, lane.min_col, lane.max_col));
+                        format_width(range_width(self, sheet_layout, lane.min_col, lane.max_col));
                     let used_row_range = format_row_range(lane.min_row, lane.max_row);
                     let used_rows = lane.max_row.saturating_sub(lane.min_row).saturating_add(1);
 
@@ -1223,7 +1130,7 @@ impl CompiledModel {
                             let gap_end = lane.min_col - 1;
                             let gap_range = format_col_range(gap_start, gap_end);
                             let gap_w =
-                                format_width(self.range_width(sheet_layout, gap_start, gap_end));
+                                format_width(range_width(self, sheet_layout, gap_start, gap_end));
                             lane_line
                                 .push_str(&format!(", gap:{gap_cols}c ({gap_range}, w:{gap_w})"));
                         } else {
@@ -1264,204 +1171,44 @@ impl CompiledModel {
         }
     }
 
-    fn estimate_table_row_height_pt(
-        &self,
-        sheet_layout: Option<&SheetLayout>,
-        pt: PlacedTable<'_>,
-        row: u32,
-        table_has_wraps: bool,
-    ) -> f64 {
-        let typo = &self.theme.typography;
-        let p = pt.placement;
-        if p.title_row == Some(row) {
-            estimate_single_line_row_height_pt(typo.title_size)
-        } else if p
-            .subtitle_row_range
-            .is_some_and(|(s, e)| row >= s && row <= e)
-        {
-            estimate_single_line_row_height_pt(typo.subtitle_size)
-        } else if let Some((h_start, h_end)) = p.header_row_range
-            && row >= h_start
-            && row <= h_end
-        {
-            let has_group = pt.table.columns.iter().any(|c| c.group().is_some());
-            if row == h_start && has_group {
-                estimate_single_line_row_height_pt(typo.super_header_size)
-            } else {
-                estimate_single_line_row_height_pt(typo.col_header_size)
-            }
-        } else if row >= p.body_row_range.0 && row <= p.body_row_range.1 {
-            let local_idx = (row - p.body_row_range.0) as usize;
-            match pt.table.rows.get(local_idx) {
-                Some(RowSpec::SectionHeader(_)) => {
-                    estimate_single_line_row_height_pt(typo.section_header_size)
-                }
-                Some(RowSpec::Data(data_row)) => {
-                    let single_line_h = estimate_single_line_row_height_pt(typo.data_size);
-                    if !table_has_wraps {
-                        return single_line_h;
-                    }
-                    let mut max_lines = 1usize;
-                    for col_spec in &pt.table.columns {
-                        let ColumnSpec::Data(data_col) = col_spec else {
-                            continue;
-                        };
-                        let cell_id = CellId::new(
-                            pt.table.id.clone(),
-                            data_row.id.clone(),
-                            data_col.id.clone(),
-                        );
-                        let Some(coord) = self.layout_map.cells.get(&cell_id) else {
-                            continue;
-                        };
-                        if !coord.wrap_text {
-                            continue;
-                        }
-                        if let Some(CellValue::Text(text)) = self.evaluated.get_cell(&cell_id) {
-                            let col_w = self.col_width_at(sheet_layout, coord.col);
-                            let lines = estimate_wrapped_cell_lines(
-                                text,
-                                col_w,
-                                coord.indent,
-                                typo.data_size,
-                            );
-                            max_lines = max_lines.max(lines);
-                        }
-                    }
-                    if max_lines > 1 {
-                        ((max_lines as f64) * (typo.data_size * LINE_HEIGHT_RATIO)
-                            + WRAP_ROW_PADDING_PT)
-                            .max(single_line_h)
-                    } else {
-                        single_line_h
-                    }
-                }
-                Some(RowSpec::Gutter) | None => DEFAULT_ROW_HEIGHT_PT,
-            }
-        } else {
-            DEFAULT_ROW_HEIGHT_PT
-        }
-    }
-
-    fn estimate_rows_height_pt(
-        &self,
-        sheet_layout: Option<&SheetLayout>,
-        min_row: u32,
-        max_row: u32,
-        tables: &[PlacedTable<'_>],
-        wrap_counts: &IndexMap<&TableId, usize>,
-    ) -> f64 {
-        let mut total = 0.0;
-        for row in min_row..=max_row {
-            let mut row_h: Option<f64> = None;
-            for &pt in tables {
-                if row >= pt.placement.start_row && row <= pt.placement.end_row {
-                    let has_wraps = wrap_counts.get(&pt.table.id).copied().unwrap_or(0) > 0;
-                    let h = self.estimate_table_row_height_pt(sheet_layout, pt, row, has_wraps);
-                    row_h = Some(row_h.map_or(h, |cur| cur.max(h)));
-                }
-            }
-            total += row_h.unwrap_or(DEFAULT_ROW_HEIGHT_PT);
-        }
-        total
-    }
-
     fn format_print_line(
         &self,
-        sheet_layout: Option<&SheetLayout>,
+        geom: &SheetGeometry<'_>,
         print_layout: &SheetPrintLayout,
         area: PrintArea,
-        rendered_bands: &[RenderedBand<'_>],
-        placed_tables: &[PlacedTable<'_>],
         wrap_counts: &IndexMap<&TableId, usize>,
     ) -> String {
         let spec = &print_layout.spec;
-        let (printable_w_in, printable_h_in) =
-            spec.paper_size.printable_size_inches(spec.orientation);
-        let printable_w_pt = printable_w_in * POINTS_PER_INCH;
-        let printable_h_pt = printable_h_in * POINTS_PER_INCH;
-
-        let content_w_pt: f64 = (area.first_col..=area.last_col)
-            .map(|col| col_width_to_points(self.col_width_at(sheet_layout, col)))
-            .sum();
-        let h_scale = if content_w_pt > 0.0 {
-            (printable_w_pt / content_w_pt).min(1.0)
-        } else {
-            1.0
-        };
         let area_str = format!(
             "{}:{}",
             format_a1(area.first_col, area.first_row),
             format_a1(area.last_col, area.last_row)
         );
+        let metrics = compute_sheet_print_metrics(self, geom, print_layout, area, wrap_counts);
+        let low_scale_suffix = if metrics.is_low_scale() {
+            " [low scale <60%]"
+        } else {
+            ""
+        };
 
-        match spec.fit {
-            PrintFitMode::FitWidth => {
-                let est_scale = h_scale;
-                let est_pct = (est_scale * 100.0).round() as u32;
+        match metrics {
+            PrintFitMetrics::FitWidth { est_pct, groups } => {
+                let page_parts: Vec<String> = groups
+                    .iter()
+                    .map(|g| {
+                        let overflow_marker = if g.is_geometry_overflow() { "!" } else { "" };
+                        let wrap_suffix = if g.group_wraps > 0 {
+                            format!(", wrap:{}", g.group_wraps)
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "P{} {}r (~{:.2}pg{overflow_marker}{wrap_suffix})",
+                            g.group_num, g.group_rows, g.est_pages
+                        )
+                    })
+                    .collect();
 
-                let mut groups: Vec<Vec<&RenderedBand<'_>>> = Vec::new();
-                for (band_idx, band) in rendered_bands.iter().enumerate() {
-                    if band_idx == 0 || band.page_break_before {
-                        groups.push(vec![band]);
-                    } else if let Some(last_group) = groups.last_mut() {
-                        last_group.push(band);
-                    }
-                }
-
-                let mut page_parts: Vec<String> = Vec::with_capacity(groups.len());
-                for (group_idx, group) in groups.iter().enumerate() {
-                    let group_num = group_idx + 1;
-                    let group_min_row = group
-                        .iter()
-                        .map(|b| b.min_row)
-                        .min()
-                        .unwrap_or(area.first_row);
-                    let group_max_row = group
-                        .iter()
-                        .map(|b| b.max_row)
-                        .max()
-                        .unwrap_or(area.last_row);
-                    let group_rows = group_max_row
-                        .saturating_sub(group_min_row)
-                        .saturating_add(1);
-                    let group_tables: Vec<PlacedTable<'_>> = group
-                        .iter()
-                        .flat_map(|b| b.lanes.iter())
-                        .flat_map(|l| l.tables.iter().copied())
-                        .collect();
-                    let group_h_pt = self.estimate_rows_height_pt(
-                        sheet_layout,
-                        group_min_row,
-                        group_max_row,
-                        &group_tables,
-                        wrap_counts,
-                    );
-                    let est_pages = round2((group_h_pt * est_scale) / printable_h_pt);
-                    let overflow_marker = if est_pages > PAGE_OVERFLOW_THRESHOLD {
-                        "!"
-                    } else {
-                        ""
-                    };
-                    let group_wraps: usize = group_tables
-                        .iter()
-                        .map(|pt| wrap_counts.get(&pt.table.id).copied().unwrap_or(0))
-                        .sum();
-                    let wrap_suffix = if group_wraps > 0 {
-                        format!(", wrap:{group_wraps}")
-                    } else {
-                        String::new()
-                    };
-                    page_parts.push(format!(
-                        "P{group_num} {group_rows}r (~{est_pages:.2}pg{overflow_marker}{wrap_suffix})"
-                    ));
-                }
-
-                let low_scale_suffix = if est_pct < LOW_SCALE_THRESHOLD_PCT {
-                    " [low scale <60%]"
-                } else {
-                    ""
-                };
                 format!(
                     "Print: {} {} | Fit: fit_width (1 x auto) | Area: {area_str} | Est. scale: ~{est_pct}% | Pages: {}{low_scale_suffix}",
                     spec.paper_size,
@@ -1469,36 +1216,16 @@ impl CompiledModel {
                     page_parts.join(", "),
                 )
             }
-            PrintFitMode::FitPage => {
-                let total_h_pt = self.estimate_rows_height_pt(
-                    sheet_layout,
-                    area.first_row,
-                    area.last_row,
-                    placed_tables,
-                    wrap_counts,
-                );
-                let v_scale = if total_h_pt > 0.0 {
-                    (printable_h_pt / total_h_pt).min(1.0)
-                } else {
-                    1.0
-                };
-                let est_scale = h_scale.min(v_scale);
-                let est_pct = (est_scale * 100.0).round() as u32;
-                let h_pct = (h_scale * 100.0).round() as u32;
-                let v_pct = (v_scale * 100.0).round() as u32;
-                let total_wraps: usize = placed_tables
-                    .iter()
-                    .map(|pt| wrap_counts.get(&pt.table.id).copied().unwrap_or(0))
-                    .sum();
+            PrintFitMetrics::FitPage {
+                est_pct,
+                h_pct,
+                v_pct,
+                total_wraps,
+            } => {
                 let wrap_segment = if total_wraps > 0 {
                     format!(" | wrap:{total_wraps}")
                 } else {
                     String::new()
-                };
-                let low_scale_suffix = if est_pct < LOW_SCALE_THRESHOLD_PCT {
-                    " [low scale <60%]"
-                } else {
-                    ""
                 };
                 format!(
                     "Print: {} {} | Fit: fit_page (1 x 1) | Area: {area_str} | Est. scale: ~{est_pct}% (h:~{h_pct}%, v:~{v_pct}%){wrap_segment}{low_scale_suffix}",

@@ -1,9 +1,13 @@
-import { SpecificationError } from "./errors.js"
+import { InspectionError, SpecificationError } from "./errors.js"
 import type {
   CellScalarValue,
+  CheckItem,
+  CheckReportData,
+  CheckStatus,
   ColumnInspection,
   FormatDefaults,
   FormattedOptions,
+  NextAction,
   RowInspection,
   SplitDict,
   TableCellInfo,
@@ -18,7 +22,7 @@ import {
   parseFormattedOptions,
   validateOptionObject,
 } from "./validation.js"
-import { formatCellValue } from "./wasm.js"
+import { formatCellValue, renderCheckReportMarkdown } from "./wasm.js"
 
 const ALLOWED_TABLE_MARKDOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   "view",
@@ -137,6 +141,133 @@ interface RenderColumn {
   readonly isDescriptor: boolean
 }
 
+function cloneNextAction(action: NextAction, freeze = false): NextAction {
+  switch (action.kind) {
+    case "diagnostics": {
+      const codes = [...action.codes]
+      const sheets = [...action.sheets]
+      const tables = [...action.tables]
+      const cloned: NextAction = {
+        kind: "diagnostics",
+        codes: freeze ? Object.freeze(codes) : codes,
+        severity: action.severity,
+        rootsOnly: action.rootsOnly,
+        sheets: freeze ? Object.freeze(sheets) : sheets,
+        tables: freeze ? Object.freeze(tables) : tables,
+      }
+      return freeze ? Object.freeze(cloned) : cloned
+    }
+    case "layout": {
+      const sheets = [...action.sheets]
+      const cloned: NextAction = {
+        kind: "layout",
+        sheets: freeze ? Object.freeze(sheets) : sheets,
+      }
+      return freeze ? Object.freeze(cloned) : cloned
+    }
+    case "unreferenced_inputs": {
+      const tables = [...action.tables]
+      const cloned: NextAction = {
+        kind: "unreferenced_inputs",
+        tables: freeze ? Object.freeze(tables) : tables,
+      }
+      return freeze ? Object.freeze(cloned) : cloned
+    }
+  }
+}
+
+function cloneCheckItem(item: CheckItem, freeze = false): CheckItem {
+  const affectedTargets = [...item.affectedTargets]
+  const cloned: CheckItem = {
+    code: item.code,
+    severity: item.severity,
+    count: item.count,
+    rootCount: item.rootCount,
+    affectedTargets: freeze ? Object.freeze(affectedTargets) : affectedTargets,
+    truncatedCount: item.truncatedCount,
+    nextAction: cloneNextAction(item.nextAction, freeze),
+  }
+  return freeze ? Object.freeze(cloned) : cloned
+}
+
+function serializeNextActionWire(action: NextAction): Record<string, unknown> {
+  switch (action.kind) {
+    case "diagnostics":
+      return {
+        kind: "diagnostics",
+        codes: [...action.codes],
+        severity: action.severity,
+        roots_only: action.rootsOnly,
+        sheets: [...action.sheets],
+        tables: [...action.tables],
+      }
+    case "layout":
+      return {
+        kind: "layout",
+        sheets: [...action.sheets],
+      }
+    case "unreferenced_inputs":
+      return {
+        kind: "unreferenced_inputs",
+        tables: [...action.tables],
+      }
+  }
+}
+
+export class CheckReport {
+  readonly status: CheckStatus
+  readonly errorCount: number
+  readonly rootErrorCount: number
+  readonly warningCount: number
+  readonly items: readonly CheckItem[]
+
+  constructor(data: CheckReportData) {
+    this.status = data.status
+    this.errorCount = data.errorCount
+    this.rootErrorCount = data.rootErrorCount
+    this.warningCount = data.warningCount
+    this.items = Object.freeze(
+      data.items.map((item) => cloneCheckItem(item, true))
+    )
+    Object.freeze(this)
+  }
+
+  /**
+   * Renders a concise Markdown triage summary with TypeScript drill-down snippets.
+   *
+   * Layout (`toMarkdown("layout")`) and `unreferencedInputs` snippets target the base
+   * `CompiledModel`, even when the report was produced by `RecomputedModel.check()`.
+   */
+  toMarkdown(): string {
+    const wire = {
+      status: this.status,
+      error_count: this.errorCount,
+      root_error_count: this.rootErrorCount,
+      warning_count: this.warningCount,
+      items: this.items.map((item) => ({
+        code: item.code,
+        severity: item.severity,
+        count: item.count,
+        root_count: item.rootCount,
+        affected_targets: [...item.affectedTargets],
+        truncated_count: item.truncatedCount,
+        next_action: serializeNextActionWire(item.nextAction),
+      })),
+    }
+    return renderCheckReportMarkdown(JSON.stringify(wire))
+  }
+
+  toJSON(): CheckReportData {
+    return {
+      status: this.status,
+      errorCount: this.errorCount,
+      rootErrorCount: this.rootErrorCount,
+      warningCount: this.warningCount,
+      items: this.items.map((item) => cloneCheckItem(item, false)),
+    }
+  }
+}
+
 export class TableAuditor {
   readonly #raw: TableInspection
   readonly #formatDefaults: FormatDefaults | null
@@ -240,8 +371,9 @@ export class TableAuditor {
     if (info !== undefined) {
       return info
     }
-    throw new Error(
-      `Coordinate ('${row}', '${col}') not found in table '${this.#id}'`
+    throw new InspectionError(
+      `Coordinate ('${row}', '${col}') not found in table '${this.#id}'`,
+      `${this.#id}[${JSON.stringify(row)}, ${JSON.stringify(col)}]`
     )
   }
 
@@ -281,7 +413,10 @@ export class TableAuditor {
 
   rowValues(row: string, cols?: readonly string[]): CellScalarValue[] {
     if (!this.#rowSet.has(row)) {
-      throw new Error(`Row '${row}' not found in table '${this.#id}'`)
+      throw new InspectionError(
+        `Row '${row}' not found in table '${this.#id}'`,
+        row
+      )
     }
     const targetCols = cols ?? this.#measureColumns
     return targetCols.map((col) => this.value(row, col))
@@ -289,7 +424,10 @@ export class TableAuditor {
 
   rowNums(row: string, cols?: readonly string[]): number[] {
     if (!this.#rowSet.has(row)) {
-      throw new Error(`Row '${row}' not found in table '${this.#id}'`)
+      throw new InspectionError(
+        `Row '${row}' not found in table '${this.#id}'`,
+        row
+      )
     }
     const targetCols = cols ?? this.#measureColumns
     return targetCols.map((col) => this.num(row, col))
@@ -385,10 +523,10 @@ export class TableAuditor {
           data,
         }
       }
-      default:
-        throw new Error(
-          `Invalid orient '${String(orient)}'. Expected one of 'records', 'dict', 'index', 'split'.`
-        )
+      default: {
+        const msg = `Invalid orient '${String(orient)}'. Expected one of 'records', 'dict', 'index', 'split'.`
+        throw new SpecificationError(msg, null, msg)
+      }
     }
   }
 
@@ -431,9 +569,8 @@ export class TableAuditor {
       view !== "expr" &&
       view !== "addresses"
     ) {
-      throw new Error(
-        `Invalid view mode '${String(view)}'. Expected one of 'values', 'formulas', 'expr', 'addresses'.`
-      )
+      const msg = `Invalid view mode '${String(view)}'. Expected one of 'values', 'formulas', 'expr', 'addresses'.`
+      throw new SpecificationError(msg, null, msg)
     }
 
     const rows = parseOptionalStringArray(opts?.rows, "rows", "row ID strings")
@@ -490,7 +627,10 @@ export class TableAuditor {
     } else {
       for (const cid of cols) {
         if (!colSpecById.has(cid)) {
-          throw new Error(`Column '${cid}' not found in table '${this.#id}'`)
+          throw new InspectionError(
+            `Column '${cid}' not found in table '${this.#id}'`,
+            cid
+          )
         }
       }
       const requestedColSet = new Set(cols)
@@ -528,7 +668,10 @@ export class TableAuditor {
     } else {
       for (const rid of rows) {
         if (!rowSpecById.has(rid)) {
-          throw new Error(`Row '${rid}' not found in table '${this.#id}'`)
+          throw new InspectionError(
+            `Row '${rid}' not found in table '${this.#id}'`,
+            rid
+          )
         }
       }
       const showSections = includeSectionHeaders ?? false

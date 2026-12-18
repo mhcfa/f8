@@ -2,6 +2,7 @@ pub mod error;
 pub mod model;
 
 use f8_core::compiler::Compiler;
+use f8_core::compiler::compiled::{ActionSyntax, CheckReport};
 use f8_core::compiler::error::CompilerError;
 use f8_core::model::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION};
 use f8_core::model::manifest::ProjectManifest;
@@ -107,6 +108,13 @@ pub(crate) fn format_cell_value_from_json(request_json: &str) -> Result<String, 
 #[wasm_bindgen(js_name = "formatCellValue")]
 pub fn format_cell_value(request_json: &str) -> Result<String, JsValue> {
     format_cell_value_from_json(request_json).map_err(|diag| diagnostic_to_js_value(&diag))
+}
+
+/// Renders a JSON-encoded `CheckReport` to Markdown using TypeScript drill-down syntax.
+#[wasm_bindgen(js_name = "renderCheckReportMarkdown")]
+pub fn render_check_report_markdown(report_json: &str) -> Result<String, JsValue> {
+    let report: CheckReport = from_json(report_json)?;
+    Ok(report.to_markdown(ActionSyntax::TypeScript))
 }
 
 #[cfg(test)]

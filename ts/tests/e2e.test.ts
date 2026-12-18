@@ -366,8 +366,10 @@ describe("TypeScript End-to-End Integration Suite", () => {
     expect(summary.totalSheets).toBe(2)
     expect(summary.totalTables).toBe(2)
     expect(summary.totalCells).toBe(55)
-    expect(summary.totalDrivers).toBe(30)
-    expect(summary.totalFormulas).toBe(25)
+    expect(summary.totalMeasureInputs).toBe(18)
+    expect(summary.totalFormulaCells).toBe(25)
+    expect(summary.totalDescriptorCells).toBe(11)
+    expect(summary.totalEmptyCells).toBe(1)
 
     const isAuditor = compiled.table("income_statement")
     expect(isAuditor.id).toBe("income_statement")

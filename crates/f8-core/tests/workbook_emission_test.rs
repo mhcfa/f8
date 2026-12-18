@@ -96,6 +96,7 @@ fn test_scenario_1_end_to_end_workbook_binary_generation() {
         author: Some("Acme Corp".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let buffer = Compiler::emit_workbook(&manifest, &[is_table, sum_table], &options).unwrap();
@@ -471,6 +472,7 @@ fn test_scenario_6_values_only_freezing_mode() {
     let options = EmissionOptions {
         values_only: true,
         omit_formula_cache: false,
+        strict: false,
         title: None,
         author: None,
     };
@@ -1702,6 +1704,7 @@ fn test_scenario_17_empty_formula_rejected_and_sparse_slice_emission() {
         .emit_workbook(&EmissionOptions {
             values_only: true,
             omit_formula_cache: false,
+            strict: false,
             title: None,
             author: None,
         })

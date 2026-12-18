@@ -2,6 +2,7 @@ pub mod error;
 pub mod model;
 
 use f8_core::compiler::Compiler;
+use f8_core::compiler::compiled::{ActionSyntax, CheckReport};
 use f8_core::compiler::error::CompilerError;
 use f8_core::model::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION};
 use f8_core::model::manifest::ProjectManifest;
@@ -112,6 +113,18 @@ pub fn compile<'py>(
     Ok(PyCompiledModel::new(compiled))
 }
 
+/// Renders a serialized `CheckReport` dictionary to Markdown using Python drill-down syntax.
+#[pyfunction]
+#[pyo3(signature = (report,))]
+pub fn render_check_report_markdown<'py>(
+    py: Python<'py>,
+    report: &Bound<'py, PyAny>,
+) -> PyResult<String> {
+    let parsed: CheckReport =
+        pythonize::depythonize(report).map_err(|e| map_pythonize_error(py, e))?;
+    Ok(parsed.to_markdown(ActionSyntax::Python))
+}
+
 /// Native Rust compiler bindings (`f8._core`).
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -122,5 +135,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile, m)?)?;
     m.add_function(wrap_pyfunction!(default_theme, m)?)?;
     m.add_function(wrap_pyfunction!(format_cell_value, m)?)?;
+    m.add_function(wrap_pyfunction!(render_check_report_markdown, m)?)?;
     Ok(())
 }

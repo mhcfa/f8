@@ -62,6 +62,37 @@ pub enum EmissionError {
         /// Cell identifier.
         cell: CellId,
     },
+
+    /// Strict workbook emission aborted because error-severity runtime errors are present.
+    #[error("{}", format_strict_check_failed(*error_count, *root_error_count, sample_roots))]
+    StrictCheckFailed {
+        /// Total number of error-severity runtime errors.
+        error_count: usize,
+        /// Number of root error-severity runtime errors.
+        root_error_count: usize,
+        /// Up to `MAX_CHECK_TARGETS` sample root error coordinates in canonical order.
+        sample_roots: Vec<CellId>,
+    },
+}
+
+fn format_strict_check_failed(
+    error_count: usize,
+    root_error_count: usize,
+    sample_roots: &[CellId],
+) -> String {
+    let mut msg = format!(
+        "Strict emission failed: {error_count} runtime error(s) ({root_error_count} root(s))"
+    );
+    if !sample_roots.is_empty() {
+        let joined: Vec<String> = sample_roots.iter().map(ToString::to_string).collect();
+        msg.push_str("; sample roots: ");
+        msg.push_str(&joined.join(", "));
+        let remaining = root_error_count.saturating_sub(sample_roots.len());
+        if remaining > 0 {
+            msg.push_str(&format!(" (+{remaining} more)"));
+        }
+    }
+    msg
 }
 
 impl From<rust_xlsxwriter::XlsxError> for EmissionError {

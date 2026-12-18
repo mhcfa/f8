@@ -5,8 +5,9 @@ use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::error::CompilerError;
 use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CompiledModel, ModelMarkdownDetail, ModelMarkdownOptions, RecomputedModel,
-    parse_coordinate_tokens,
+    CheckOptions, CheckReport, CompiledModel, DependencyTraceFormat, DependencyTraceOptions,
+    DiagnosticCode, DiagnosticFilter, DiagnosticSeverity, ModelMarkdownDetail,
+    ModelMarkdownOptions, RecomputedModel, parse_coordinate_tokens,
 };
 use f8_core::model::id::{SheetId, TableId};
 use f8_core::model::table::ValueLiteral;
@@ -249,6 +250,191 @@ enum SaveError {
     },
 }
 
+fn parse_opt_string_seq(
+    py: Python<'_>,
+    arg: Option<&Bound<'_, PyAny>>,
+    name: &str,
+) -> PyResult<Option<Vec<String>>> {
+    let Some(obj) = arg else {
+        return Ok(None);
+    };
+    if obj.is_none() {
+        return Ok(None);
+    }
+    if obj.is_instance_of::<PyString>() || obj.is_instance_of::<PyBytes>() {
+        let msg = format!("Invalid '{name}': expected a sequence of str, not str/bytes");
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
+    }
+    let iter = obj.try_iter().map_err(|_| {
+        let msg = format!("Invalid '{name}': expected a sequence of str");
+        make_specification_error(py, msg.clone(), None, msg).unwrap_or_else(|e| e)
+    })?;
+    let mut out = Vec::new();
+    for item in iter {
+        let elem = item?;
+        let Ok(s) = elem.downcast::<PyString>() else {
+            let msg = format!("Invalid '{name}': all elements must be str");
+            return Err(make_specification_error(py, msg.clone(), None, msg)?);
+        };
+        out.push(s.to_str()?.to_string());
+    }
+    Ok(Some(out))
+}
+
+fn parse_opt_codes(
+    py: Python<'_>,
+    arg: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<Vec<DiagnosticCode>>> {
+    let Some(obj) = arg else {
+        return Ok(None);
+    };
+    if obj.is_none() {
+        return Ok(None);
+    }
+    if obj.is_instance_of::<PyString>() || obj.is_instance_of::<PyBytes>() {
+        let msg = "Invalid 'codes': expected a sequence of DiagnosticCode strings, not str/bytes"
+            .to_string();
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
+    }
+    let iter = obj.try_iter().map_err(|_| {
+        let msg = "Invalid 'codes': expected a sequence of DiagnosticCode strings".to_string();
+        make_specification_error(py, msg.clone(), None, msg).unwrap_or_else(|e| e)
+    })?;
+    let mut out = Vec::new();
+    for item in iter {
+        let elem = item?;
+        let code: DiagnosticCode =
+            pythonize::depythonize(&elem).map_err(|e| map_pythonize_error(py, e))?;
+        out.push(code);
+    }
+    Ok(Some(out))
+}
+
+fn parse_opt_severity(
+    py: Python<'_>,
+    arg: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<DiagnosticSeverity>> {
+    let Some(obj) = arg else {
+        return Ok(None);
+    };
+    if obj.is_none() {
+        return Ok(None);
+    }
+    let sev: DiagnosticSeverity =
+        pythonize::depythonize(obj).map_err(|e| map_pythonize_error(py, e))?;
+    Ok(Some(sev))
+}
+
+fn parse_opt_bool(
+    py: Python<'_>,
+    arg: Option<&Bound<'_, PyAny>>,
+    name: &str,
+) -> PyResult<Option<bool>> {
+    let Some(obj) = arg else {
+        return Ok(None);
+    };
+    if obj.is_none() {
+        return Ok(None);
+    }
+    if !obj.is_instance_of::<PyBool>() {
+        let msg = format!("Invalid '{name}': expected bool or None");
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
+    }
+    Ok(Some(obj.extract::<bool>()?))
+}
+
+fn parse_opt_max_depth(py: Python<'_>, arg: Option<&Bound<'_, PyAny>>) -> PyResult<Option<usize>> {
+    let Some(obj) = arg else {
+        return Ok(None);
+    };
+    if obj.is_none() {
+        return Ok(None);
+    }
+    // Check PyBool strictly before PyInt because bool subclasses int in Python.
+    if obj.is_instance_of::<PyBool>() {
+        let msg = "Invalid 'max_depth': expected positive int, got bool".to_string();
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
+    }
+    if !obj.is_instance_of::<PyInt>() {
+        let msg = "Invalid 'max_depth': expected positive int".to_string();
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
+    }
+    match obj.extract::<usize>() {
+        Ok(depth) => Ok(Some(depth)),
+        Err(_) => {
+            let msg = "Invalid 'max_depth': must be a positive integer >= 1".to_string();
+            Err(make_specification_error(py, msg.clone(), None, msg)?)
+        }
+    }
+}
+
+fn parse_trace_options(
+    py: Python<'_>,
+    recursive: Option<&Bound<'_, PyAny>>,
+    max_depth: Option<&Bound<'_, PyAny>>,
+    format: &str,
+) -> PyResult<DependencyTraceOptions> {
+    let parsed_recursive = parse_opt_bool(py, recursive, "recursive")?;
+    let parsed_max_depth = parse_opt_max_depth(py, max_depth)?;
+    let parsed_format = match format {
+        "tree" => DependencyTraceFormat::Tree,
+        "flat" => DependencyTraceFormat::Flat,
+        other => {
+            let msg =
+                format!("Invalid dependency trace format '{other}'. Expected 'tree' or 'flat'.");
+            return Err(make_specification_error(py, msg.clone(), None, msg)?);
+        }
+    };
+    Ok(DependencyTraceOptions {
+        recursive: parsed_recursive,
+        max_depth: parsed_max_depth,
+        format: parsed_format,
+    })
+}
+
+fn parse_check_options(
+    py: Python<'_>,
+    input_tables: Option<&Bound<'_, PyAny>>,
+) -> PyResult<CheckOptions> {
+    let tables = parse_opt_string_seq(py, input_tables, "input_tables")?;
+    Ok(CheckOptions {
+        input_tables: tables.map(|v| v.into_iter().map(TableId::from).collect()),
+    })
+}
+
+struct RawDiagnosticFilterArgs<'a, 'py> {
+    codes: Option<&'a Bound<'py, PyAny>>,
+    severity: Option<&'a Bound<'py, PyAny>>,
+    sheets: Option<&'a Bound<'py, PyAny>>,
+    tables: Option<&'a Bound<'py, PyAny>>,
+    roots_only: bool,
+    input_tables: Option<&'a Bound<'py, PyAny>>,
+}
+
+fn parse_diagnostic_filter(
+    py: Python<'_>,
+    args: RawDiagnosticFilterArgs<'_, '_>,
+) -> PyResult<DiagnosticFilter> {
+    Ok(DiagnosticFilter {
+        codes: parse_opt_codes(py, args.codes)?,
+        severity: parse_opt_severity(py, args.severity)?,
+        sheets: parse_opt_string_seq(py, args.sheets, "sheets")?
+            .map(|v| v.into_iter().map(SheetId::from).collect()),
+        tables: parse_opt_string_seq(py, args.tables, "tables")?
+            .map(|v| v.into_iter().map(TableId::from).collect()),
+        roots_only: args.roots_only,
+        input_tables: parse_opt_string_seq(py, args.input_tables, "input_tables")?
+            .map(|v| v.into_iter().map(TableId::from).collect()),
+    })
+}
+
+fn wrap_check_report<'py>(py: Python<'py>, report: &CheckReport) -> PyResult<Bound<'py, PyAny>> {
+    let raw = pythonize::pythonize(py, report).map_err(|e| map_pythonize_error(py, e))?;
+    let audit_mod = py.import("f8.audit")?;
+    let report_cls = audit_mod.getattr("CheckReport")?;
+    report_cls.call1((raw,))
+}
+
 #[pymethods]
 impl PyCompiledModel {
     /// Emits and writes the compiled OpenXML (`.xlsx`) workbook to `path`.
@@ -342,7 +528,77 @@ impl PyCompiledModel {
         pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
     }
 
-    /// Returns all runtime Excel domain errors discovered during workbook evaluation.
+    /// Runs the unified model health check and returns a bounded `CheckReport`.
+    #[pyo3(signature = (*, input_tables = None))]
+    pub fn check<'py>(
+        &self,
+        py: Python<'py>,
+        input_tables: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let opts = parse_check_options(py, input_tables)?;
+        let report = py
+            .allow_threads(|| self.inner.check(&opts))
+            .map_err(|e| map_inspection_error(py, &e))?;
+        wrap_check_report(py, &report)
+    }
+
+    /// Queries structured model diagnostics with optional filtering.
+    #[pyo3(signature = (*, codes = None, severity = None, sheets = None, tables = None, roots_only = false, input_tables = None))]
+    pub fn diagnostics<'py>(
+        slf: PyRef<'py, Self>,
+        codes: Option<&Bound<'py, PyAny>>,
+        severity: Option<&Bound<'py, PyAny>>,
+        sheets: Option<&Bound<'py, PyAny>>,
+        tables: Option<&Bound<'py, PyAny>>,
+        roots_only: bool,
+        input_tables: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let filter = parse_diagnostic_filter(
+            py,
+            RawDiagnosticFilterArgs {
+                codes,
+                severity,
+                sheets,
+                tables,
+                roots_only,
+                input_tables,
+            },
+        )?;
+        let inner = Arc::clone(&slf.inner);
+        let res = py
+            .allow_threads(|| inner.diagnostics(&filter))
+            .map_err(|e| map_inspection_error(py, &e))?;
+        pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
+    }
+
+    /// Returns `True` iff the model contains at least one error-severity runtime error.
+    pub fn has_errors(&self, py: Python<'_>) -> bool {
+        py.allow_threads(|| self.inner.has_errors())
+    }
+
+    /// Returns non-null measure literal cells that have zero downstream dependents.
+    #[pyo3(signature = (*, sheets = None, tables = None))]
+    pub fn unreferenced_inputs<'py>(
+        &self,
+        py: Python<'py>,
+        sheets: Option<&Bound<'py, PyAny>>,
+        tables: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let sheet_ids: Option<Vec<SheetId>> = parse_opt_string_seq(py, sheets, "sheets")?
+            .map(|v| v.into_iter().map(SheetId::from).collect());
+        let table_ids: Option<Vec<TableId>> = parse_opt_string_seq(py, tables, "tables")?
+            .map(|v| v.into_iter().map(TableId::from).collect());
+        let res = py
+            .allow_threads(|| {
+                self.inner
+                    .unreferenced_inputs(sheet_ids.as_deref(), table_ids.as_deref())
+            })
+            .map_err(|e| map_inspection_error(py, &e))?;
+        pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
+    }
+
+    /// Returns all runtime Excel domain errors sorted roots-first in canonical order.
     pub fn errors<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let res = py.allow_threads(|| self.inner.errors());
         pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
@@ -500,19 +756,23 @@ impl PyCompiledModel {
     }
 
     /// Traces direct or recursive upstream precedent cells for the target coordinate.
-    #[pyo3(signature = (target, row = None, col = None, recursive = false))]
+    #[pyo3(signature = (target, row = None, col = None, recursive = None, *, max_depth = None, format = "tree"))]
     pub fn precedents_of<'py>(
-        &self,
-        py: Python<'py>,
+        slf: PyRef<'py, Self>,
         target: &str,
         row: Option<&str>,
         col: Option<&str>,
-        recursive: bool,
+        recursive: Option<&Bound<'py, PyAny>>,
+        max_depth: Option<&Bound<'py, PyAny>>,
+        format: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let options = parse_trace_options(py, recursive, max_depth, format)?;
+        let inner = Arc::clone(&slf.inner);
         let tree = py
             .allow_threads(|| {
-                let cell_id = self.inner.parse_coordinate(target, row, col)?;
-                self.inner.precedents_of(&cell_id, recursive)
+                let cell_id = inner.parse_coordinate(target, row, col)?;
+                inner.precedents_of(&cell_id, &options)
             })
             .map_err(|e| map_inspection_error(py, &e))?;
 
@@ -520,19 +780,23 @@ impl PyCompiledModel {
     }
 
     /// Traces direct or recursive downstream dependent cells for the target coordinate.
-    #[pyo3(signature = (target, row = None, col = None, recursive = false))]
+    #[pyo3(signature = (target, row = None, col = None, recursive = None, *, max_depth = None, format = "tree"))]
     pub fn dependents_of<'py>(
-        &self,
-        py: Python<'py>,
+        slf: PyRef<'py, Self>,
         target: &str,
         row: Option<&str>,
         col: Option<&str>,
-        recursive: bool,
+        recursive: Option<&Bound<'py, PyAny>>,
+        max_depth: Option<&Bound<'py, PyAny>>,
+        format: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let options = parse_trace_options(py, recursive, max_depth, format)?;
+        let inner = Arc::clone(&slf.inner);
         let tree = py
             .allow_threads(|| {
-                let cell_id = self.inner.parse_coordinate(target, row, col)?;
-                self.inner.dependents_of(&cell_id, recursive)
+                let cell_id = inner.parse_coordinate(target, row, col)?;
+                inner.dependents_of(&cell_id, &options)
             })
             .map_err(|e| map_inspection_error(py, &e))?;
 
@@ -556,7 +820,56 @@ impl PyRecomputedModel {
         Ok(PyRecomputedModel::new(recomputed))
     }
 
-    /// Returns all active runtime Excel domain errors in canonical sheet -> band -> lane -> table -> row -> col order.
+    /// Runs the unified model health check on this recomputed view and returns a `CheckReport`.
+    #[pyo3(signature = (*, input_tables = None))]
+    pub fn check<'py>(
+        &self,
+        py: Python<'py>,
+        input_tables: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let opts = parse_check_options(py, input_tables)?;
+        let report = py
+            .allow_threads(|| self.inner.check(&opts))
+            .map_err(|e| map_inspection_error(py, &e))?;
+        wrap_check_report(py, &report)
+    }
+
+    /// Queries structured model diagnostics on this recomputed view with optional filtering.
+    #[pyo3(signature = (*, codes = None, severity = None, sheets = None, tables = None, roots_only = false, input_tables = None))]
+    pub fn diagnostics<'py>(
+        slf: PyRef<'py, Self>,
+        codes: Option<&Bound<'py, PyAny>>,
+        severity: Option<&Bound<'py, PyAny>>,
+        sheets: Option<&Bound<'py, PyAny>>,
+        tables: Option<&Bound<'py, PyAny>>,
+        roots_only: bool,
+        input_tables: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let filter = parse_diagnostic_filter(
+            py,
+            RawDiagnosticFilterArgs {
+                codes,
+                severity,
+                sheets,
+                tables,
+                roots_only,
+                input_tables,
+            },
+        )?;
+        let inner = &slf.inner;
+        let res = py
+            .allow_threads(|| inner.diagnostics(&filter))
+            .map_err(|e| map_inspection_error(py, &e))?;
+        pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
+    }
+
+    /// Returns `True` iff this recomputed view contains at least one error-severity runtime error.
+    pub fn has_errors(&self, py: Python<'_>) -> bool {
+        py.allow_threads(|| self.inner.has_errors())
+    }
+
+    /// Returns all active runtime Excel domain errors sorted roots-first in canonical order.
     pub fn errors<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let res = py.allow_threads(|| self.inner.errors());
         pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))

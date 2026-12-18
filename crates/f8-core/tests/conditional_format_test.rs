@@ -1690,24 +1690,28 @@ fn test_scenario_6_determinism_inspection_invariance_and_values_only() {
             "inspect plain cell"
         )
     );
+    let recursive_opts = f8_core::compiler::DependencyTraceOptions {
+        recursive: Some(true),
+        ..Default::default()
+    };
     assert_eq!(
         must(
-            compiled_cf_1.precedents_of(&target_cell, true),
+            compiled_cf_1.precedents_of(&target_cell, &recursive_opts),
             "cf precedents"
         ),
         must(
-            compiled_plain.precedents_of(&target_cell, true),
+            compiled_plain.precedents_of(&target_cell, &recursive_opts),
             "plain precedents"
         )
     );
     let seed_cell = CellId::new("Perf", "rev", "y1");
     assert_eq!(
         must(
-            compiled_cf_1.dependents_of(&seed_cell, true),
+            compiled_cf_1.dependents_of(&seed_cell, &recursive_opts),
             "cf dependents"
         ),
         must(
-            compiled_plain.dependents_of(&seed_cell, true),
+            compiled_plain.dependents_of(&seed_cell, &recursive_opts),
             "plain dependents"
         )
     );

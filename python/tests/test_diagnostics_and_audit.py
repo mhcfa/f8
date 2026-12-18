@@ -1,0 +1,444 @@
+"""Comprehensive tests for Increment 1 diagnostics, audit fixes, and SDK parity."""
+
+from __future__ import annotations
+
+from operator import methodcaller
+from typing import cast
+
+import pytest
+from f8 import (
+    Band,
+    Cell,
+    CheckReport,
+    DependencyTraceFormat,
+    Diagnostic,
+    DiagnosticCode,
+    DiagnosticSeverity,
+    EmissionError,
+    InspectionError,
+    Lane,
+    Model,
+    ModelMarkdownDetail,
+    ModelView,
+    PrintSetup,
+    SpecificationError,
+    TableViewMode,
+)
+
+
+def test_scenario_1_ast_error_origin_tracing_and_ordering() -> None:
+    model = Model("OriginModel")
+    sheet = model.add_sheet("Main")
+    tbl = sheet.add_table("T", "Origin")
+    tbl.add_column("c1", header="C1")
+    tbl.add_row("err_div0", cells={"c1": Cell(expr="1 / 0")})
+    tbl.add_row("guarded_na", cells={"c1": Cell(expr="NA()")})
+    tbl.add_row("ret", cells={"c1": 42.0})
+    tbl.add_row("case_a", cells={"c1": Cell(expr='IF(TRUE, LN(-1), T["err_div0", @col])')})
+    tbl.add_row("case_b", cells={"c1": Cell(expr='IFERROR(T["err_div0", @col], 1) / 0')})
+    tbl.add_row(
+        "case_c",
+        cells={"c1": Cell(expr='COUNT(T["err_div0".."err_div0", @col]) + LN(-1)')},
+    )
+    tbl.add_row("case_d", cells={"c1": Cell(expr='(1 / 0) + T["guarded_na", @col]')})
+    tbl.add_row(
+        "case_e",
+        cells={
+            "c1": Cell(expr='XLOOKUP(999, T["err_div0".."err_div0", @col], T["ret".."ret", @col])')
+        },
+    )
+    tbl.add_row("case_f", cells={"c1": Cell(expr='T["err_div0", @col] + 5')})
+
+    compiled = model.compile()
+    diags: list[Diagnostic] = compiled.diagnostics(codes=["RUNTIME_ERROR"])
+    by_row = {d["coordinate"]["row"]: d for d in diags if d["coordinate"] is not None}
+
+    for row in ("err_div0", "case_a", "case_b", "case_c", "case_d", "case_e"):
+        assert by_row[row]["origin"] == "root"
+        assert by_row[row]["root_causes"] == []
+        assert by_row[row]["severity"] == "error"
+
+    assert by_row["case_f"]["origin"] == "propagated"
+    assert by_row["case_f"]["root_causes"] == [{"table": "T", "row": "err_div0", "col": "c1"}]
+
+    assert by_row["guarded_na"]["severity"] == "warning"
+    assert by_row["guarded_na"]["is_explicit_na"] is True
+
+    # diagnostics(): error roots -> error propagated -> warning NA()
+    assert diags[-1]["coordinate"] == {"table": "T", "row": "guarded_na", "col": "c1"}
+    prop_idx = next(i for i, d in enumerate(diags) if d["origin"] == "propagated")
+    assert all(d["origin"] == "root" and d["severity"] == "error" for d in diags[:prop_idx])
+
+    # errors(): all roots (error roots then warning roots) -> propagated cascades
+    errs = compiled.errors()
+    err_prop_idx = next(i for i, e in enumerate(errs) if e["origin"] == "propagated")
+    assert all(e["origin"] == "root" for e in errs[:err_prop_idx])
+    assert errs[err_prop_idx - 1]["coordinate"]["row"] == "guarded_na"
+
+
+def test_scenario_2_explicit_na_severity_escalation_and_strict_emission() -> None:
+    def build(with_avg: bool) -> Model:
+        m = Model("NaModel")
+        s = m.add_sheet("Main")
+        t = s.add_table("Val", "Valuation")
+        t.add_column("c1", header="C1")
+        t.add_row("ev", cells={"c1": 100.0})
+        t.add_row("ebitda", cells={"c1": -5.0})
+        t.add_row(
+            "mult",
+            cells={
+                "c1": Cell(
+                    expr='IF(Val["ebitda", @col] > 0, Val["ev", @col] / Val["ebitda", @col], NA())'
+                )
+            },
+        )
+        t.add_row("trapped", cells={"c1": Cell(expr='IFERROR(Val["mult", @col], 0)')})
+        if with_avg:
+            t.add_row("avg_m", cells={"c1": Cell(expr='AVERAGE(Val["mult".."mult", @col])')})
+        return m
+
+    m1 = build(False).compile()
+    r1 = m1.check()
+    assert isinstance(r1, CheckReport)
+    assert r1.status == "warnings"
+    assert r1.error_count == 0
+    assert r1.root_error_count == 0
+    assert r1.warning_count == 1
+    assert not m1.has_errors()
+    assert m1.emit_workbook({"strict": True})[:2] == b"PK"
+
+    m2 = build(True).compile()
+    r2 = m2.check()
+    assert r2.status == "errors"
+    assert r2.error_count == 2
+    assert r2.root_error_count == 1
+    assert r2.warning_count == 0
+    assert m2.has_errors()
+    roots = m2.diagnostics(severity="error", roots_only=True)
+    assert len(roots) == 1
+    assert roots[0]["coordinate"] == {"table": "Val", "row": "mult", "col": "c1"}
+    assert roots[0]["is_explicit_na"] is True
+    with pytest.raises(EmissionError) as exc_info:
+        m2.emit_workbook({"strict": True})
+    assert "2 runtime error(s)" in str(exc_info.value)
+    assert "1 root(s)" in str(exc_info.value)
+
+
+def test_scenario_3_bounded_check_report_immutability_equality_and_markdown() -> None:
+    model = Model("TriageModel")
+    s_err = model.add_sheet("Errors")
+    t_err = s_err.add_table("Errs", "Cascades")
+    for c in ("r", "p1", "p2", "p3"):
+        t_err.add_column(c, header=c.upper())
+    for i in range(1, 11):
+        t_err.add_row(
+            f"row_{i:02d}",
+            cells={
+                "r": Cell(expr="1 / 0"),
+                "p1": Cell(expr='Errs[@row, "r"] + 1'),
+                "p2": Cell(expr='Errs[@row, "p1"] + 1'),
+                "p3": Cell(expr='Errs[@row, "p2"] + 1'),
+            },
+        )
+
+    s_wide = model.add_sheet(
+        "WidePrint",
+        print=PrintSetup(paper_size="letter", orientation="portrait", fit="fit_width"),
+    )
+    t_wide = s_wide.add_table("Wide", "Wide")
+    for c in range(1, 21):
+        t_wide.add_column(f"c{c}", header=f"Col{c}")
+    t_wide.add_row("r1", cells={f"c{c}": float(c) for c in range(1, 21)})
+
+    compiled = model.compile()
+    report = compiled.check()
+    report2 = compiled.check()
+
+    assert report == report2
+    assert report != "not a report"
+    assert "CheckReport(status='errors'" in repr(report)
+
+    assert report.status == "errors"
+    assert report.error_count == 40
+    assert report.root_error_count == 10
+    assert report.warning_count >= 1
+
+    rt_item = next(
+        item
+        for item in report.items
+        if item["code"] == "RUNTIME_ERROR" and item["severity"] == "error"
+    )
+    assert rt_item["count"] == 40
+    assert rt_item["root_count"] == 10
+    assert len(rt_item["affected_targets"]) == 5
+    assert rt_item["truncated_count"] == 5
+    assert rt_item["next_action"] == {
+        "kind": "diagnostics",
+        "codes": ["RUNTIME_ERROR"],
+        "severity": "error",
+        "roots_only": True,
+        "sheets": [],
+        "tables": [],
+    }
+
+    # Immutability & defensive copy guarantees
+    attr_name = "status"
+    with pytest.raises(AttributeError):
+        setattr(report, attr_name, "clean")
+    with pytest.raises(AttributeError):
+        delattr(report, attr_name)
+    mutated_items = report.items
+    mutated_items.clear()
+    assert len(report.items) >= 2
+    mutated_dict = report.to_dict()
+    mutated_dict["items"].clear()
+    assert len(report.to_dict()["items"]) >= 2
+
+    md = report.to_markdown()
+    assert methodcaller("_repr_markdown_")(report) == md
+    assert 'model.diagnostics(codes=["RUNTIME_ERROR"], severity="error", roots_only=True)' in md
+    assert 'model.to_markdown("layout", sheets=["WidePrint"])' in md
+    assert "(+5 more)" in md
+
+
+def test_scenario_4_and_5_recomputed_symmetry_model_view_and_strict_emission() -> None:
+    model = Model("RecompSym")
+    sheet = model.add_sheet(
+        "Main",
+        print=PrintSetup(paper_size="letter", orientation="portrait", fit="fit_width"),
+    )
+    tbl = sheet.add_table("Calc", "Calc")
+    for c in range(1, 21):
+        tbl.add_column(f"c{c}", header=f"C{c}")
+    tbl.add_row("num", cells={f"c{c}": 100.0 for c in range(1, 21)})
+    tbl.add_row("den", cells={f"c{c}": 4.0 for c in range(1, 21)})
+    tbl.add_row("rat", expr='Calc["num", @col] / Calc["den", @col]')
+    tbl.add_row("dbl", expr='Calc["rat", @col] * 2')
+
+    compiled = model.compile()
+    assert isinstance(compiled, ModelView)
+    assert not compiled.has_errors()
+    base_report = compiled.check()
+    assert base_report.status == "warnings"
+
+    noop = compiled.recompute({})
+    assert isinstance(noop, ModelView)
+    assert noop.check() == base_report
+    assert not noop.has_errors()
+
+    div0 = compiled.recompute({("Calc", "den", "c1"): 0.0})
+    assert div0.has_errors()
+    div0_report = div0.check()
+    assert div0_report.status == "errors"
+    assert div0_report.error_count == 2
+    assert div0_report.root_error_count == 1
+    assert div0_report.warning_count == base_report.warning_count
+    assert not compiled.has_errors()
+    assert compiled.check() == base_report
+
+
+def test_scenario_6_layout_diagnostics_and_layout_markdown() -> None:
+    model = Model("LayoutCalib")
+    # Subtitle overflow vs clean spill & header clip on grid
+    s_sub = model.add_sheet("Subs")
+    t_clip = s_sub.add_table("SubClip", "SubClip", subtitle="A" * 30)
+    t_clip.add_column("c1", header="C1")
+    t_clip.add_column("c2", header="C2")
+    t_clip.add_row("r1", cells={"c1": 1.0, "c2": 2.0})
+
+    t_right = s_sub.add_table("SubRight", "SubRight")
+    t_right.add_column("c1", header="C1")
+    t_right.add_row("r1", cells={"c1": 1.0})
+
+    t_clean = s_sub.add_table("SubClean", "SubClean", subtitle="B" * 20)
+    t_clean.add_column("c1", header="C1")
+    t_clean.add_row("r1", cells={"c1": 1.0})
+
+    s_sub.set_bands([Band([Lane([t_clip]), Lane([t_right])]), t_clean])
+
+    s_grid = model.add_sheet("Grid", layout="grid", col_width=12.0)
+    t_grid = s_grid.add_table("GridInf", "Grid")
+    t_grid.add_column("item", role="descriptor", header="Item")
+    t_grid.add_column("m1", group="Very Long Group Banner Label", header="M1")
+    t_grid.add_row("r_txt", cells={"item": "A", "m1": "Twenty Five Char Text Val"})
+
+    compiled = model.compile()
+    sub_diags = compiled.diagnostics(codes=["SUBTITLE_OVERFLOW"])
+    assert [d["table"] for d in sub_diags] == ["SubClip"]
+    hdr_diags = compiled.diagnostics(codes=["HEADER_CLIP"])
+    assert [d["table"] for d in hdr_diags] == ["GridInf"]
+    inf_diags = compiled.diagnostics(codes=["GRID_MEASURE_TEXT_INFLATION"])
+    assert [d["coordinate"] for d in inf_diags] == [
+        {"table": "GridInf", "row": "r_txt", "col": "m1"}
+    ]
+    md_layout = compiled.to_markdown("layout")
+    assert "## Diagnostics" in md_layout
+    assert "SUBTITLE_OVERFLOW" in md_layout
+    assert "GRID_MEASURE_TEXT_INFLATION" in md_layout
+
+
+def test_scenario_7_formula_complexity_vector_overrides_and_unreferenced_inputs() -> None:
+    model = Model("LintPy")
+    s = model.add_sheet("Main")
+    fc = s.add_table("FC", "FC")
+    fc.add_column("c1", header="C1")
+    for i in range(1, 51):
+        fc.add_row(f"r{i}", cells={"c1": float(i)})
+    fc.add_row("sum50", cells={"c1": Cell(expr='SUM(FC["r1".."r50", @col])')})
+    chain = " + ".join(f'FC["r{i}", @col]' for i in range(1, 22))
+    fc.add_row("chain21", cells={"c1": Cell(expr=chain)})
+
+    vo = s.add_table("VO", "VO")
+    vo.add_column("m1", header="M1")
+    vo.add_column("m2", header="M2")
+    vo.add_column("m3", header="M3")
+    vo.add_row("flf", expr="10", cells={"m2": 99.0})
+    vo.add_row("f0d_l_finh", expr="10", cells={"m1": Cell(expr="1 + 1"), "m2": 88.0})
+    vo.add_row(
+        "all_overridden",
+        expr="10",
+        cells={"m1": Cell(expr="1 + 1"), "m2": 77.0, "m3": Cell(expr="3 + 3")},
+    )
+    vo.add_row("lff", expr="10", cells={"m1": 99.0})
+    vo.add_row("fnullf", expr="10", cells={"m2": None})
+
+    inp = s.add_table("Inputs", "Inputs")
+    inp.add_column("v", header="V")
+    inp.add_row("used", cells={"v": 10.0})
+    inp.add_row("unused", cells={"v": 20.0})
+
+    disp = s.add_table("Display", "Display")
+    disp.add_column("v", header="V")
+    disp.add_row("out", cells={"v": Cell(expr='Inputs["used", "v"] * 2')})
+    disp.add_row("disp_lit", cells={"v": 5.0})
+
+    compiled = model.compile()
+    assert [d["coordinate"] for d in compiled.diagnostics(codes=["FORMULA_COMPLEXITY"])] == [
+        {"table": "FC", "row": "chain21", "col": "c1"}
+    ]
+    assert [d["coordinate"] for d in compiled.diagnostics(codes=["VECTOR_LITERAL_OVERRIDE"])] == [
+        {"table": "VO", "row": "flf", "col": "m2"},
+        {"table": "VO", "row": "f0d_l_finh", "col": "m2"},
+    ]
+    assert compiled.diagnostics(codes=["UNREFERENCED_INPUT"]) == []
+    assert compiled.unreferenced_inputs(tables=["Inputs"]) == [
+        {"table": "Inputs", "row": "unused", "col": "v"}
+    ]
+    rep = compiled.check(input_tables=["Inputs"])
+    unref_item = next(item for item in rep.items if item["code"] == "UNREFERENCED_INPUT")
+    assert unref_item["count"] == 1
+    assert unref_item["next_action"] == {"kind": "unreferenced_inputs", "tables": ["Inputs"]}
+
+
+def test_scenario_8_summary_disjoint_counts_and_notes() -> None:
+    model = Model("SumNotes")
+    s = model.add_sheet("Main")
+    t = s.add_table("T", "Summary")
+    t.add_column("desc", role="descriptor", header="Desc")
+    t.add_column("m1", header="M1")
+    t.add_column("m2", header="M2")
+    t.add_section_header("Sec", note="Section note")
+    t.add_row("r1", cells={"desc": "Label", "m1": 10.0, "m2": "Txt"})
+    t.add_row("r2", cells={"desc": None, "m1": True, "m2": None})
+    t.add_row(
+        "r3",
+        cells={
+            "desc": Cell(expr='"Dyn"'),
+            "m1": Cell(expr='T["r1", "m1"] * 2', note="Cell note"),
+            "m2": Cell(expr="1 / 0"),
+        },
+    )
+
+    compiled = model.compile()
+    summary = compiled.summary()
+    assert summary["total_cells"] == 9
+    assert summary["total_measure_inputs"] == 3
+    assert summary["total_formula_cells"] == 3
+    assert summary["total_descriptor_cells"] == 1
+    assert summary["total_empty_cells"] == 2
+    assert summary["error_count"] == 1
+    assert summary["root_error_count"] == 1
+    assert summary["warning_count"] == 0
+    assert summary["diagnostics_by_code"] == {"RUNTIME_ERROR": 1}
+
+    inspected = compiled.inspect_table("T")
+    assert inspected["rows"][0]["note"] == "Section note"
+    assert inspected["rows"][1]["note"] is None
+    assert inspected["cells"]['T["r3", "m1"]']["note"] == "Cell note"
+    assert inspected["cells"]['T["r3", "m2"]']["note"] is None
+
+
+def test_scenario_9_and_10_dependency_tree_and_strict_python_validation() -> None:
+    model = Model("DagPy")
+    s = model.add_sheet("Main")
+    t = s.add_table("Dag", "Dag")
+    t.add_column("v", header="V")
+    t.add_row("a", cells={"v": 10.0})
+    t.add_row("b", cells={"v": Cell(expr='Dag["a", "v"] + 1')})
+    t.add_row("c", cells={"v": Cell(expr='Dag["a", "v"] + 2')})
+    t.add_row("d", cells={"v": Cell(expr='Dag["b", "v"] + Dag["c", "v"]')})
+    t.add_row("e", cells={"v": Cell(expr='Dag["d", "v"] * 2')})
+
+    compiled = model.compile()
+
+    # True full-DAG transitive_count even with recursive=False
+    e_direct = compiled.precedents_of("Dag", "e", "v", recursive=False)
+    assert e_direct["transitive_count"] == 4
+    assert e_direct["nodes"][0]["depth"] == 1
+    assert e_direct["nodes"][0]["truncation"] == "max_depth"
+    assert e_direct["nodes"][0]["formula_expr"] == 'Dag["b", "v"] + Dag["c", "v"]'
+
+    # Repeated leaf `a` reports none then already_expanded
+    d_rec = compiled.precedents_of("Dag", "d", "v", recursive=True)
+    assert d_rec["transitive_count"] == 3
+    assert d_rec["nodes"][0]["children"][0]["truncation"] == "none"
+    assert d_rec["nodes"][1]["children"][0]["truncation"] == "already_expanded"
+
+    # Flat BFS mode with max_depth=2
+    flat = compiled.precedents_of("Dag", "e", "v", max_depth=2, format="flat")
+    assert flat["transitive_count"] == 4
+    assert [(n["cell_id"]["row"], n["depth"], n["truncation"]) for n in flat["nodes"]] == [
+        ("d", 1, "none"),
+        ("b", 2, "max_depth"),
+        ("c", 2, "max_depth"),
+    ]
+    assert all(n["children"] == [] for n in flat["nodes"])
+
+    # Strict option validation: bool on max_depth, 0, negative, float, invalid format, conflict
+    for bad_depth in (True, False, 0, -1, 1.5, "2"):
+        with pytest.raises(SpecificationError):
+            compiled.precedents_of("Dag", "e", "v", max_depth=cast(int, bad_depth))
+    with pytest.raises(SpecificationError):
+        compiled.precedents_of("Dag", "e", "v", recursive=False, max_depth=2)
+    with pytest.raises(SpecificationError):
+        compiled.precedents_of("Dag", "e", "v", format=cast(DependencyTraceFormat, "graph"))
+
+    # Filter validation: unknown sheet/table -> InspectionError; bad enum/str -> SpecificationError
+    with pytest.raises(InspectionError):
+        compiled.diagnostics(sheets=["MissingSheet"])
+    with pytest.raises(InspectionError):
+        compiled.diagnostics(tables=["MissingTable"])
+    with pytest.raises(InspectionError):
+        compiled.check(input_tables=["MissingTable"])
+    with pytest.raises(InspectionError):
+        compiled.unreferenced_inputs(sheets=["MissingSheet"])
+    with pytest.raises(InspectionError):
+        compiled.unreferenced_inputs(tables=["MissingTable"])
+
+    with pytest.raises(SpecificationError):
+        compiled.diagnostics(codes=cast(list[DiagnosticCode], ["BAD_CODE"]))
+    with pytest.raises(SpecificationError):
+        compiled.diagnostics(codes=cast(list[DiagnosticCode], "RUNTIME_ERROR"))
+    with pytest.raises(SpecificationError):
+        compiled.diagnostics(tables=cast(list[str], "Dag"))
+    with pytest.raises(SpecificationError):
+        compiled.diagnostics(severity=cast(DiagnosticSeverity, "fatal"))
+
+    # Existing Python conventions on to_markdown and TableAuditor stay intact
+    with pytest.raises(ValueError):
+        compiled.to_markdown(cast(ModelMarkdownDetail, "bad_mode"))
+    auditor = compiled.table("Dag")
+    with pytest.raises(KeyError):
+        auditor.value("missing_row", "v")
+    with pytest.raises(ValueError):
+        auditor.to_markdown(cast(TableViewMode, "bad_view"))

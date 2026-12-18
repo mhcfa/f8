@@ -1,24 +1,32 @@
 //! Pass 1–6a unified compilation artifact and in-memory inspection facade.
 
+pub mod diagnostics;
 pub mod error;
+pub(crate) mod layout_metrics;
 pub mod markdown;
 pub mod model;
 pub mod recompute;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use indexmap::IndexMap;
 
+pub use diagnostics::{
+    ActionSyntax, CheckItem, CheckOptions, CheckReport, CheckStatus, Diagnostic, DiagnosticCode,
+    DiagnosticFilter, DiagnosticSeverity, FORMULA_COMPLEXITY_MAX_REFS,
+    FORMULA_COMPLEXITY_MAX_UTF16, MAX_CHECK_TARGETS, NextAction, RuntimeErrorOrigin,
+};
 pub use error::InspectionError;
 pub use model::{
     CellError, CellInspection, CellNeighborInspection, ColumnInspection, DependencyNode,
-    DependencyTree, ModelMarkdownDetail, ModelMarkdownOptions, ModelSummary, RowInspection,
-    SheetCellInspection, SheetCellKind, SheetInspection, SheetRowInspection, SheetSummary,
-    TableCellInfo, TableInspection, TableSummary,
+    DependencyTraceFormat, DependencyTraceOptions, DependencyTree, DependencyTruncation,
+    ModelMarkdownDetail, ModelMarkdownOptions, ModelSummary, RowInspection, SheetCellInspection,
+    SheetCellKind, SheetInspection, SheetRowInspection, SheetSummary, TableCellInfo,
+    TableInspection, TableSummary,
 };
 pub use recompute::RecomputedModel;
 
-use crate::compiler::emission::{EmissionOptions, WorkbookEmitter};
+use crate::compiler::emission::{EmissionError, EmissionOptions, WorkbookEmitter};
 use crate::compiler::error::CompilerError;
 use crate::compiler::eval::{EvaluatedModel, ValueLookup};
 use crate::compiler::graph::DependencyGraph;
@@ -33,7 +41,9 @@ use crate::compiler::lowering::address::format_sheet_address;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle};
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 use crate::model::manifest::ProjectManifest;
-use crate::model::table::{ColumnSpec, RowSpec, TableSpec, is_valid_table_id};
+use crate::model::table::{
+    AxisRole, ColumnSpec, RowSpec, TableSpec, ValueLiteral, is_valid_table_id,
+};
 use crate::model::theme::Theme;
 use crate::value::{CellValue, format_cell_value_with_unit};
 
@@ -64,8 +74,20 @@ impl CompiledModel {
     /// Directly emits an OpenXML `.xlsx` workbook byte buffer from the compiled model.
     ///
     /// # Errors
-    /// Returns [`CompilerError`] if workbook emission fails.
+    /// Returns [`CompilerError`] if `options.strict` is `true` and error-severity runtime errors
+    /// exist ([`EmissionError::StrictCheckFailed`]), or if workbook emission fails.
     pub fn emit_workbook(&self, options: &EmissionOptions) -> Result<Vec<u8>, CompilerError> {
+        if options.strict
+            && let Some((error_count, root_error_count, sample_roots)) =
+                diagnostics::strict_check_failure_summary(self)
+        {
+            return Err(CompilerError::Emission(EmissionError::StrictCheckFailed {
+                error_count,
+                root_error_count,
+                sample_roots,
+            }));
+        }
+
         let tables_vec: Vec<TableSpec> = self.tables.values().cloned().collect();
         let buffer = WorkbookEmitter::emit_to_buffer(
             &self.manifest,
@@ -80,14 +102,66 @@ impl CompiledModel {
         Ok(buffer)
     }
 
-    /// Returns a high-level summary of the model, sheets, tables, and cell driver/formula counts.
+    /// Runs a bounded health-check triage across runtime errors, layout/print checks,
+    /// AST formula checks, and optional unreferenced input checks.
+    ///
+    /// # Errors
+    /// Returns [`InspectionError::TableNotFound`] if any table in `options.input_tables` does not exist.
+    pub fn check(&self, options: &CheckOptions) -> Result<CheckReport, InspectionError> {
+        diagnostics::check_with(self, ValueLookup::Full(self.evaluated.values()), options)
+    }
+
+    /// Queries structured diagnostic records across the model with optional filters.
+    ///
+    /// # Errors
+    /// Returns [`InspectionError::SheetNotFound`] if any sheet in `filter.sheets` does not exist,
+    /// or [`InspectionError::TableNotFound`] if any table in `filter.tables` or `filter.input_tables`
+    /// does not exist.
+    pub fn diagnostics(
+        &self,
+        filter: &DiagnosticFilter,
+    ) -> Result<Vec<Diagnostic>, InspectionError> {
+        diagnostics::diagnostics_with(self, ValueLookup::Full(self.evaluated.values()), filter)
+    }
+
+    /// Fast-path check returning `true` iff any error-severity runtime error exists in the model.
+    #[must_use]
+    pub fn has_errors(&self) -> bool {
+        diagnostics::has_errors_with(self, ValueLookup::Full(self.evaluated.values()))
+    }
+
+    /// Returns all non-null measure literal cells with zero downstream formula dependents
+    /// across the selected sheets/tables in canonical `sheet -> band -> lane -> table -> row -> col` order.
+    ///
+    /// # Errors
+    /// Returns [`InspectionError::SheetNotFound`] if any sheet in `sheets` does not exist, or
+    /// [`InspectionError::TableNotFound`] if any table in `tables` does not exist.
+    pub fn unreferenced_inputs(
+        &self,
+        sheets: Option<&[SheetId]>,
+        tables: Option<&[TableId]>,
+    ) -> Result<Vec<CellId>, InspectionError> {
+        diagnostics::unreferenced_inputs(self, sheets, tables)
+    }
+
+    /// Returns a high-level summary of the model, sheets, tables, disjoint cell counts, and diagnostic rollups.
     #[must_use]
     pub fn summary(&self) -> ModelSummary {
+        let base_diagnostics = diagnostics::collect_base_diagnostics(self);
+        self.summary_with_diagnostics(&base_diagnostics)
+    }
+
+    pub(super) fn summary_with_diagnostics(
+        &self,
+        base_diagnostics: &[diagnostics::Diagnostic],
+    ) -> ModelSummary {
         let mut sheets = Vec::with_capacity(self.manifest.sheets.len());
         let mut total_tables = 0;
         let mut total_cells = 0;
-        let mut total_drivers = 0;
-        let mut total_formulas = 0;
+        let mut total_measure_inputs = 0;
+        let mut total_formula_cells = 0;
+        let mut total_descriptor_cells = 0;
+        let mut total_empty_cells = 0;
 
         for sheet_spec in &self.manifest.sheets {
             let sheet_id = SheetId::from(sheet_spec.name.as_str());
@@ -99,28 +173,69 @@ impl CompiledModel {
                     continue;
                 };
                 let mut cell_count = 0;
-                let mut driver_count = 0;
-                let mut formula_count = 0;
+                let mut measure_inputs = 0;
+                let mut formula_cells = 0;
+                let mut descriptor_cells = 0;
+                let mut empty_cells = 0;
 
                 for col in &table_spec.columns {
-                    let Some(col_id) = col.id() else { continue };
+                    let ColumnSpec::Data(col_data) = col else {
+                        continue;
+                    };
                     for row in &table_spec.rows {
-                        let Some(row_id) = row.id() else { continue };
-                        let cell_id =
-                            CellId::new(table_spec.id.clone(), row_id.clone(), col_id.clone());
+                        let RowSpec::Data(row_data) = row else {
+                            continue;
+                        };
+                        let cell_id = CellId::new(
+                            table_spec.id.clone(),
+                            row_data.id.clone(),
+                            col_data.id.clone(),
+                        );
                         if let Some(cell_node) = self.grid.get(&cell_id) {
                             cell_count += 1;
-                            match cell_node.payload {
-                                CellPayload::Literal(_) => driver_count += 1,
-                                CellPayload::Formula(_) => formula_count += 1,
+                            match (&cell_node.payload, col_data.role) {
+                                (
+                                    CellPayload::Formula(_),
+                                    AxisRole::Measure | AxisRole::Descriptor,
+                                ) => {
+                                    formula_cells += 1;
+                                }
+                                (
+                                    CellPayload::Literal(ValueLiteral::Null),
+                                    AxisRole::Measure | AxisRole::Descriptor,
+                                ) => {
+                                    empty_cells += 1;
+                                }
+                                (
+                                    CellPayload::Literal(
+                                        ValueLiteral::Number(_)
+                                        | ValueLiteral::String(_)
+                                        | ValueLiteral::Boolean(_),
+                                    ),
+                                    AxisRole::Descriptor,
+                                ) => {
+                                    descriptor_cells += 1;
+                                }
+                                (
+                                    CellPayload::Literal(
+                                        ValueLiteral::Number(_)
+                                        | ValueLiteral::String(_)
+                                        | ValueLiteral::Boolean(_),
+                                    ),
+                                    AxisRole::Measure,
+                                ) => {
+                                    measure_inputs += 1;
+                                }
                             }
                         }
                     }
                 }
 
                 sheet_cells += cell_count;
-                total_drivers += driver_count;
-                total_formulas += formula_count;
+                total_measure_inputs += measure_inputs;
+                total_formula_cells += formula_cells;
+                total_descriptor_cells += descriptor_cells;
+                total_empty_cells += empty_cells;
 
                 sheet_tables.push(TableSummary {
                     id: table_spec.id.clone(),
@@ -128,8 +243,10 @@ impl CompiledModel {
                     row_count: table_spec.rows.len(),
                     col_count: table_spec.columns.len(),
                     cell_count,
-                    driver_count,
-                    formula_count,
+                    measure_inputs,
+                    formula_cells,
+                    descriptor_cells,
+                    empty_cells,
                 });
             }
 
@@ -143,6 +260,9 @@ impl CompiledModel {
             });
         }
 
+        let (error_count, root_error_count, warning_count, diagnostics_by_code) =
+            diagnostics::summary_rollups_from_diagnostics(base_diagnostics);
+
         ModelSummary {
             model_name: self.manifest.model_name.clone(),
             theme_name: self.theme.name.clone(),
@@ -150,80 +270,27 @@ impl CompiledModel {
             total_sheets: self.manifest.sheets.len(),
             total_tables,
             total_cells,
-            total_drivers,
-            total_formulas,
+            total_measure_inputs,
+            total_formula_cells,
+            total_descriptor_cells,
+            total_empty_cells,
+            error_count,
+            root_error_count,
+            warning_count,
+            diagnostics_by_code,
         }
     }
 
-    /// Returns all runtime Excel domain errors discovered across the workbook in deterministic
-    /// canonical sheet -> band -> lane -> table -> row -> column order.
+    /// Returns all runtime Excel domain errors discovered across the workbook sorted roots-first
+    /// (`Error`-severity roots before unpropagated `NA()` roots, then propagated cascades),
+    /// breaking ties by canonical `sheet -> band -> lane -> table -> row -> column` position.
     #[must_use]
     pub fn errors(&self) -> Vec<CellError> {
         self.errors_with(ValueLookup::Full(self.evaluated.values()))
     }
 
     pub(super) fn errors_with(&self, values: ValueLookup<'_>) -> Vec<CellError> {
-        let mut results = Vec::new();
-
-        for sheet_spec in &self.manifest.sheets {
-            let sheet_id = SheetId::from(sheet_spec.name.as_str());
-            for table_id in sheet_spec.table_ids() {
-                let Some(table_spec) = self.tables.get(table_id) else {
-                    continue;
-                };
-                for row in &table_spec.rows {
-                    let data_row = match row {
-                        RowSpec::Data(d) => d,
-                        RowSpec::SectionHeader(_) | RowSpec::Gutter => continue,
-                    };
-                    for col in &table_spec.columns {
-                        let data_col = match col {
-                            ColumnSpec::Data(d) => d,
-                            ColumnSpec::Gutter => continue,
-                        };
-                        let cell_id = CellId::new(
-                            table_spec.id.clone(),
-                            data_row.id.clone(),
-                            data_col.id.clone(),
-                        );
-                        let error = match values.get(&cell_id) {
-                            Some(CellValue::Error(err)) => *err,
-                            Some(
-                                CellValue::Number(_)
-                                | CellValue::Text(_)
-                                | CellValue::Boolean(_)
-                                | CellValue::Empty,
-                            )
-                            | None => continue,
-                        };
-                        let physical_address = self
-                            .layout_map
-                            .get_cell(&cell_id)
-                            .map(|coord| format_sheet_address(&coord.sheet, &coord.a1))
-                            .unwrap_or_default();
-                        let formula_expr =
-                            self.grid
-                                .get(&cell_id)
-                                .and_then(|node| match &node.payload {
-                                    CellPayload::Formula(expr) => Some(expr.to_string()),
-                                    CellPayload::Literal(_) => None,
-                                });
-                        let excel_formula = self.lowered_map.get(&cell_id).map(ToString::to_string);
-
-                        results.push(CellError {
-                            coordinate: cell_id,
-                            sheet: sheet_id.clone(),
-                            physical_address,
-                            error,
-                            formula_expr,
-                            excel_formula,
-                        });
-                    }
-                }
-            }
-        }
-
-        results
+        diagnostics::errors_with(self, values)
     }
 
     /// Returns the topologically evaluated runtime value for an individual cell.
@@ -354,7 +421,7 @@ impl CompiledModel {
             .dependencies_of(&cell_id)
             .into_iter()
             .map(|dep| {
-                let (sheet_address, value, formatted_value, _) =
+                let (sheet_address, value, formatted_value, _, _) =
                     self.get_node_display_metadata(dep);
                 CellNeighborInspection {
                     cell_id: dep.clone(),
@@ -369,7 +436,7 @@ impl CompiledModel {
             .dependents_of(&cell_id)
             .into_iter()
             .map(|dep| {
-                let (sheet_address, value, formatted_value, _) =
+                let (sheet_address, value, formatted_value, _, _) =
                     self.get_node_display_metadata(dep);
                 CellNeighborInspection {
                     cell_id: dep.clone(),
@@ -456,6 +523,7 @@ impl CompiledModel {
                         indent,
                         style: Some(d.style.unwrap_or(SemanticStyle::Data)),
                         shade: d.shade.filter(|s| !s.is_none()),
+                        note: None,
                     }
                 }
                 crate::model::table::RowSpec::SectionHeader(s) => RowInspection {
@@ -466,6 +534,7 @@ impl CompiledModel {
                     indent: s.indent.unwrap_or(0),
                     style: None,
                     shade: None,
+                    note: s.note.clone(),
                 },
                 crate::model::table::RowSpec::Gutter => RowInspection {
                     id: None,
@@ -475,6 +544,7 @@ impl CompiledModel {
                     indent: 0,
                     style: None,
                     shade: None,
+                    note: None,
                 },
             })
             .collect();
@@ -529,6 +599,7 @@ impl CompiledModel {
                         format: cell_node.format,
                         decimals: cell_node.decimals,
                         currency: cell_node.currency,
+                        note: cell_node.note.clone(),
                     },
                 );
             }
@@ -1027,173 +1098,272 @@ impl CompiledModel {
         })
     }
 
-    /// Queries upstream calculation precedents for a cell, returning a direct or recursive calculation tree.
+    /// Queries upstream calculation precedents for a cell, returning a hierarchical tree or flat BFS trace.
     ///
     /// # Errors
-    /// Returns [`InspectionError::CellNotFound`] if the cell does not exist in the model grid.
+    /// Returns [`InspectionError::InvalidOption`] if `options` violate depth/recursive invariants,
+    /// or [`InspectionError::CellNotFound`] if the cell does not exist in the model grid.
     pub fn precedents_of(
         &self,
         cell: &CellId,
-        recursive: bool,
+        options: &DependencyTraceOptions,
     ) -> Result<DependencyTree, InspectionError> {
-        self.build_dependency_tree(cell, recursive, DependencyGraph::dependencies_of)
+        self.build_dependency_tree(cell, options, DependencyGraph::dependencies_of)
     }
 
-    /// Queries downstream blast-radius dependents for a cell, returning a direct or recursive impact tree.
+    /// Queries downstream blast-radius dependents for a cell, returning a hierarchical tree or flat BFS trace.
     ///
     /// # Errors
-    /// Returns [`InspectionError::CellNotFound`] if the cell does not exist in the model grid.
+    /// Returns [`InspectionError::InvalidOption`] if `options` violate depth/recursive invariants,
+    /// or [`InspectionError::CellNotFound`] if the cell does not exist in the model grid.
     pub fn dependents_of(
         &self,
         cell: &CellId,
-        recursive: bool,
+        options: &DependencyTraceOptions,
     ) -> Result<DependencyTree, InspectionError> {
-        self.build_dependency_tree(cell, recursive, DependencyGraph::dependents_of)
+        self.build_dependency_tree(cell, options, DependencyGraph::dependents_of)
     }
 
     fn build_dependency_tree<'a, F>(
         &'a self,
         cell: &CellId,
-        recursive: bool,
+        options: &DependencyTraceOptions,
         neighbors_fn: F,
     ) -> Result<DependencyTree, InspectionError>
     where
         F: Fn(&'a DependencyGraph, &CellId) -> Vec<&'a CellId>,
     {
-        struct TraversalFrame<'a> {
-            node: DependencyNode,
-            remaining_neighbors: std::vec::IntoIter<&'a CellId>,
+        if options.max_depth == Some(0) {
+            return Err(InspectionError::InvalidOption {
+                reason: "Invalid dependency trace option 'max_depth': expected a positive integer (>= 1)"
+                    .to_string(),
+            });
+        }
+        if options.recursive == Some(false) && options.max_depth.is_some_and(|d| d > 1) {
+            return Err(InspectionError::InvalidOption {
+                reason: "Conflicting dependency trace options: 'max_depth' > 1 cannot be combined with 'recursive: false'"
+                    .to_string(),
+            });
         }
 
         if !self.grid.contains(cell) {
             return Err(InspectionError::CellNotFound(cell.clone()));
         }
 
+        let depth_limit = match (options.recursive, options.max_depth) {
+            (Some(false), None | Some(_)) => Some(1),
+            (Some(true), limit) => limit,
+            (None, Some(limit)) => Some(limit),
+            (None, None) => Some(1),
+        };
+
         let direct = neighbors_fn(&self.graph, cell);
         let direct_count = direct.len();
 
-        if !recursive {
-            let nodes = direct
-                .into_iter()
-                .map(|dep| {
-                    let (sheet_address, value, formatted_value, excel_formula) =
-                        self.get_node_display_metadata(dep);
-                    DependencyNode {
-                        cell_id: dep.clone(),
+        // Compute true full-DAG transitive reachability (excluding `root`), independent of depth limit.
+        let mut full_reachable: HashSet<&'a CellId> = HashSet::new();
+        let mut full_queue: VecDeque<&'a CellId> = VecDeque::new();
+        for &dep in &direct {
+            if dep != cell && full_reachable.insert(dep) {
+                full_queue.push_back(dep);
+            }
+        }
+        while let Some(curr) = full_queue.pop_front() {
+            for next_dep in neighbors_fn(&self.graph, curr) {
+                if next_dep != cell && full_reachable.insert(next_dep) {
+                    full_queue.push_back(next_dep);
+                }
+            }
+        }
+        let transitive_count = full_reachable.len();
+
+        match options.format {
+            DependencyTraceFormat::Flat => {
+                let mut reached: IndexMap<&'a CellId, usize> = IndexMap::new();
+                let mut queue: VecDeque<(&'a CellId, usize)> = VecDeque::new();
+                for dep in direct {
+                    if dep != cell && !reached.contains_key(dep) {
+                        reached.insert(dep, 1);
+                        queue.push_back((dep, 1));
+                    }
+                }
+                while let Some((curr, depth)) = queue.pop_front() {
+                    if depth_limit.is_some_and(|limit| depth >= limit) {
+                        continue;
+                    }
+                    for next_dep in neighbors_fn(&self.graph, curr) {
+                        if next_dep != cell && !reached.contains_key(next_dep) {
+                            reached.insert(next_dep, depth + 1);
+                            queue.push_back((next_dep, depth + 1));
+                        }
+                    }
+                }
+
+                let mut nodes = Vec::with_capacity(reached.len());
+                for (&target, &depth) in &reached {
+                    let (sheet_address, value, formatted_value, formula_expr, excel_formula) =
+                        self.get_node_display_metadata(target);
+                    let truncation = if depth_limit.is_some_and(|limit| depth == limit)
+                        && neighbors_fn(&self.graph, target)
+                            .into_iter()
+                            .any(|n| n != cell && !reached.contains_key(n))
+                    {
+                        DependencyTruncation::MaxDepth
+                    } else {
+                        DependencyTruncation::None
+                    };
+                    nodes.push(DependencyNode {
+                        cell_id: target.clone(),
                         sheet_address,
                         value,
                         formatted_value,
+                        formula_expr,
                         excel_formula,
-                        is_pruned: false,
+                        depth,
+                        truncation,
                         children: Vec::new(),
-                    }
+                    });
+                }
+
+                Ok(DependencyTree {
+                    root: cell.clone(),
+                    direct_count,
+                    transitive_count,
+                    nodes,
                 })
-                .collect();
+            }
+            DependencyTraceFormat::Tree => {
+                struct TraversalFrame<'a> {
+                    node: DependencyNode,
+                    remaining_neighbors: std::vec::IntoIter<&'a CellId>,
+                }
 
-            return Ok(DependencyTree {
-                root: cell.clone(),
-                direct_count,
-                transitive_count: direct_count,
-                nodes,
-            });
-        }
+                let mut expanded: HashSet<CellId> = HashSet::new();
+                expanded.insert(cell.clone());
 
-        let mut all_visited = HashSet::new();
-        let mut expanded = HashSet::new();
-        expanded.insert(cell.clone());
+                let mut step_node = |target: &'a CellId,
+                                     depth: usize|
+                 -> (
+                    DependencyNode,
+                    Option<std::vec::IntoIter<&'a CellId>>,
+                ) {
+                    let (sheet_address, value, formatted_value, formula_expr, excel_formula) =
+                        self.get_node_display_metadata(target);
 
-        let mut step_node =
-            |target: &'a CellId| -> (DependencyNode, Option<std::vec::IntoIter<&'a CellId>>) {
-                all_visited.insert(target.clone());
-                let (sheet_address, value, formatted_value, excel_formula) =
-                    self.get_node_display_metadata(target);
-                let deps = neighbors_fn(&self.graph, target);
+                    if expanded.contains(target) {
+                        return (
+                            DependencyNode {
+                                cell_id: target.clone(),
+                                sheet_address,
+                                value,
+                                formatted_value,
+                                formula_expr,
+                                excel_formula,
+                                depth,
+                                truncation: DependencyTruncation::AlreadyExpanded,
+                                children: Vec::new(),
+                            },
+                            None,
+                        );
+                    }
 
-                if deps.is_empty() {
+                    let deps = neighbors_fn(&self.graph, target);
+                    if deps.is_empty() {
+                        expanded.insert(target.clone());
+                        return (
+                            DependencyNode {
+                                cell_id: target.clone(),
+                                sheet_address,
+                                value,
+                                formatted_value,
+                                formula_expr,
+                                excel_formula,
+                                depth,
+                                truncation: DependencyTruncation::None,
+                                children: Vec::new(),
+                            },
+                            None,
+                        );
+                    }
+
+                    if depth_limit.is_some_and(|limit| depth >= limit) {
+                        return (
+                            DependencyNode {
+                                cell_id: target.clone(),
+                                sheet_address,
+                                value,
+                                formatted_value,
+                                formula_expr,
+                                excel_formula,
+                                depth,
+                                truncation: DependencyTruncation::MaxDepth,
+                                children: Vec::new(),
+                            },
+                            None,
+                        );
+                    }
+
+                    expanded.insert(target.clone());
                     (
                         DependencyNode {
                             cell_id: target.clone(),
                             sheet_address,
                             value,
                             formatted_value,
+                            formula_expr,
                             excel_formula,
-                            is_pruned: false,
-                            children: Vec::new(),
-                        },
-                        None,
-                    )
-                } else if !expanded.insert(target.clone()) {
-                    (
-                        DependencyNode {
-                            cell_id: target.clone(),
-                            sheet_address,
-                            value,
-                            formatted_value,
-                            excel_formula,
-                            is_pruned: true,
-                            children: Vec::new(),
-                        },
-                        None,
-                    )
-                } else {
-                    (
-                        DependencyNode {
-                            cell_id: target.clone(),
-                            sheet_address,
-                            value,
-                            formatted_value,
-                            excel_formula,
-                            is_pruned: false,
+                            depth,
+                            truncation: DependencyTruncation::None,
                             children: Vec::with_capacity(deps.len()),
                         },
                         Some(deps.into_iter()),
                     )
-                }
-            };
+                };
 
-        let mut nodes = Vec::with_capacity(direct_count);
-        let mut stack: Vec<TraversalFrame<'a>> = Vec::new();
+                let mut nodes = Vec::with_capacity(direct_count);
+                let mut stack: Vec<TraversalFrame<'a>> = Vec::new();
 
-        for top_dep in direct {
-            let (top_node, maybe_iter) = step_node(top_dep);
-            let Some(remaining_neighbors) = maybe_iter else {
-                nodes.push(top_node);
-                continue;
-            };
+                for top_dep in direct {
+                    let (top_node, maybe_iter) = step_node(top_dep, 1);
+                    let Some(remaining_neighbors) = maybe_iter else {
+                        nodes.push(top_node);
+                        continue;
+                    };
 
-            stack.push(TraversalFrame {
-                node: top_node,
-                remaining_neighbors,
-            });
+                    stack.push(TraversalFrame {
+                        node: top_node,
+                        remaining_neighbors,
+                    });
 
-            while let Some(mut frame) = stack.pop() {
-                if let Some(next_dep) = frame.remaining_neighbors.next() {
-                    stack.push(frame);
-                    let (child_node, child_iter) = step_node(next_dep);
-                    if let Some(remaining_neighbors) = child_iter {
-                        stack.push(TraversalFrame {
-                            node: child_node,
-                            remaining_neighbors,
-                        });
-                    } else if let Some(parent) = stack.last_mut() {
-                        parent.node.children.push(child_node);
+                    while let Some(mut frame) = stack.pop() {
+                        if let Some(next_dep) = frame.remaining_neighbors.next() {
+                            let child_depth = frame.node.depth + 1;
+                            stack.push(frame);
+                            let (child_node, child_iter) = step_node(next_dep, child_depth);
+                            if let Some(remaining_neighbors) = child_iter {
+                                stack.push(TraversalFrame {
+                                    node: child_node,
+                                    remaining_neighbors,
+                                });
+                            } else if let Some(parent) = stack.last_mut() {
+                                parent.node.children.push(child_node);
+                            }
+                        } else if let Some(parent) = stack.last_mut() {
+                            parent.node.children.push(frame.node);
+                        } else {
+                            nodes.push(frame.node);
+                        }
                     }
-                } else if let Some(parent) = stack.last_mut() {
-                    parent.node.children.push(frame.node);
-                } else {
-                    nodes.push(frame.node);
                 }
+
+                Ok(DependencyTree {
+                    root: cell.clone(),
+                    direct_count,
+                    transitive_count,
+                    nodes,
+                })
             }
         }
-
-        let transitive_count = all_visited.len();
-
-        Ok(DependencyTree {
-            root: cell.clone(),
-            direct_count,
-            transitive_count,
-            nodes,
-        })
     }
 
     pub(super) fn row_max_indent(&self, table: &TableSpec, row_id: &RowId) -> u8 {
@@ -1235,7 +1405,13 @@ impl CompiledModel {
     fn get_node_display_metadata(
         &self,
         cell_id: &CellId,
-    ) -> (String, Option<CellValue>, Option<String>, Option<String>) {
+    ) -> (
+        String,
+        Option<CellValue>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) {
         let sheet_address = self
             .layout_map
             .get_cell(cell_id)
@@ -1250,8 +1426,18 @@ impl CompiledModel {
                 .unwrap_or((None, None, None));
             self.format_value(v, format, decimals, currency)
         });
+        let formula_expr = self.grid.get(cell_id).and_then(|node| match &node.payload {
+            CellPayload::Formula(expr) => Some(expr.to_string()),
+            CellPayload::Literal(_) => None,
+        });
         let excel_formula = self.lowered_map.get(cell_id).map(ToString::to_string);
-        (sheet_address, value, formatted_value, excel_formula)
+        (
+            sheet_address,
+            value,
+            formatted_value,
+            formula_expr,
+            excel_formula,
+        )
     }
 
     /// Resolves coordinate arguments from either 3 positional tokens or 1 canonical IR string into a [`CellId`].

@@ -259,8 +259,10 @@ def test_scenario_2_e2e_model_compilation_and_table_auditing() -> None:
     assert summary["total_sheets"] == 2
     assert summary["total_tables"] == 2
     assert summary["total_cells"] == 55
-    assert summary["total_drivers"] == 30
-    assert summary["total_formulas"] == 25
+    assert summary["total_measure_inputs"] == 18
+    assert summary["total_formula_cells"] == 25
+    assert summary["total_descriptor_cells"] == 11
+    assert summary["total_empty_cells"] == 1
 
     # Verify table auditor
     is_auditor = compiled.table("income_statement")

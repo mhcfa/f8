@@ -719,12 +719,11 @@ function buildParityModel(): CompiledModel {
 
 const EXPECTED_PARITY_VALUES_MD = [
   "# ParityModel",
-  "Sheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3",
+  "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 1",
   "",
   "## Runtime Errors",
   "",
   '- `IncomeStatement["div_err", "2024E"]` (`\'Financials\'!E15`): `#DIV/0!` (`=1/0`)',
-  '- `PureMeasures["r1", "c2"]` (`\'Financials\'!C21`): `#N/A` (`=NA()`)',
   '- `Comps["msft_row", "ev"]` (`\'Valuation\'!D6`): `#NUM!` (`=LN(-1)`)',
   "",
   "## Sheet: Financials",
@@ -767,12 +766,11 @@ const EXPECTED_PARITY_VALUES_MD = [
 
 const EXPECTED_PARITY_INDEX_MD = [
   "# ParityModel",
-  "Sheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3",
+  "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 1",
   "",
   "## Runtime Errors",
   "",
   '- `IncomeStatement["div_err", "2024E"]` (`\'Financials\'!E15`): `#DIV/0!` (`=1/0`)',
-  '- `PureMeasures["r1", "c2"]` (`\'Financials\'!C21`): `#N/A` (`=NA()`)',
   '- `Comps["msft_row", "ev"]` (`\'Valuation\'!D6`): `#NUM!` (`=LN(-1)`)',
   "",
   "## Sheet: Financials",
@@ -815,13 +813,13 @@ const EXPECTED_PARITY_INDEX_MD = [
 
 const EXPECTED_PARITY_LAYOUT_MD = [
   "# ParityModel",
-  "Sheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3",
+  "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 1",
   "",
-  "## Runtime Errors",
+  "## Diagnostics",
   "",
-  '- `IncomeStatement["div_err", "2024E"]` (`\'Financials\'!E15`): `#DIV/0!` (`=1/0`)',
-  '- `PureMeasures["r1", "c2"]` (`\'Financials\'!C21`): `#N/A` (`=NA()`)',
-  '- `Comps["msft_row", "ev"]` (`\'Valuation\'!D6`): `#NUM!` (`=LN(-1)`)',
+  '- [error] `RUNTIME_ERROR` `IncomeStatement["div_err", "2024E"]` (`\'Financials\'!E15`): Root runtime error #DIV/0!',
+  '- [error] `RUNTIME_ERROR` `Comps["msft_row", "ev"]` (`\'Valuation\'!D6`): Root runtime error #NUM!',
+  '- [warning] `RUNTIME_ERROR` `PureMeasures["r1", "c2"]` (`\'Financials\'!C21`): Explicit NA() guard evaluated to #N/A (unpropagated)',
   "",
   "## Sheet: Financials",
   "Layout: auto | Bounds: B2:E22 (21r x 4c, w:40)",
@@ -856,7 +854,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
     const clean = cleanModel.compile()
     expect(clean.errors()).toEqual([])
     const cleanMd = clean.toMarkdown()
-    expect(cleanMd).toContain("| Errors: 0\n")
+    expect(cleanMd).toContain("| Errors: 0 | Warnings: 0\n")
     expect(cleanMd).not.toContain("## Runtime Errors")
 
     const compiled = buildParityModel()
@@ -871,24 +869,30 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
         sheet: "Financials",
         physicalAddress: "'Financials'!E15",
         error: "#DIV/0!",
+        origin: "root",
+        rootCauses: [],
         formulaExpr: "1 / 0",
         excelFormula: "=1/0",
-      },
-      {
-        coordinate: { table: "PureMeasures", row: "r1", col: "c2" },
-        sheet: "Financials",
-        physicalAddress: "'Financials'!C21",
-        error: "#N/A",
-        formulaExpr: "NA()",
-        excelFormula: "=NA()",
       },
       {
         coordinate: { table: "Comps", row: "msft_row", col: "ev" },
         sheet: "Valuation",
         physicalAddress: "'Valuation'!D6",
         error: "#NUM!",
+        origin: "root",
+        rootCauses: [],
         formulaExpr: "LN(-1)",
         excelFormula: "=LN(-1)",
+      },
+      {
+        coordinate: { table: "PureMeasures", row: "r1", col: "c2" },
+        sheet: "Financials",
+        physicalAddress: "'Financials'!C21",
+        error: "#N/A",
+        origin: "root",
+        rootCauses: [],
+        formulaExpr: "NA()",
+        excelFormula: "=NA()",
       },
     ])
   })
@@ -944,13 +948,13 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
 
     // Filtered runtime errors & empty sheet
     const mdValOnly = compiled.toMarkdown({ sheets: ["Valuation"] })
-    expect(mdValOnly).toContain("| Errors: 3\n")
+    expect(mdValOnly).toContain("| Errors: 2 | Warnings: 1\n")
     expect(mdValOnly).toContain("## Runtime Errors")
     expect(mdValOnly).toContain('Comps["msft_row", "ev"]')
     expect(mdValOnly).not.toContain("IncomeStatement")
 
     const mdNotesOnly = compiled.toMarkdown({ sheets: ["Notes"] })
-    expect(mdNotesOnly).toContain("| Errors: 3\n")
+    expect(mdNotesOnly).toContain("| Errors: 2 | Warnings: 1\n")
     expect(mdNotesOnly).not.toContain("## Runtime Errors")
     expect(mdNotesOnly).toContain("## Sheet: Notes\n\n_(no tables)_\n")
 
@@ -968,7 +972,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
 
     // Empty allowlists emit only the model header
     const expectedHeaderOnly =
-      "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3\n"
+      "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 1\n"
     expect(compiled.toMarkdown({ sheets: [] })).toBe(expectedHeaderOnly)
     expect(compiled.toMarkdown({ tables: [] })).toBe(expectedHeaderOnly)
     expect(compiled.toMarkdown({ sheets: [], tables: [] })).toBe(
@@ -995,7 +999,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
       compiled.toMarkdown("layout", { tables: ["UnknownTable"] })
     ).toThrow(InspectionError)
 
-    // Scenario 8: Invalid detail throws plain Error (NOT F8Error)
+    // Scenario 8: Invalid detail throws SpecificationError
     const untypedModel: {
       toMarkdown(arg: string | { detail: string }): string
     } = compiled
@@ -1006,8 +1010,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
       } catch (err: unknown) {
         caught = err
       }
-      expect(caught).toBeInstanceOf(Error)
-      expect(caught).not.toBeInstanceOf(F8Error)
+      expect(caught).toBeInstanceOf(SpecificationError)
       const expectedDetail = typeof badArg === "string" ? badArg : badArg.detail
       if (caught instanceof Error) {
         expect(caught.message).toBe(
@@ -1115,12 +1118,14 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
     const diagCompiled = diagModel.compile()
     try {
       const diagMd = diagCompiled.toMarkdown("layout")
+      expect(diagMd).toContain("## Diagnostics")
+      expect(diagMd).toContain("SUBTITLE_OVERFLOW")
       const culpritLine = diagMd
         .split("\n")
-        .find((line) => line.includes("`Culprit`"))
+        .find((line) => line.includes("`Culprit` ["))
       const victimLine = diagMd
         .split("\n")
-        .find((line) => line.includes("`Victim`"))
+        .find((line) => line.includes("`Victim` ["))
       expect(culpritLine).toContain("sub:1(73ch>w)")
       expect(culpritLine).toContain(
         "cols: desc B..D(3c, req:25), measure E(1c)"
@@ -1253,7 +1258,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
   it('Band/Lane toMarkdown("layout") cross-language golden parity (Scenario 9)', () => {
     const EXPECTED_FULL = [
       "# BandLaneParity",
-      "Sheets: 3 | Tables: 9 | Cells: 25 (25 drivers, 0 formulas) | Errors: 0",
+      "Sheets: 3 | Tables: 9 | Cells: 25 (15 inputs, 0 formulas, 10 descriptors, 0 empty) | Errors: 0 | Warnings: 0",
       "",
       "## Sheet: DashAuto",
       "Layout: auto | Bounds: B2:F26 (25r x 5c, w:60)",
@@ -1291,7 +1296,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
 
     const EXPECTED_PARTIAL = [
       "# BandLaneParity",
-      "Sheets: 3 | Tables: 9 | Cells: 25 (25 drivers, 0 formulas) | Errors: 0",
+      "Sheets: 3 | Tables: 9 | Cells: 25 (15 inputs, 0 formulas, 10 descriptors, 0 empty) | Errors: 0 | Warnings: 0",
       "",
       "## Sheet: DashAuto",
       "Layout: auto | Bounds: B2:F26 (25r x 5c, w:60)",
@@ -1657,6 +1662,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
           indent: 0,
           style: "data" as const,
           shade: null,
+          note: null,
         },
       ],
       cells: {
@@ -1672,6 +1678,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
           format: "currency" as const,
           decimals,
           currency: "usd" as const,
+          note: null,
         },
       },
     })

@@ -33,8 +33,54 @@ use crate::value::format::{NumericRightEdge, format_accounting_number_detailed};
 
 const GRID_WIDTH_EPS: f64 = 1e-9;
 
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
+pub(crate) fn round2(v: f64) -> f64 {
+    let r = (v * 100.0).round() / 100.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// Computes the Pass 5 base uniform column width `base_w` for a `grid` sheet.
+#[must_use]
+pub(crate) fn grid_base_width(col_width: Option<f64>, metrics: &MetricsConfig) -> f64 {
+    round2(col_width.unwrap_or(metrics.min_col_width))
+}
+
+/// Computes Pass 5's required visual width for a single-line header or group banner label.
+#[must_use]
+pub(crate) fn required_header_width(label: &str, metrics: &MetricsConfig) -> f64 {
+    let w = display_width(label);
+    if w == 0 {
+        0.0
+    } else {
+        round2((w + 1) as f64 * metrics.char_width_multiplier + metrics.col_padding)
+    }
+}
+
+/// Pass 5 uniform-grid width demand classification for a single cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum GridCellDemand {
+    /// Text cell in an `AxisRole::Measure` column contributing required width `req_w`.
+    MeasureText { req_w: f64 },
+    /// Text cell in an `AxisRole::Descriptor` column contributing character demand `desc_chars`.
+    DescriptorText { desc_chars: usize },
+    /// Non-text cell (`Number | Boolean | Error`) contributing required width `req_w`.
+    NonText { req_w: f64 },
+    /// Empty cell or zero-width cell contributing no width demand.
+    Empty,
+}
+
+/// Classifies a single cell's Pass 5 uniform-grid width demand using the exact same formulas as
+/// Pass 5 `plan_grid`.
+#[must_use]
+pub(crate) fn measure_grid_cell_demand(
+    cell_id: &CellId,
+    cell_node: &CellNode,
+    role: AxisRole,
+    evaluated: Option<&EvaluatedModel>,
+    theme: &Theme,
+) -> GridCellDemand {
+    let fmt = resolve_cell_format_meta(cell_node, theme);
+    let source = classify_grid_cell_source(cell_id, cell_node, role, fmt, evaluated, theme);
+    grid_cell_demand_from_source(source, role, fmt, cell_node.indent, &theme.metrics)
 }
 
 fn grid_descriptor_header_chars(header: &str) -> usize {
@@ -839,7 +885,7 @@ impl<'a> SheetPlanContext<'a> {
             return Ok(());
         }
 
-        let base_w = round2(col_width.unwrap_or(self.theme.metrics.min_col_width));
+        let base_w = grid_base_width(col_width, &self.theme.metrics);
         if !base_w.is_finite() || !(MIN_GRID_COL_WIDTH..=MAX_GRID_COL_WIDTH).contains(&base_w) {
             return Err(LayoutError::GridColWidthOutOfBounds {
                 sheet: self.sheet_id.clone(),
@@ -935,9 +981,6 @@ impl<'a> SheetPlanContext<'a> {
         base_w: f64,
         col_desc_chars: &mut [usize],
     ) -> Result<(), LayoutError> {
-        let mult = self.theme.metrics.char_width_multiplier;
-        let col_padding = self.theme.metrics.col_padding;
-
         for (c_idx, col_spec) in table.columns.iter().enumerate() {
             let ColumnSpec::Data(data_col) = col_spec else {
                 continue;
@@ -966,11 +1009,10 @@ impl<'a> SheetPlanContext<'a> {
             match data_col.role {
                 AxisRole::Measure => {
                     for h in &data_col.headers {
-                        let w = display_width(h);
-                        if w == 0 {
+                        let required_width = required_header_width(h, &self.theme.metrics);
+                        if required_width == 0.0 {
                             continue;
                         }
-                        let required_width = round2((w + 1) as f64 * mult + col_padding);
                         if required_width > base_w + GRID_WIDTH_EPS {
                             return Err(LayoutError::GridMeasureHeaderTooWide {
                                 sheet: self.sheet_id.clone(),
@@ -1002,9 +1044,6 @@ impl<'a> SheetPlanContext<'a> {
         uniform_w: &mut f64,
         col_desc_chars: &mut [usize],
     ) -> Result<(), LayoutError> {
-        let mult = self.theme.metrics.char_width_multiplier;
-        let col_padding = self.theme.metrics.col_padding;
-
         for row_spec in &table.rows {
             let RowSpec::Data(data_row) = row_spec else {
                 continue;
@@ -1020,48 +1059,42 @@ impl<'a> SheetPlanContext<'a> {
                 let fmt = resolve_cell_format_meta(cell_node, self.theme);
                 let indent = cell_node.indent;
 
-                let source = self.classify_grid_cell(&cell_id, cell_node, data_col.role, fmt);
+                let source = classify_grid_cell_source(
+                    &cell_id,
+                    cell_node,
+                    data_col.role,
+                    fmt,
+                    self.evaluated,
+                    self.theme,
+                );
 
-                match source {
-                    GridCellSource::Text(s) => {
-                        if contains_line_break(s) {
-                            return Err(LayoutError::GridMultilineCell {
-                                sheet: self.sheet_id.clone(),
-                                table: table.id.clone(),
-                                row: data_row.id.clone(),
-                                col: data_col.id.clone(),
-                            });
-                        }
-                        if !s.is_empty() {
-                            match data_col.role {
-                                AxisRole::Measure => {
-                                    let (char_len, _) = measure_text_segments(
-                                        s,
-                                        data_col.role,
-                                        fmt.format,
-                                        indent,
-                                        &self.theme.metrics,
-                                    );
-                                    if char_len > 0 {
-                                        *uniform_w = (*uniform_w)
-                                            .max(round2(char_len as f64 * mult + col_padding));
-                                    }
-                                }
-                                AxisRole::Descriptor => {
-                                    if let Some(slot) = col_desc_chars.get_mut(c_idx) {
-                                        *slot = (*slot).max(grid_descriptor_text_chars(s, indent));
-                                    }
-                                }
-                            }
+                if let GridCellSource::Text(s) = source
+                    && contains_line_break(s)
+                {
+                    return Err(LayoutError::GridMultilineCell {
+                        sheet: self.sheet_id.clone(),
+                        table: table.id.clone(),
+                        row: data_row.id.clone(),
+                        col: data_col.id.clone(),
+                    });
+                }
+
+                match grid_cell_demand_from_source(
+                    source,
+                    data_col.role,
+                    fmt,
+                    indent,
+                    &self.theme.metrics,
+                ) {
+                    GridCellDemand::MeasureText { req_w } | GridCellDemand::NonText { req_w } => {
+                        *uniform_w = (*uniform_w).max(req_w);
+                    }
+                    GridCellDemand::DescriptorText { desc_chars } => {
+                        if let Some(slot) = col_desc_chars.get_mut(c_idx) {
+                            *slot = (*slot).max(desc_chars);
                         }
                     }
-                    GridCellSource::NonTextChars(char_len) => {
-                        if char_len > 0 {
-                            *uniform_w =
-                                (*uniform_w).max(round2(char_len as f64 * mult + col_padding));
-                        }
-                    }
-                    GridCellSource::Empty => {}
+                    GridCellDemand::Empty => {}
                 }
             }
         }
@@ -1223,51 +1256,98 @@ impl<'a> SheetPlanContext<'a> {
             self.col_widths.insert(physical_col, width);
         }
     }
-    fn classify_grid_cell(
-        &self,
-        cell_id: &CellId,
-        cell_node: &'a CellNode,
-        role: AxisRole,
-        fmt: CellFormatMeta,
-    ) -> GridCellSource<'a> {
-        let indent = cell_node.indent;
-        match self.evaluated.and_then(|e| e.get_cell(cell_id)) {
-            Some(val) => match val {
-                CellValue::Text(s) => GridCellSource::Text(s.as_str()),
-                CellValue::Number(_) | CellValue::Boolean(_) | CellValue::Error(_) => {
-                    let (char_len, _) = measure_cell_value(
-                        val,
+}
+
+fn classify_grid_cell_source<'a>(
+    cell_id: &CellId,
+    cell_node: &'a CellNode,
+    role: AxisRole,
+    fmt: CellFormatMeta,
+    evaluated: Option<&'a EvaluatedModel>,
+    theme: &Theme,
+) -> GridCellSource<'a> {
+    let indent = cell_node.indent;
+    match evaluated.and_then(|e| e.get_cell(cell_id)) {
+        Some(val) => match val {
+            CellValue::Text(s) => GridCellSource::Text(s.as_str()),
+            CellValue::Number(_) | CellValue::Boolean(_) | CellValue::Error(_) => {
+                let (char_len, _) = measure_cell_value(
+                    val,
+                    role,
+                    fmt.format,
+                    fmt.decimals,
+                    fmt.currency,
+                    indent,
+                    &theme.metrics,
+                );
+                GridCellSource::NonTextChars(char_len)
+            }
+            CellValue::Empty => GridCellSource::Empty,
+        },
+        None => match &cell_node.payload {
+            CellPayload::Literal(lit) => match lit {
+                ValueLiteral::String(s) => GridCellSource::Text(s.as_str()),
+                ValueLiteral::Number(_) | ValueLiteral::Boolean(_) => {
+                    let (char_len, _) = measure_literal_value(
+                        lit,
                         role,
                         fmt.format,
                         fmt.decimals,
                         fmt.currency,
                         indent,
-                        &self.theme.metrics,
+                        &theme.metrics,
                     );
                     GridCellSource::NonTextChars(char_len)
                 }
-                CellValue::Empty => GridCellSource::Empty,
+                ValueLiteral::Null => GridCellSource::Empty,
             },
-            None => match &cell_node.payload {
-                CellPayload::Literal(lit) => match lit {
-                    ValueLiteral::String(s) => GridCellSource::Text(s.as_str()),
-                    ValueLiteral::Number(_) | ValueLiteral::Boolean(_) => {
-                        let (char_len, _) = measure_literal_value(
-                            lit,
-                            role,
-                            fmt.format,
-                            fmt.decimals,
-                            fmt.currency,
-                            indent,
-                            &self.theme.metrics,
-                        );
-                        GridCellSource::NonTextChars(char_len)
+            CellPayload::Formula(_) => GridCellSource::Empty,
+        },
+    }
+}
+
+fn grid_cell_demand_from_source(
+    source: GridCellSource<'_>,
+    role: AxisRole,
+    fmt: CellFormatMeta,
+    indent: u8,
+    metrics: &MetricsConfig,
+) -> GridCellDemand {
+    let mult = metrics.char_width_multiplier;
+    let col_padding = metrics.col_padding;
+    match source {
+        GridCellSource::Text(s) => {
+            if s.is_empty() {
+                GridCellDemand::Empty
+            } else {
+                match role {
+                    AxisRole::Measure => {
+                        let (char_len, _) =
+                            measure_text_segments(s, role, fmt.format, indent, metrics);
+                        if char_len > 0 {
+                            GridCellDemand::MeasureText {
+                                req_w: round2(char_len as f64 * mult + col_padding),
+                            }
+                        } else {
+                            GridCellDemand::Empty
+                        }
                     }
-                    ValueLiteral::Null => GridCellSource::Empty,
-                },
-                CellPayload::Formula(_) => GridCellSource::Empty,
-            },
+                    AxisRole::Descriptor => GridCellDemand::DescriptorText {
+                        desc_chars: grid_descriptor_text_chars(s, indent),
+                    },
+                }
+            }
         }
+        GridCellSource::NonTextChars(char_len) => {
+            if char_len > 0 {
+                GridCellDemand::NonText {
+                    req_w: round2(char_len as f64 * mult + col_padding),
+                }
+            } else {
+                GridCellDemand::Empty
+            }
+        }
+        GridCellSource::Empty => GridCellDemand::Empty,
     }
 }
 

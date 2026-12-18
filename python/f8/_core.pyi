@@ -4,15 +4,21 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Never, final
 
-from f8.audit import TableAuditor
+from f8.audit import CheckReport, TableAuditor
 from f8.types import (
+    CellCoordinate,
     CellError,
     CellInspection,
     CellOverrides,
     CellScalarValue,
     CellValueDict,
+    CheckReportDict,
     CurrencyCode,
+    DependencyTraceFormat,
     DependencyTree,
+    Diagnostic,
+    DiagnosticCode,
+    DiagnosticSeverity,
     EmissionOptions,
     FormatDefaults,
     FormatPreset,
@@ -39,6 +45,9 @@ def format_cell_value(
 def default_theme() -> dict[str, object]:
     """Returns the built-in `corporate_navy` theme specification dictionary."""
 
+def render_check_report_markdown(report: CheckReportDict) -> str:
+    """Renders a serialized `CheckReport` dictionary to Markdown using Python drill-down syntax."""
+
 def compile(
     manifest: ManifestInput,
     tables: Sequence[TableInput],
@@ -62,8 +71,34 @@ class CompiledModel:
     def summary(self) -> ModelSummary:
         """Returns high-level structural and cell classification statistics for the model."""
 
+    def check(self, *, input_tables: Sequence[str] | None = None) -> CheckReport:
+        """Runs the unified model health check and returns a bounded `CheckReport`."""
+
+    def diagnostics(
+        self,
+        *,
+        codes: Sequence[DiagnosticCode] | None = None,
+        severity: DiagnosticSeverity | None = None,
+        sheets: Sequence[str] | None = None,
+        tables: Sequence[str] | None = None,
+        roots_only: bool = False,
+        input_tables: Sequence[str] | None = None,
+    ) -> list[Diagnostic]:
+        """Queries structured model diagnostics with optional filtering."""
+
+    def has_errors(self) -> bool:
+        """Returns `True` iff the model contains at least one error-severity runtime error."""
+
+    def unreferenced_inputs(
+        self,
+        *,
+        sheets: Sequence[str] | None = None,
+        tables: Sequence[str] | None = None,
+    ) -> list[CellCoordinate]:
+        """Returns non-null measure literal cells that have zero downstream dependents."""
+
     def errors(self) -> list[CellError]:
-        """Returns all runtime Excel domain errors discovered during workbook evaluation."""
+        """Returns all runtime Excel domain errors sorted roots-first in canonical order."""
 
     def to_markdown(
         self,
@@ -123,7 +158,10 @@ class CompiledModel:
         target: str,
         row: str | None = None,
         col: str | None = None,
-        recursive: bool = False,
+        recursive: bool | None = None,
+        *,
+        max_depth: int | None = None,
+        format: DependencyTraceFormat = "tree",
     ) -> DependencyTree:
         """Traces direct or recursive upstream precedent cells for the target coordinate."""
 
@@ -132,7 +170,10 @@ class CompiledModel:
         target: str,
         row: str | None = None,
         col: str | None = None,
-        recursive: bool = False,
+        recursive: bool | None = None,
+        *,
+        max_depth: int | None = None,
+        format: DependencyTraceFormat = "tree",
     ) -> DependencyTree:
         """Traces direct or recursive downstream dependent cells for the target coordinate."""
 
@@ -144,8 +185,26 @@ class RecomputedModel:
     def recompute(self, overrides: CellOverrides) -> RecomputedModel:
         """Chains another incremental recompute on top of this recomputed view."""
 
+    def check(self, *, input_tables: Sequence[str] | None = None) -> CheckReport:
+        """Runs the unified model health check on this recomputed view."""
+
+    def diagnostics(
+        self,
+        *,
+        codes: Sequence[DiagnosticCode] | None = None,
+        severity: DiagnosticSeverity | None = None,
+        sheets: Sequence[str] | None = None,
+        tables: Sequence[str] | None = None,
+        roots_only: bool = False,
+        input_tables: Sequence[str] | None = None,
+    ) -> list[Diagnostic]:
+        """Queries structured model diagnostics on this recomputed view with optional filtering."""
+
+    def has_errors(self) -> bool:
+        """Returns `True` iff this recomputed view has an error-severity runtime error."""
+
     def errors(self) -> list[CellError]:
-        """Returns all active runtime Excel domain errors discovered during recomputation."""
+        """Returns all active runtime Excel domain errors sorted roots-first in canonical order."""
 
     def value(
         self,

@@ -19,6 +19,7 @@ use crate::model::table::ValueLiteral;
 use crate::value::{CellValue, ValueType};
 
 use super::CompiledModel;
+use super::diagnostics::{self, CheckOptions, CheckReport, Diagnostic, DiagnosticFilter};
 use super::error::InspectionError;
 use super::model::CellError;
 
@@ -142,8 +143,38 @@ impl RecomputedModel {
             .cell_formatted_with(table, row, col, unit, self.value_lookup())
     }
 
-    /// Returns all active runtime Excel domain errors in deterministic canonical
-    /// `sheet -> band -> lane -> table -> row -> column` order.
+    /// Runs a bounded health-check triage combining immutable base layout/AST diagnostics with
+    /// overlay runtime error evaluation.
+    ///
+    /// # Errors
+    /// Returns [`InspectionError::TableNotFound`] if any table in `options.input_tables` does not exist.
+    pub fn check(&self, options: &CheckOptions) -> Result<CheckReport, InspectionError> {
+        diagnostics::check_with(&self.base, self.value_lookup(), options)
+    }
+
+    /// Queries structured diagnostic records combining immutable base layout/AST diagnostics with
+    /// overlay runtime error evaluation.
+    ///
+    /// # Errors
+    /// Returns [`InspectionError::SheetNotFound`] if any sheet in `filter.sheets` does not exist,
+    /// or [`InspectionError::TableNotFound`] if any table in `filter.tables` or `filter.input_tables`
+    /// does not exist.
+    pub fn diagnostics(
+        &self,
+        filter: &DiagnosticFilter,
+    ) -> Result<Vec<Diagnostic>, InspectionError> {
+        diagnostics::diagnostics_with(&self.base, self.value_lookup(), filter)
+    }
+
+    /// Fast-path check returning `true` iff any error-severity runtime error exists in the recomputed view.
+    #[must_use]
+    pub fn has_errors(&self) -> bool {
+        diagnostics::has_errors_with(&self.base, self.value_lookup())
+    }
+
+    /// Returns all active runtime Excel domain errors sorted roots-first (`Error`-severity roots
+    /// before unpropagated `NA()` roots, then propagated cascades), breaking ties by canonical
+    /// `sheet -> band -> lane -> table -> row -> column` position.
     #[must_use]
     pub fn errors(&self) -> Vec<CellError> {
         self.base.errors_with(self.value_lookup())

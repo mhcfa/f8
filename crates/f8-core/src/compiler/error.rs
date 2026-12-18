@@ -190,13 +190,29 @@ impl InspectionError {
     #[must_use]
     pub fn diagnostic(&self) -> ErrorDiagnostic {
         let message = self.to_string();
-        let entity = match self {
-            Self::TableNotFound(t) => t.to_string(),
-            Self::CellNotFound(c) => c.to_string(),
-            Self::SheetNotFound(s) => s.to_string(),
-            Self::InvalidCoordinate(s) => s.clone(),
-        };
-        ErrorDiagnostic::InspectionError { message, entity }
+        match self {
+            Self::TableNotFound(t) => ErrorDiagnostic::InspectionError {
+                message,
+                entity: t.to_string(),
+            },
+            Self::CellNotFound(c) => ErrorDiagnostic::InspectionError {
+                message,
+                entity: c.to_string(),
+            },
+            Self::SheetNotFound(s) => ErrorDiagnostic::InspectionError {
+                message,
+                entity: s.to_string(),
+            },
+            Self::InvalidCoordinate(s) => ErrorDiagnostic::InspectionError {
+                message,
+                entity: s.clone(),
+            },
+            Self::InvalidOption { reason } => ErrorDiagnostic::SpecificationError {
+                message,
+                table: None,
+                reason: reason.clone(),
+            },
+        }
     }
 }
 
@@ -308,7 +324,8 @@ impl CompilerError {
                 | EmissionError::MissingTable { .. }
                 | EmissionError::MissingCell { .. }
                 | EmissionError::MissingFormula { .. }
-                | EmissionError::MissingEvaluatedCell { .. },
+                | EmissionError::MissingEvaluatedCell { .. }
+                | EmissionError::StrictCheckFailed { .. },
             ) => ErrorDiagnostic::EmissionError { message },
             Self::Inspection(insp_err) => insp_err.diagnostic(),
         }
