@@ -383,7 +383,7 @@ impl CompiledModel {
         // Optional scoped diagnostics / runtime errors section (filtered from the single pass)
         match options.detail {
             ModelMarkdownDetail::Layout => {
-                let scoped_diags = filter_diagnostics(
+                let scoped_diags: Vec<_> = filter_diagnostics(
                     self,
                     base_diagnostics,
                     &DiagnosticFilter {
@@ -391,7 +391,10 @@ impl CompiledModel {
                         tables: options.tables.clone(),
                         ..Default::default()
                     },
-                )?;
+                )?
+                .into_iter()
+                .filter(|d| d.code.is_layout() || d.severity == DiagnosticSeverity::Error)
+                .collect();
                 if !scoped_diags.is_empty() {
                     lines.push(String::new());
                     lines.push("## Diagnostics".to_string());

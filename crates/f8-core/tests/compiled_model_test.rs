@@ -1348,7 +1348,6 @@ Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty)
 - [error] `RUNTIME_ERROR` `IncomeStatement[\"div_err\", \"2024E\"]` (`'Financials'!E15`): Root runtime error #DIV/0!
 - [error] `RUNTIME_ERROR` `Comps[\"msft_row\", \"ev\"]` (`'Valuation'!D6`): Root runtime error #NUM!
 - [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Financials`: Column B mixes descriptor (IncomeStatement.line_item) and measure (PureMeasures.c1) roles, inflating width to 14.00 (measure-only 12.00)
-- [warning] `RUNTIME_ERROR` `PureMeasures[\"r1\", \"c2\"]` (`'Financials'!C21`): Explicit NA() guard evaluated to #N/A (unpropagated)
 
 ## Sheet: Financials
 Layout: auto | Bounds: B2:E22 (21r x 4c, w:40)
@@ -2417,7 +2416,8 @@ fn test_to_markdown_layout_scenario_3_auto_metadata_chrome_wrap_and_collapsible(
 fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
     let compiled = build_parity_workbook();
 
-    // Partial tables filter on Financials: renders full sheet 2D layout, tags unselected sibling (context), scopes Diagnostics
+    // Partial tables filter on Financials: renders full sheet 2D layout, tags unselected sibling (context),
+    // and omits non-layout warnings (PureMeasures["r1", "c2"] unpropagated NA() warning) from ## Diagnostics.
     let md_partial = compiled
         .to_markdown(&ModelMarkdownOptions {
             detail: ModelMarkdownDetail::Layout,
@@ -2427,8 +2427,8 @@ fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
         })
         .unwrap();
     assert!(md_partial.contains("| Errors: 2 | Warnings: 2\n"));
-    assert!(md_partial.contains("## Diagnostics"));
-    assert!(md_partial.contains(r#"PureMeasures["r1", "c2"]"#));
+    assert!(!md_partial.contains("## Diagnostics"));
+    assert!(!md_partial.contains(r#"PureMeasures["r1", "c2"]"#));
     assert!(!md_partial.contains(r#"IncomeStatement["div_err", "2024E"]"#));
     assert!(!md_partial.contains(r#"Comps["msft_row", "ev"]"#));
     assert!(md_partial.contains("## Sheet: Financials\n"));
@@ -2439,6 +2439,20 @@ fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
     assert!(md_partial.contains("  - `IncomeStatement` (context) [B2:E15]"));
     assert!(md_partial.contains("  - `PureMeasures` [B18:C22]"));
     assert!(!md_partial.contains("`PureMeasures` (context)"));
+
+    // Partial tables filter on a table with a hard runtime error retains it under ## Diagnostics
+    let md_partial_err = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Layout,
+            sheets: None,
+            tables: Some(vec![TableId::from("IncomeStatement")]),
+            show_ids: true,
+        })
+        .unwrap();
+    assert!(md_partial_err.contains("## Diagnostics"));
+    assert!(md_partial_err.contains(r#"IncomeStatement["div_err", "2024E"]"#));
+    assert!(!md_partial_err.contains(r#"Comps["msft_row", "ev"]"#));
+    assert!(!md_partial_err.contains(r#"PureMeasures["r1", "c2"]"#));
 
     // Union including entire Financials sheet: no table tagged (context)
     let md_full_sheet = compiled

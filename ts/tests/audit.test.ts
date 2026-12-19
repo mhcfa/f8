@@ -820,7 +820,6 @@ const EXPECTED_PARITY_LAYOUT_MD = [
   '- [error] `RUNTIME_ERROR` `IncomeStatement["div_err", "2024E"]` (`\'Financials\'!E15`): Root runtime error #DIV/0!',
   '- [error] `RUNTIME_ERROR` `Comps["msft_row", "ev"]` (`\'Valuation\'!D6`): Root runtime error #NUM!',
   "- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Financials`: Column B mixes descriptor (IncomeStatement.line_item) and measure (PureMeasures.c1) roles, inflating width to 14.00 (measure-only 12.00)",
-  '- [warning] `RUNTIME_ERROR` `PureMeasures["r1", "c2"]` (`\'Financials\'!C21`): Explicit NA() guard evaluated to #N/A (unpropagated)',
   "",
   "## Sheet: Financials",
   "Layout: auto | Bounds: B2:E22 (21r x 4c, w:40)",
@@ -925,7 +924,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
       EXPECTED_PARITY_LAYOUT_MD
     )
 
-    // Partial tables filter in layout mode tags unselected siblings (context) and scopes errors
+    // Partial tables filter in layout mode tags unselected siblings (context) and omits non-layout warnings
     const mdLayoutPartial = compiled.toMarkdown("layout", {
       tables: ["PureMeasures"],
     })
@@ -937,8 +936,16 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
     )
     expect(mdLayoutPartial).toContain("  - `PureMeasures` [B18:C22]")
     expect(mdLayoutPartial).not.toContain("`PureMeasures` (context)")
-    expect(mdLayoutPartial).toContain('PureMeasures["r1", "c2"]')
+    expect(mdLayoutPartial).not.toContain("## Diagnostics")
+    expect(mdLayoutPartial).not.toContain('PureMeasures["r1", "c2"]')
     expect(mdLayoutPartial).not.toContain('IncomeStatement["div_err", "2024E"]')
+
+    const mdLayoutPartialErr = compiled.toMarkdown("layout", {
+      tables: ["IncomeStatement"],
+    })
+    expect(mdLayoutPartialErr).toContain("## Diagnostics")
+    expect(mdLayoutPartialErr).toContain('IncomeStatement["div_err", "2024E"]')
+    expect(mdLayoutPartialErr).not.toContain('Comps["msft_row", "ev"]')
 
     // showIds: false omits synthetic Row column and inline IDs
     const mdNoIds = compiled.toMarkdown("values", { showIds: false })

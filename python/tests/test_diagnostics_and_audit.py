@@ -292,12 +292,19 @@ def test_scenario_7_formula_complexity_vector_overrides_and_unreferenced_inputs(
     vo.add_column("m1", header="M1")
     vo.add_column("m2", header="M2")
     vo.add_column("m3", header="M3")
+    vo.add_column("m4", header="M4")
     vo.add_row("flf", expr="10", cells={"m2": 99.0})
     vo.add_row("f0d_l_finh", expr="10", cells={"m1": Cell(expr="1 + 1"), "m2": 88.0})
+    vo.add_row("f0d_finh_l_finh", expr="10", cells={"m1": Cell(expr="1 + 1"), "m3": 66.0})
     vo.add_row(
         "all_overridden",
         expr="10",
-        cells={"m1": Cell(expr="1 + 1"), "m2": 77.0, "m3": Cell(expr="3 + 3")},
+        cells={
+            "m1": Cell(expr="1 + 1"),
+            "m2": 77.0,
+            "m3": Cell(expr="3 + 3"),
+            "m4": Cell(expr="4 + 4"),
+        },
     )
     vo.add_row("lff", expr="10", cells={"m1": 99.0})
     vo.add_row("fnullf", expr="10", cells={"m2": None})
@@ -313,12 +320,12 @@ def test_scenario_7_formula_complexity_vector_overrides_and_unreferenced_inputs(
     disp.add_row("disp_lit", cells={"v": 5.0})
 
     compiled = model.compile()
-    assert [d["coordinate"] for d in compiled.diagnostics(codes=["FORMULA_COMPLEXITY"])] == [
-        {"table": "FC", "row": "chain21", "col": "c1"}
-    ]
+    fc_diags = compiled.diagnostics(codes=["FORMULA_COMPLEXITY"])
+    assert [d["coordinate"] for d in fc_diags] == [{"table": "FC", "row": "chain21", "col": "c1"}]
+    assert "21 syntactic references" in fc_diags[0]["message"]
     assert [d["coordinate"] for d in compiled.diagnostics(codes=["VECTOR_LITERAL_OVERRIDE"])] == [
         {"table": "VO", "row": "flf", "col": "m2"},
-        {"table": "VO", "row": "f0d_l_finh", "col": "m2"},
+        {"table": "VO", "row": "f0d_finh_l_finh", "col": "m3"},
     ]
     assert compiled.diagnostics(codes=["UNREFERENCED_INPUT"]) == []
     assert compiled.unreferenced_inputs(tables=["Inputs"]) == [
@@ -553,21 +560,6 @@ def test_inc3_scenario_7_targeted_static_diagnostics_recompute_and_parity() -> N
         "- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Main`:"
         " Column B mixes descriptor (TopTbl.item) and measure (BottomTbl.y1) roles,"
         " inflating width to 41.00 (measure-only 12.00)\n"
-        "- [warning] `DEAD_VECTOR_EXPR` `TopTbl` (sheet `Main`):"
-        " Row 'dead_row' defines a vector expr overridden in every measure column;"
-        " it applies to 0 cells\n"
-        '- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl["bad_total", "y1"]` (`\'Main\'!C8`):'
-        ' Aggregation double-counts subtotal(s): TopTbl["sub", "y1"]'
-        ' (overlaps TopTbl["a", "y1"], TopTbl["b", "y1"])\n'
-        '- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl["bad_total", "y2"]` (`\'Main\'!D8`):'
-        ' Aggregation double-counts subtotal(s): TopTbl["sub", "y2"]'
-        ' (overlaps TopTbl["a", "y2"], TopTbl["b", "y2"])\n'
-        '- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl["avg_ratio", "y1"]` (`\'Main\'!C10`):'
-        " Distribution function (AVERAGE) consumes zero-on-error trap from"
-        ' TopTbl["ratio", "y1"], TopTbl["ratio", "y2"]\n'
-        '- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl["avg_ratio", "y2"]` (`\'Main\'!D10`):'
-        " Distribution function (AVERAGE) consumes zero-on-error trap from"
-        ' TopTbl["ratio", "y1"], TopTbl["ratio", "y2"]\n'
         "- [warning] `STACKED_COLUMN_MISALIGNMENT` `BottomTbl` (sheet `Main`):"
         " Shared measure columns misaligned with stacked table 'TopTbl':"
         " y1 (B != C), y2 (C != D)\n"

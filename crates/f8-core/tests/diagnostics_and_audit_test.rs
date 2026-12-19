@@ -21,8 +21,9 @@ use f8_core::model::table::{
     ValueLiteral,
 };
 use f8_core::model::{
-    BandSpec, FormatPreset, LaneSpec, PageOrientation, PaperSize, PrintFitMode, ProjectManifest,
-    SemanticStyle, SheetId, SheetLayoutSpec, SheetPrintSpec, SheetSpec, TableId, ThemeSpec,
+    BandSpec, ColId, FormatPreset, LaneSpec, PageOrientation, PaperSize, PrintFitMode,
+    ProjectManifest, RowId, SemanticStyle, SheetId, SheetLayoutSpec, SheetPrintSpec, SheetSpec,
+    TableId, ThemeSpec,
 };
 use f8_core::value::{CellValue, ExcelError, ValueType};
 use indexmap::IndexMap;
@@ -1565,7 +1566,8 @@ fn test_scenario_10_filter_and_serde_validation() {
 
 #[test]
 fn test_vector_literal_override_formula_anchors() {
-    // Row vector cases (`row.expr`) with 0D formula overrides at boundaries
+    // Row vector cases (`row.expr`): only inherited vector cells anchor interior bounds;
+    // boundary 0D formula overrides (historical reconstructions, trailing totals) do not bracket literals.
     let mut row_tbl = TableSpec::new("VORow", "Row Formula Anchors");
     row_tbl.columns = vec![
         ColumnSpec::new("m1").with_header("M1"),
@@ -1574,12 +1576,12 @@ fn test_vector_literal_override_formula_anchors() {
         ColumnSpec::new("m4").with_header("M4"),
     ];
     row_tbl.rows = vec![
-        // F_0D -> L -> F_inherited -> F_inherited: m2 flagged
+        // F_0D -> L -> F_inherited -> F_inherited (historical reconstruction -> actual -> forecast): clean
         RowSpec::new("f0d_l_finh")
             .with_expr("10")
             .with_cell("m1", CellInput::formula("1 + 1"))
             .with_cell("m2", 99.0),
-        // F_inherited -> F_inherited -> L -> F_0D: m3 flagged
+        // F_inherited -> F_inherited -> L -> F_0D (forecast -> literal -> trailing 0D total): clean
         RowSpec::new("finh_l_f0d")
             .with_expr("10")
             .with_cell("m3", 88.0)
@@ -1601,9 +1603,19 @@ fn test_vector_literal_override_formula_anchors() {
             .with_cell("m2", 77.0)
             .with_cell("m3", CellInput::formula("3 + 3"))
             .with_cell("m4", CellInput::formula("4 + 4")),
+        // F_0D -> F_inherited -> L -> F_inherited: strictly interior to inherited span -> m3 flagged
+        RowSpec::new("f0d_finh_l_finh")
+            .with_expr("10")
+            .with_cell("m1", CellInput::formula("1 + 1"))
+            .with_cell("m3", 66.0),
+        // F_inherited -> L -> F_0D -> F_inherited: strictly interior to inherited span -> m2 flagged
+        RowSpec::new("finh_l_f0d_finh")
+            .with_expr("10")
+            .with_cell("m2", 55.0)
+            .with_cell("m3", CellInput::formula("3 + 3")),
     ];
 
-    // Column vector cases (`col.expr`) with 0D formula overrides at boundaries
+    // Column vector cases (`col.expr`): symmetric inherited-only boundary semantics
     let mut col_tbl = TableSpec::new("VOColAnchor", "Col Formula Anchors");
     col_tbl.columns = vec![
         ColumnSpec::new("c_f0d_l_finh")
@@ -1618,12 +1630,16 @@ fn test_vector_literal_override_formula_anchors() {
         ColumnSpec::new("c_all_overridden")
             .with_header("C4")
             .with_expr("100"),
+        ColumnSpec::new("c_f0d_finh_l_finh")
+            .with_header("C5")
+            .with_expr("100"),
     ];
     col_tbl.rows = vec![
         RowSpec::new("r1")
             .with_cell("c_f0d_l_finh", CellInput::formula("1 + 1"))
             .with_cell("c_l_f0d_finh", 1.0)
-            .with_cell("c_all_overridden", CellInput::formula("1 + 1")),
+            .with_cell("c_all_overridden", CellInput::formula("1 + 1"))
+            .with_cell("c_f0d_finh_l_finh", CellInput::formula("1 + 1")),
         RowSpec::new("r2")
             .with_cell("c_f0d_l_finh", 55.0)
             .with_cell("c_finh_l_f0d", 44.0)
@@ -1631,7 +1647,11 @@ fn test_vector_literal_override_formula_anchors() {
             .with_cell("c_all_overridden", 33.0),
         RowSpec::new("r3")
             .with_cell("c_finh_l_f0d", CellInput::formula("3 + 3"))
-            .with_cell("c_all_overridden", CellInput::formula("3 + 3")),
+            .with_cell("c_all_overridden", CellInput::formula("3 + 3"))
+            .with_cell("c_f0d_finh_l_finh", 22.0),
+        RowSpec::new("r4")
+            .with_cell("c_finh_l_f0d", CellInput::formula("4 + 4"))
+            .with_cell("c_all_overridden", CellInput::formula("4 + 4")),
     ];
 
     let manifest = simple_manifest("AnchorModel", "Main", &["VORow", "VOColAnchor"]);
@@ -1650,10 +1670,9 @@ fn test_vector_literal_override_formula_anchors() {
     assert_eq!(
         vo_coords,
         vec![
-            CellId::new("VORow", "f0d_l_finh", "m2"),
-            CellId::new("VORow", "finh_l_f0d", "m3"),
-            CellId::new("VOColAnchor", "r2", "c_f0d_l_finh"),
-            CellId::new("VOColAnchor", "r2", "c_finh_l_f0d"),
+            CellId::new("VORow", "f0d_finh_l_finh", "m3"),
+            CellId::new("VORow", "finh_l_f0d_finh", "m2"),
+            CellId::new("VOColAnchor", "r3", "c_f0d_finh_l_finh"),
         ]
     );
 }
@@ -2852,7 +2871,8 @@ fn test_inc3_scenario_7_all_five_codes_recompute_strict_and_institutional_zero_h
         compiled.diagnostics(&DiagnosticFilter::default()).unwrap()
     );
 
-    // Layout markdown lists all 5 codes under ## Diagnostics (exact cross-stack parity string)
+    // Layout markdown renders only layout/print diagnostics (and hard runtime errors),
+    // keeping formula/spec warnings out of the layout view (exact cross-stack parity string).
     let layout_md = compiled
         .to_markdown(&ModelMarkdownOptions {
             detail: ModelMarkdownDetail::Layout,
@@ -2866,11 +2886,6 @@ Sheets: 1 | Tables: 2 | Cells: 23 (8 inputs, 8 formulas, 7 descriptors, 0 empty)
 ## Diagnostics
 
 - [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Main`: Column B mixes descriptor (TopTbl.item) and measure (BottomTbl.y1) roles, inflating width to 41.00 (measure-only 12.00)
-- [warning] `DEAD_VECTOR_EXPR` `TopTbl` (sheet `Main`): Row 'dead_row' defines a vector expr overridden in every measure column; it applies to 0 cells
-- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl[\"bad_total\", \"y1\"]` (`'Main'!C8`): Aggregation double-counts subtotal(s): TopTbl[\"sub\", \"y1\"] (overlaps TopTbl[\"a\", \"y1\"], TopTbl[\"b\", \"y1\"])
-- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl[\"bad_total\", \"y2\"]` (`'Main'!D8`): Aggregation double-counts subtotal(s): TopTbl[\"sub\", \"y2\"] (overlaps TopTbl[\"a\", \"y2\"], TopTbl[\"b\", \"y2\"])
-- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl[\"avg_ratio\", \"y1\"]` (`'Main'!C10`): Distribution function (AVERAGE) consumes zero-on-error trap from TopTbl[\"ratio\", \"y1\"], TopTbl[\"ratio\", \"y2\"]
-- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl[\"avg_ratio\", \"y2\"]` (`'Main'!D10`): Distribution function (AVERAGE) consumes zero-on-error trap from TopTbl[\"ratio\", \"y1\"], TopTbl[\"ratio\", \"y2\"]
 - [warning] `STACKED_COLUMN_MISALIGNMENT` `BottomTbl` (sheet `Main`): Shared measure columns misaligned with stacked table 'TopTbl': y1 (B != C), y2 (C != D)
 
 ## Sheet: Main
@@ -2916,4 +2931,549 @@ Columns: A:2, B:41, C..D:12
             "Institutional fixture '{name}' had unexpected hits: {hits:?}"
         );
     }
+}
+
+#[test]
+fn test_stacked_column_misalignment_overlap_floor_and_best_match() {
+    let make_measure_table = |id: &str, desc_count: usize, col_ids: &[&str]| {
+        let mut tbl = TableSpec::new(id, id);
+        for d in 0..desc_count {
+            tbl.columns
+                .push(ColumnSpec::descriptor(format!("d{d}"), format!("D{d}")));
+        }
+        let mut row = RowSpec::new("r1");
+        for d in 0..desc_count {
+            row = row.with_cell(format!("d{d}"), "Label");
+        }
+        for (i, cid) in col_ids.iter().enumerate() {
+            tbl.columns.push(ColumnSpec::new(*cid).with_header(*cid));
+            row = row.with_cell(*cid, (i + 1) as f64);
+        }
+        tbl.rows = vec![row];
+        tbl
+    };
+
+    // Sheet 1: Disparate schemas with < 50% Jaccard overlap (`shared / union < 0.5`) -> 0 warnings
+    // - PeerComps (13 cols) vs Benchmarks (9 cols) sharing 2/20 (10%)
+    // - EVBridge (16 cols) vs Summary (10 cols) sharing 3/23 (13%)
+    // - Below-50% subset boundary: FiveBase (5 cols) vs TwoSubset (2 cols) sharing 2/5 (40%)
+    // - Unalignable partial overlap: FourBase (4 cols) vs FourPartial (4 cols) sharing 2/6 (33%)
+    // - Wide superset + aligned narrow siblings: WideTop (10 cols) -> Multiples1 (2 cols) -> Multiples2 (2 cols)
+    //   sharing 2/10 (20%) with WideTop and 2/2 (100%) aligned with Multiples1 -> 0 warnings
+    let peers = make_measure_table(
+        "Peers",
+        1,
+        &[
+            "mcap",
+            "p1",
+            "p2",
+            "p3",
+            "p4",
+            "p5",
+            "p6",
+            "p7",
+            "p8",
+            "p9",
+            "p10",
+            "ev_ebitda",
+            "ev_ebit",
+        ],
+    );
+    let benchmarks = make_measure_table(
+        "Benchmarks",
+        1,
+        &[
+            "firms",
+            "b1",
+            "b2",
+            "b3",
+            "b4",
+            "b5",
+            "b6",
+            "ev_ebitda",
+            "ev_ebit",
+        ],
+    );
+    let ev_bridge = make_measure_table(
+        "EvBridge",
+        1,
+        &[
+            "spot", "s1", "s2", "s3", "s4", "mcap_b", "d1", "d2", "d3", "d4", "d5", "d6", "d7",
+            "ev_b", "k1", "k2",
+        ],
+    );
+    let summary = make_measure_table(
+        "Summary",
+        1,
+        &[
+            "spot", "mcap_b", "ev_b", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+        ],
+    );
+    let five_base = make_measure_table("FiveBase", 1, &["q1", "q2", "q3", "q4", "q5"]);
+    let two_subset = make_measure_table("TwoSubset", 2, &["q1", "q2"]);
+    let four_base = make_measure_table("FourBase", 1, &["a1", "a2", "a3", "a4"]);
+    let four_partial = make_measure_table("FourPartial", 1, &["a3", "a4", "b1", "b2"]);
+    let wide_top = make_measure_table(
+        "WideTop",
+        1,
+        &["u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "w1", "w2"],
+    );
+    let multiples_1 = make_measure_table("Multiples1", 1, &["w1", "w2"]);
+    let multiples_2 = make_measure_table("Multiples2", 1, &["w1", "w2"]);
+
+    // Sheet 2: Exact 50% Jaccard boundaries (2/4 equal-width and 2/4 subset), anti-shadowing
+    // (highest Jaccard overlap wins), and page_break_before enforcement
+    let partial_top = make_measure_table("PartialTop", 1, &["m1", "m2", "p3"]);
+    // Shares 2/4 (exact 50% Jaccard) with PartialTop and aligned -> 0 warnings
+    let sibling_top = make_measure_table("SiblingTop", 1, &["m1", "m2", "m3"]);
+    // Shares 2/4 (exact 50% Jaccard) with PartialTop & SiblingTop, shifted -> ties go to earliest ('PartialTop')
+    let exact_half_mis = make_measure_table("ExactHalfMis", 2, &["m1", "m2", "q3"]);
+    // Shares 2/4 (50%) with PartialTop AND 3/3 (100%) with SiblingTop: must compare against SiblingTop!
+    let sibling_shifted = make_measure_table("SiblingShifted", 2, &["m1", "m2", "m3"]);
+    // Exact 50% Jaccard subset boundary (2/4): 2-col table shifted under 4-col anchor -> fires against FourAnchor
+    let four_anchor = make_measure_table("FourAnchor", 1, &["k1", "k2", "k3", "k4"]);
+    let half_subset_mis = make_measure_table("HalfSubsetMis", 2, &["k1", "k2"]);
+    // Separated by page_break_before: must still flag misalignment against SiblingTop
+    let page_break_mis = make_measure_table("PageBreakMis", 2, &["m1", "m2", "m3"]);
+
+    let manifest = ProjectManifest {
+        model_name: "StackedOverlapModel".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "Disparate".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Grid {
+                    col_width: Some(10.0),
+                },
+                print: None,
+                bands: vec![BandSpec {
+                    gap: None,
+                    lane_gap: None,
+                    page_break_before: false,
+                    lanes: vec![LaneSpec {
+                        table_gap: None,
+                        tables: vec![
+                            TableId::from("Peers"),
+                            TableId::from("Benchmarks"),
+                            TableId::from("EvBridge"),
+                            TableId::from("Summary"),
+                            TableId::from("FiveBase"),
+                            TableId::from("TwoSubset"),
+                            TableId::from("FourBase"),
+                            TableId::from("FourPartial"),
+                            TableId::from("WideTop"),
+                            TableId::from("Multiples1"),
+                            TableId::from("Multiples2"),
+                        ],
+                    }],
+                }],
+            },
+            SheetSpec {
+                name: "OverlapAndShadow".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: Some(SheetPrintSpec {
+                    paper_size: PaperSize::Letter,
+                    orientation: PageOrientation::Landscape,
+                    fit: PrintFitMode::FitWidth,
+                    center_horizontally: true,
+                    header: None,
+                    footer: None,
+                }),
+                bands: vec![
+                    BandSpec {
+                        gap: None,
+                        lane_gap: None,
+                        page_break_before: false,
+                        lanes: vec![LaneSpec {
+                            table_gap: None,
+                            tables: vec![
+                                TableId::from("PartialTop"),
+                                TableId::from("SiblingTop"),
+                                TableId::from("ExactHalfMis"),
+                                TableId::from("SiblingShifted"),
+                                TableId::from("FourAnchor"),
+                                TableId::from("HalfSubsetMis"),
+                            ],
+                        }],
+                    },
+                    BandSpec {
+                        gap: None,
+                        lane_gap: None,
+                        page_break_before: true,
+                        lanes: vec![LaneSpec {
+                            table_gap: None,
+                            tables: vec![TableId::from("PageBreakMis")],
+                        }],
+                    },
+                ],
+            },
+        ],
+    };
+
+    let compiled = Compiler::compile(
+        &manifest,
+        &[
+            peers,
+            benchmarks,
+            ev_bridge,
+            summary,
+            five_base,
+            two_subset,
+            four_base,
+            four_partial,
+            wide_top,
+            multiples_1,
+            multiples_2,
+            partial_top,
+            sibling_top,
+            exact_half_mis,
+            sibling_shifted,
+            four_anchor,
+            half_subset_mis,
+            page_break_mis,
+        ],
+    )
+    .unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::StackedColumnMisalignment]),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let flagged: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| (d.table.as_ref().unwrap().as_str(), d.message.as_str()))
+        .collect();
+    assert_eq!(flagged.len(), 4, "unexpected diagnostics: {flagged:?}");
+    // Exact 50% Jaccard boundary (2/4 with PartialTop and SiblingTop) ties to earliest ('PartialTop')
+    assert_eq!(flagged[0].0, "ExactHalfMis");
+    assert!(flagged[0].1.contains("'PartialTop'"));
+    // Anti-shadowing: SiblingShifted qualifies against PartialTop (2/4 = 50%) AND SiblingTop (3/3 = 100%),
+    // so it must report against the highest-overlap sibling ('SiblingTop') with all 3 columns.
+    assert_eq!(flagged[1].0, "SiblingShifted");
+    assert!(
+        flagged[1].1.contains("'SiblingTop'")
+            && flagged[1].1.contains("m1")
+            && flagged[1].1.contains("m2")
+            && flagged[1].1.contains("m3"),
+        "expected highest-overlap SiblingTop match, got: {}",
+        flagged[1].1
+    );
+    // Exact 50% Jaccard subset boundary (2/4) fires on HalfSubsetMis against FourAnchor
+    assert_eq!(flagged[2].0, "HalfSubsetMis");
+    assert!(flagged[2].1.contains("'FourAnchor'"));
+    // page_break_before does not suppress genuine stacked misalignment
+    assert_eq!(flagged[3].0, "PageBreakMis");
+    assert!(flagged[3].1.contains("'SiblingTop'"));
+}
+
+#[test]
+fn test_check_report_table_diversified_targets_singular_root_and_layout_filtering() {
+    // 6 tables with 3 FORMULA_COMPLEXITY hits each (18 total) + 1 wide table triggering PRINT_LOW_SCALE
+    let mut tables = Vec::new();
+    let mut table_ids = Vec::new();
+    let chain_21 = (1..=21)
+        .map(|i| format!(r#"BaseVals["r{i}", "v"]"#))
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    let mut base_vals = TableSpec::new("BaseVals", "Base Values");
+    base_vals.columns = vec![ColumnSpec::new("v").with_header("V")];
+    for i in 1..=21 {
+        base_vals
+            .rows
+            .push(RowSpec::new(format!("r{i}")).with_cell("v", i as f64));
+    }
+    table_ids.push("BaseVals".to_string());
+    tables.push(base_vals);
+
+    for t in 1..=6 {
+        let tid = format!("Sens{t}");
+        let mut tbl = TableSpec::new(tid.as_str(), &tid);
+        tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+        for r in 1..=3 {
+            tbl.rows
+                .push(RowSpec::new(format!("c{r}")).with_cell("v", CellInput::formula(&chain_21)));
+        }
+        table_ids.push(tid);
+        tables.push(tbl);
+    }
+
+    // 2 tables with 4 VECTOR_LITERAL_OVERRIDE hits each (8 total) -> round-robin picks 3 from T1 + 2 from T2
+    for t in 1..=2 {
+        let tid = format!("VoTbl{t}");
+        let mut tbl = TableSpec::new(tid.as_str(), &tid);
+        tbl.columns = vec![
+            ColumnSpec::new("m1").with_header("M1"),
+            ColumnSpec::new("m2").with_header("M2"),
+            ColumnSpec::new("m3").with_header("M3"),
+        ];
+        for r in 1..=4 {
+            tbl.rows.push(
+                RowSpec::new(format!("r{r}"))
+                    .with_expr("10")
+                    .with_cell("m2", 99.0),
+            );
+        }
+        table_ids.push(tid);
+        tables.push(tbl);
+    }
+
+    // Wide table triggering PRINT_LOW_SCALE on the same sheet
+    let mut wide = TableSpec::new("WideTable", "Wide Table");
+    let mut wide_row = RowSpec::new("r1");
+    for c in 1..=25 {
+        let cid = format!("c{c}");
+        wide.columns
+            .push(ColumnSpec::new(cid.as_str()).with_header(&cid));
+        wide_row = wide_row.with_cell(cid, c as f64);
+    }
+    wide.rows = vec![wide_row];
+    table_ids.push("WideTable".to_string());
+    tables.push(wide);
+
+    let mut manifest = ProjectManifest {
+        model_name: "DiversifyModel".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: SheetLayoutSpec::Grid {
+                col_width: Some(12.0),
+            },
+            print: Some(SheetPrintSpec {
+                paper_size: PaperSize::Letter,
+                orientation: PageOrientation::Landscape,
+                fit: PrintFitMode::FitWidth,
+                center_horizontally: true,
+                header: None,
+                footer: None,
+            }),
+            bands: vec![BandSpec {
+                gap: None,
+                lane_gap: None,
+                page_break_before: false,
+                lanes: vec![LaneSpec {
+                    table_gap: None,
+                    tables: table_ids
+                        .iter()
+                        .map(|s| TableId::from(s.as_str()))
+                        .collect(),
+                }],
+            }],
+        }],
+    };
+    let compiled = Compiler::compile(&manifest, &tables).unwrap();
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+
+    // 6 tables x 3 FORMULA_COMPLEXITY -> 1 target from each of first 5 tables in canonical order
+    let fc_item = report
+        .items
+        .iter()
+        .find(|i| i.code == DiagnosticCode::FormulaComplexity)
+        .unwrap();
+    assert_eq!(fc_item.count, 18);
+    assert_eq!(fc_item.truncated_count, 13);
+    assert_eq!(
+        fc_item.affected_targets,
+        vec![
+            r#"Sens1["c1", "v"]"#,
+            r#"Sens2["c1", "v"]"#,
+            r#"Sens3["c1", "v"]"#,
+            r#"Sens4["c1", "v"]"#,
+            r#"Sens5["c1", "v"]"#,
+        ]
+    );
+
+    // 2 tables x 4 VECTOR_LITERAL_OVERRIDE -> 3 from VoTbl1 + 2 from VoTbl2 in canonical order
+    let vo_item = report
+        .items
+        .iter()
+        .find(|i| i.code == DiagnosticCode::VectorLiteralOverride)
+        .unwrap();
+    assert_eq!(vo_item.count, 8);
+    assert_eq!(vo_item.truncated_count, 3);
+    assert_eq!(
+        vo_item.affected_targets,
+        vec![
+            r#"VoTbl1["r1", "m2"]"#,
+            r#"VoTbl1["r2", "m2"]"#,
+            r#"VoTbl1["r3", "m2"]"#,
+            r#"VoTbl2["r1", "m2"]"#,
+            r#"VoTbl2["r2", "m2"]"#,
+        ]
+    );
+
+    // to_markdown("layout") renders PRINT_LOW_SCALE under ## Diagnostics, omitting all 18 FORMULA_COMPLEXITY
+    // and 8 VECTOR_LITERAL_OVERRIDE warnings.
+    let layout_md = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Layout,
+            sheets: Some(vec![SheetId::from("Main")]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(layout_md.contains("## Diagnostics"));
+    assert!(layout_md.contains("PRINT_LOW_SCALE"));
+    assert!(!layout_md.contains("FORMULA_COMPLEXITY"));
+    assert!(!layout_md.contains("VECTOR_LITERAL_OVERRIDE"));
+
+    // Pluralization regression in CheckReport::to_markdown header: 1 root vs 2 roots
+    let mut single_root_tbl = TableSpec::new("SingleRoot", "Single Root");
+    single_root_tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+    single_root_tbl.rows = vec![
+        RowSpec::new("root1").with_cell("v", CellInput::formula("1 / 0")),
+        RowSpec::new("prop1").with_cell("v", CellInput::formula(r#"SingleRoot["root1", "v"] + 1"#)),
+        RowSpec::new("prop2").with_cell("v", CellInput::formula(r#"SingleRoot["prop1", "v"] + 1"#)),
+    ];
+    manifest.sheets = vec![SheetSpec {
+        name: "ErrSheet".to_string(),
+        tab_color: None,
+        freeze_panes: None,
+        show_gridlines: true,
+        layout: SheetLayoutSpec::Auto,
+        print: None,
+        bands: vec![BandSpec {
+            gap: None,
+            lane_gap: None,
+            page_break_before: false,
+            lanes: vec![LaneSpec {
+                table_gap: None,
+                tables: vec![TableId::from("SingleRoot")],
+            }],
+        }],
+    }];
+    let single_root_model = Compiler::compile(&manifest, &[single_root_tbl]).unwrap();
+    let single_md = single_root_model
+        .check(&CheckOptions::default())
+        .unwrap()
+        .to_markdown(ActionSyntax::Rust);
+    assert!(
+        single_md.starts_with("Status: errors | Errors: 3 (1 root) | Warnings: 0\n"),
+        "expected singular '(1 root)', got:\n{single_md}"
+    );
+    assert!(single_md.contains("`RUNTIME_ERROR` x3 (1 root):"));
+
+    let mut two_root_tbl = TableSpec::new("TwoRoots", "Two Roots");
+    two_root_tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+    two_root_tbl.rows = vec![
+        RowSpec::new("root1").with_cell("v", CellInput::formula("1 / 0")),
+        RowSpec::new("root2").with_cell("v", CellInput::formula("LN(-1)")),
+        RowSpec::new("prop1").with_cell("v", CellInput::formula(r#"TwoRoots["root1", "v"] + 1"#)),
+        RowSpec::new("prop2").with_cell("v", CellInput::formula(r#"TwoRoots["root2", "v"] + 1"#)),
+    ];
+    manifest.sheets[0].bands[0].lanes[0].tables = vec![TableId::from("TwoRoots")];
+    let two_root_model = Compiler::compile(&manifest, &[two_root_tbl]).unwrap();
+    let two_md = two_root_model
+        .check(&CheckOptions::default())
+        .unwrap()
+        .to_markdown(ActionSyntax::Rust);
+    assert!(
+        two_md.starts_with("Status: errors | Errors: 4 (2 roots) | Warnings: 0\n"),
+        "expected plural '(2 roots)', got:\n{two_md}"
+    );
+}
+
+#[test]
+fn test_formula_complexity_includes_leading_equals_and_syntactic_refs_wording() {
+    // Construct exact lowered UTF-16 lengths (including leading '='):
+    // `=CHOOSE(1,"<a:242>","<b:241>")` -> 1 + 9 + 1 + 242 + 1 + 1 + 1 + 241 + 1 + 1 = 499; adjust directly.
+    // `=CHOOSE(1,"` (11) + `","` (3) + `")` (2) = 16 UTF-16 code units.
+    // Total = 16 + len(a) + len(b):
+    //   - 500: a = 242, b = 242 -> 16 + 484 = 500 (at threshold -> clean)
+    //   - 501: a = 243, b = 242 -> 16 + 485 = 501 (exceeds threshold -> flagged as 501)
+    let mut tbl = TableSpec::new("FCExact", "FC Exact");
+    tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+    for i in 1..=21 {
+        tbl.rows
+            .push(RowSpec::new(format!("r{i}")).with_cell("v", i as f64));
+    }
+    let s242 = "a".repeat(242);
+    let s243 = "a".repeat(243);
+    tbl.rows.push(RowSpec::new("exact_500").with_cell(
+        "v",
+        CellInput::formula(format!(r#"CHOOSE(1, "{s242}", "{s242}")"#)),
+    ));
+    tbl.rows.push(RowSpec::new("exact_501").with_cell(
+        "v",
+        CellInput::formula(format!(r#"CHOOSE(1, "{s243}", "{s242}")"#)),
+    ));
+    let chain_21 = (1..=21)
+        .map(|i| format!(r#"FCExact["r{i}", @col]"#))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    tbl.rows
+        .push(RowSpec::new("refs_21").with_cell("v", CellInput::formula(&chain_21)));
+    let refs_and_long = format!(r#"IF(({chain_21}) > 0, "{s243}", "{s242}")"#);
+    tbl.rows
+        .push(RowSpec::new("refs_and_long").with_cell("v", CellInput::formula(refs_and_long)));
+
+    let manifest = simple_manifest("FCExactModel", "Main", &["FCExact"]);
+    let compiled = Compiler::compile(&manifest, &[tbl]).unwrap();
+
+    let f500 = compiled
+        .inspect_cell(
+            &TableId::from("FCExact"),
+            &RowId::from("exact_500"),
+            &ColId::from("v"),
+        )
+        .unwrap()
+        .excel_formula
+        .unwrap();
+    let f501 = compiled
+        .inspect_cell(
+            &TableId::from("FCExact"),
+            &RowId::from("exact_501"),
+            &ColId::from("v"),
+        )
+        .unwrap()
+        .excel_formula
+        .unwrap();
+    assert_eq!(f500.encode_utf16().count(), 500);
+    assert_eq!(f501.encode_utf16().count(), 501);
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::FormulaComplexity]),
+            ..Default::default()
+        })
+        .unwrap();
+    let coords: Vec<CellId> = diags
+        .iter()
+        .map(|d| d.coordinate.clone().unwrap())
+        .collect();
+    assert_eq!(
+        coords,
+        vec![
+            CellId::new("FCExact", "exact_501", "v"),
+            CellId::new("FCExact", "refs_21", "v"),
+            CellId::new("FCExact", "refs_and_long", "v"),
+        ]
+    );
+    assert!(
+        diags[0].message.contains("501 UTF-16 code units"),
+        "expected 501 matching excel_formula.len(), got: {}",
+        diags[0].message
+    );
+    assert!(
+        diags[1].message.contains("21 syntactic references"),
+        "expected 'syntactic references' wording, got: {}",
+        diags[1].message
+    );
+    assert!(
+        diags[2].message.contains("21 syntactic references")
+            && diags[2].message.contains("lowered UTF-16 code units"),
+        "expected combined wording, got: {}",
+        diags[2].message
+    );
 }

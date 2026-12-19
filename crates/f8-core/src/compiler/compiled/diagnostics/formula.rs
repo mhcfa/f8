@@ -28,7 +28,7 @@ use super::{
 /// Maximum syntactic AST `Expr::Reference` count before `FORMULA_COMPLEXITY` fires.
 pub const FORMULA_COMPLEXITY_MAX_REFS: usize = 20;
 
-/// Maximum lowered Excel formula body length (excluding leading `=`, in UTF-16 code units)
+/// Maximum lowered Excel formula length (including leading `=`, in UTF-16 code units)
 /// before `FORMULA_COMPLEXITY` fires.
 pub const FORMULA_COMPLEXITY_MAX_UTF16: usize = 500;
 
@@ -1208,9 +1208,10 @@ fn collect_formula_complexity_diagnostics(model: &CompiledModel, out: &mut Vec<D
                         continue;
                     };
                     let ref_count = collect_references(expr).len();
-                    let utf16_len = model.lowered_map.get(&cell_id).map_or(0, |f| {
-                        f.strip_prefix('=').unwrap_or(f).encode_utf16().count()
-                    });
+                    let utf16_len = model
+                        .lowered_map
+                        .get(&cell_id)
+                        .map_or(0, |f| f.encode_utf16().count());
 
                     let exceeds_refs = ref_count > FORMULA_COMPLEXITY_MAX_REFS;
                     let exceeds_utf16 = utf16_len > FORMULA_COMPLEXITY_MAX_UTF16;
@@ -1220,10 +1221,10 @@ fn collect_formula_complexity_diagnostics(model: &CompiledModel, out: &mut Vec<D
 
                     let message = match (exceeds_refs, exceeds_utf16) {
                         (true, true) => format!(
-                            "Formula has {ref_count} references (>{FORMULA_COMPLEXITY_MAX_REFS}) and {utf16_len} UTF-16 code units (>{FORMULA_COMPLEXITY_MAX_UTF16})"
+                            "Formula has {ref_count} syntactic references (>{FORMULA_COMPLEXITY_MAX_REFS}) and {utf16_len} lowered UTF-16 code units (>{FORMULA_COMPLEXITY_MAX_UTF16})"
                         ),
                         (true, false) => format!(
-                            "Formula has {ref_count} references (exceeds threshold of {FORMULA_COMPLEXITY_MAX_REFS})"
+                            "Formula has {ref_count} syntactic references (exceeds threshold of {FORMULA_COMPLEXITY_MAX_REFS})"
                         ),
                         (false, true) => format!(
                             "Lowered formula length is {utf16_len} UTF-16 code units (exceeds threshold of {FORMULA_COMPLEXITY_MAX_UTF16})"
@@ -1269,12 +1270,8 @@ fn is_non_null_literal_override(row: &DataRowSpec, col_id: &ColId) -> bool {
     }
 }
 
-fn is_formula_cell_in_vector(row: &DataRowSpec, col_id: &ColId) -> bool {
-    match row.cells.get(col_id) {
-        None => true,
-        Some(CellInput::Detailed(d)) => d.expr.is_some(),
-        Some(CellInput::Literal(_)) => false,
-    }
+fn is_inherited_vector_cell(row: &DataRowSpec, col_id: &ColId) -> bool {
+    !row.cells.contains_key(col_id)
 }
 
 fn collect_vector_literal_override_diagnostics(model: &CompiledModel, out: &mut Vec<Diagnostic>) {
@@ -1303,22 +1300,20 @@ fn collect_vector_literal_override_diagnostics(model: &CompiledModel, out: &mut 
 
             let mut flagged: IndexMap<CellId, &'static str> = IndexMap::new();
 
-            // Row-vector rules (`row.expr`)
+            // Row-vector rules (`row.expr`): anchor strictly on inherited vector cells so
+            // boundary 0D formula overrides (e.g. historical reconstructions or trailing totals)
+            // do not falsely bracket adjacent literals.
             for row in &data_rows {
-                if row.expr.is_none()
-                    || !measure_cols
-                        .iter()
-                        .any(|col| !row.cells.contains_key(&col.id))
-                {
+                if row.expr.is_none() {
                     continue;
                 }
-                let first_formula = measure_cols
+                let first_inherited = measure_cols
                     .iter()
-                    .position(|col| is_formula_cell_in_vector(row, &col.id));
-                let last_formula = measure_cols
+                    .position(|col| is_inherited_vector_cell(row, &col.id));
+                let last_inherited = measure_cols
                     .iter()
-                    .rposition(|col| is_formula_cell_in_vector(row, &col.id));
-                if let (Some(first), Some(last)) = (first_formula, last_formula) {
+                    .rposition(|col| is_inherited_vector_cell(row, &col.id));
+                if let (Some(first), Some(last)) = (first_inherited, last_inherited) {
                     for (idx, col) in measure_cols.iter().enumerate() {
                         if first < idx && idx < last && is_non_null_literal_override(row, &col.id) {
                             let cell_id =
@@ -1331,18 +1326,16 @@ fn collect_vector_literal_override_diagnostics(model: &CompiledModel, out: &mut 
 
             // Column-vector rules (`col.expr`)
             for col in &measure_cols {
-                if col.expr.is_none()
-                    || !data_rows.iter().any(|row| !row.cells.contains_key(&col.id))
-                {
+                if col.expr.is_none() {
                     continue;
                 }
-                let first_formula = data_rows
+                let first_inherited = data_rows
                     .iter()
-                    .position(|row| is_formula_cell_in_vector(row, &col.id));
-                let last_formula = data_rows
+                    .position(|row| is_inherited_vector_cell(row, &col.id));
+                let last_inherited = data_rows
                     .iter()
-                    .rposition(|row| is_formula_cell_in_vector(row, &col.id));
-                if let (Some(first), Some(last)) = (first_formula, last_formula) {
+                    .rposition(|row| is_inherited_vector_cell(row, &col.id));
+                if let (Some(first), Some(last)) = (first_inherited, last_inherited) {
                     for (r_idx, row) in data_rows.iter().enumerate() {
                         if first < r_idx
                             && r_idx < last

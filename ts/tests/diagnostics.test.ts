@@ -358,9 +358,14 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
     tVo.addColumn("m1", { header: "M1" })
     tVo.addColumn("m2", { header: "M2" })
     tVo.addColumn("m3", { header: "M3" })
+    tVo.addColumn("m4", { header: "M4" })
     tVo.addRow("f0d_l_finh", {
       expr: "10",
       cells: { m1: new Cell({ expr: "1 + 1" }), m2: 99 },
+    })
+    tVo.addRow("f0d_finh_l_finh", {
+      expr: "10",
+      cells: { m1: new Cell({ expr: "1 + 1" }), m3: 66 },
     })
     tVo.addRow("all_overridden", {
       expr: "10",
@@ -368,6 +373,7 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
         m1: new Cell({ expr: "1 + 1" }),
         m2: 77,
         m3: new Cell({ expr: "3 + 3" }),
+        m4: new Cell({ expr: "4 + 4" }),
       },
     })
 
@@ -388,7 +394,7 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
         compiled
           .diagnostics({ codes: ["VECTOR_LITERAL_OVERRIDE"] })
           .map((d) => d.coordinate)
-      ).toEqual([{ table: "VO", row: "f0d_l_finh", col: "m2" }])
+      ).toEqual([{ table: "VO", row: "f0d_finh_l_finh", col: "m3" }])
 
       const summary = compiled.summary()
       const sumTbl = summary.sheets[1]?.tables[0]
@@ -657,11 +663,6 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
         "## Diagnostics",
         "",
         "- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Main`: Column B mixes descriptor (TopTbl.item) and measure (BottomTbl.y1) roles, inflating width to 41.00 (measure-only 12.00)",
-        "- [warning] `DEAD_VECTOR_EXPR` `TopTbl` (sheet `Main`): Row 'dead_row' defines a vector expr overridden in every measure column; it applies to 0 cells",
-        '- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl["bad_total", "y1"]` (`\'Main\'!C8`): Aggregation double-counts subtotal(s): TopTbl["sub", "y1"] (overlaps TopTbl["a", "y1"], TopTbl["b", "y1"])',
-        '- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl["bad_total", "y2"]` (`\'Main\'!D8`): Aggregation double-counts subtotal(s): TopTbl["sub", "y2"] (overlaps TopTbl["a", "y2"], TopTbl["b", "y2"])',
-        '- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl["avg_ratio", "y1"]` (`\'Main\'!C10`): Distribution function (AVERAGE) consumes zero-on-error trap from TopTbl["ratio", "y1"], TopTbl["ratio", "y2"]',
-        '- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl["avg_ratio", "y2"]` (`\'Main\'!D10`): Distribution function (AVERAGE) consumes zero-on-error trap from TopTbl["ratio", "y1"], TopTbl["ratio", "y2"]',
         "- [warning] `STACKED_COLUMN_MISALIGNMENT` `BottomTbl` (sheet `Main`): Shared measure columns misaligned with stacked table 'TopTbl': y1 (B != C), y2 (C != D)",
         "",
         "## Sheet: Main",

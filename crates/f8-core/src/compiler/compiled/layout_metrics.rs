@@ -861,6 +861,13 @@ pub(crate) fn collect_stacked_column_misalignments<'a>(
         measure_cols: IndexMap<&'a ColId, u32>,
     }
 
+    struct BestMatch<'a> {
+        table_id: &'a TableId,
+        shared_count: usize,
+        union_len: usize,
+        mismatched_cols: Vec<(&'a ColId, u32, u32)>,
+    }
+
     let mut groups_by_start_col: IndexMap<u32, Vec<TableMeasurePositions<'a>>> = IndexMap::new();
     let mut metrics = Vec::new();
 
@@ -883,6 +890,8 @@ pub(crate) fn collect_stacked_column_misalignments<'a>(
             .or_default();
 
         if measure_cols.len() >= 2 {
+            let mut best: Option<BestMatch<'a>> = None;
+
             for prev in earlier_tables.iter() {
                 let mut shared_count = 0usize;
                 let mut mismatched_cols: Vec<(&'a ColId, u32, u32)> = Vec::new();
@@ -896,23 +905,48 @@ pub(crate) fn collect_stacked_column_misalignments<'a>(
                     }
                 }
 
-                if shared_count >= 2 {
-                    if !mismatched_cols.is_empty() {
-                        metrics.push(StackedColumnMisalignmentMetric {
-                            table_id: &pt.table.id,
-                            reference_table_id: prev.table_id,
+                let union_len = prev.measure_cols.len() + measure_cols.len() - shared_count;
+
+                // Require at least 2 shared measure IDs with >= 50% Jaccard overlap
+                // (`shared / union >= 0.5`), and compare against the highest-overlap earlier
+                // anchor (breaking ties by higher shared count, then earliest declaration order).
+                if shared_count >= 2 && shared_count * 2 >= union_len {
+                    let is_better = match &best {
+                        None => true,
+                        Some(cur) => {
+                            let lhs = (shared_count as u128) * (cur.union_len as u128);
+                            let rhs = (cur.shared_count as u128) * (union_len as u128);
+                            lhs > rhs || (lhs == rhs && shared_count > cur.shared_count)
+                        }
+                    };
+                    if is_better {
+                        best = Some(BestMatch {
+                            table_id: prev.table_id,
+                            shared_count,
+                            union_len,
                             mismatched_cols,
                         });
                     }
-                    break;
                 }
             }
-        }
 
-        earlier_tables.push(TableMeasurePositions {
-            table_id: &pt.table.id,
-            measure_cols,
-        });
+            if let Some(matched) = best
+                && !matched.mismatched_cols.is_empty()
+            {
+                metrics.push(StackedColumnMisalignmentMetric {
+                    table_id: &pt.table.id,
+                    reference_table_id: matched.table_id,
+                    mismatched_cols: matched.mismatched_cols,
+                });
+            } else {
+                // Only aligned (unflagged) tables act as reference anchors so an already-misaligned
+                // sibling cannot override the canonical anchor above it for later tables.
+                earlier_tables.push(TableMeasurePositions {
+                    table_id: &pt.table.id,
+                    measure_cols,
+                });
+            }
+        }
     }
 
     metrics

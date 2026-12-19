@@ -85,6 +85,27 @@ impl DiagnosticCode {
         }
     }
 
+    /// Returns `true` for layout and print geometry diagnostic codes surfaced in `to_markdown("layout")`.
+    #[must_use]
+    pub const fn is_layout(self) -> bool {
+        match self {
+            Self::PrintLowScale
+            | Self::PrintPageOverflow
+            | Self::SubtitleOverflow
+            | Self::HeaderClip
+            | Self::GridMeasureTextInflation
+            | Self::AutoMixedColumnRoles
+            | Self::StackedColumnMisalignment => true,
+            Self::RuntimeError
+            | Self::SubtotalDoubleCount
+            | Self::IferrorZeroInDistribution
+            | Self::DeadVectorExpr
+            | Self::FormulaComplexity
+            | Self::VectorLiteralOverride
+            | Self::UnreferencedInput => false,
+        }
+    }
+
     const fn rust_variant_name(self) -> &'static str {
         match self {
             Self::RuntimeError => "DiagnosticCode::RuntimeError",
@@ -314,8 +335,13 @@ impl CheckReport {
     pub fn to_markdown(&self, syntax: ActionSyntax) -> String {
         let mut lines = Vec::with_capacity(self.items.len() + 3);
         let header = if self.error_count > 0 {
+            let root_word = if self.root_error_count == 1 {
+                "root"
+            } else {
+                "roots"
+            };
             format!(
-                "Status: {} | Errors: {} ({} roots) | Warnings: {}",
+                "Status: {} | Errors: {} ({} {root_word}) | Warnings: {}",
                 self.status, self.error_count, self.root_error_count, self.warning_count
             )
         } else {
@@ -929,11 +955,8 @@ fn build_check_report(diagnostics: &[Diagnostic]) -> CheckReport {
             continue;
         };
         let count = group.len();
-        let (root_count, unique_targets) = collect_group_targets(code, severity, group);
-        let total_unique = unique_targets.len();
-        let affected_targets: Vec<String> =
-            unique_targets.into_iter().take(MAX_CHECK_TARGETS).collect();
-        let truncated_count = total_unique.saturating_sub(affected_targets.len());
+        let (root_count, affected_targets, truncated_count) =
+            collect_group_targets(code, severity, group);
         let next_action = build_next_action(code, severity, group);
 
         items.push(CheckItem {
@@ -964,32 +987,89 @@ fn build_check_report(diagnostics: &[Diagnostic]) -> CheckReport {
     }
 }
 
+fn sample_unique_targets(targets: IndexSet<String>, limit: usize) -> (Vec<String>, usize) {
+    let total_unique = targets.len();
+    let sampled: Vec<String> = targets.into_iter().take(limit).collect();
+    let truncated_count = total_unique.saturating_sub(sampled.len());
+    (sampled, truncated_count)
+}
+
+fn sample_cell_targets_by_table<'a>(
+    entries: impl IntoIterator<Item = (&'a TableId, String)>,
+    limit: usize,
+) -> (Vec<String>, usize) {
+    let mut seen: IndexSet<String> = IndexSet::new();
+    let mut buckets: IndexMap<&'a TableId, Vec<String>> = IndexMap::new();
+
+    for (table, target) in entries {
+        if seen.insert(target.clone()) {
+            buckets.entry(table).or_default().push(target);
+        }
+    }
+
+    let total_unique = seen.len();
+    if total_unique <= limit {
+        return (seen.into_iter().collect(), 0);
+    }
+
+    let mut take_counts = vec![0usize; buckets.len()];
+    let mut selected = 0usize;
+    let mut round = 0usize;
+    while selected < limit {
+        let mut progressed = false;
+        for (idx, (_, bucket)) in buckets.iter().enumerate() {
+            if round < bucket.len() {
+                take_counts[idx] += 1;
+                selected += 1;
+                progressed = true;
+                if selected == limit {
+                    break;
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+        round += 1;
+    }
+
+    let mut sampled = Vec::with_capacity(selected);
+    for (bucket, take) in buckets.into_values().zip(take_counts) {
+        sampled.extend(bucket.into_iter().take(take));
+    }
+    let truncated_count = total_unique.saturating_sub(sampled.len());
+    (sampled, truncated_count)
+}
+
 fn collect_group_targets(
     code: DiagnosticCode,
     severity: DiagnosticSeverity,
     group: &[&Diagnostic],
-) -> (Option<usize>, IndexSet<String>) {
-    let mut targets = IndexSet::new();
+) -> (Option<usize>, Vec<String>, usize) {
     match (code, severity) {
         (DiagnosticCode::RuntimeError, DiagnosticSeverity::Error) => {
             let mut roots = 0usize;
+            let mut entries = Vec::new();
             for d in group {
                 if d.origin == Some(RuntimeErrorOrigin::Root) {
                     roots += 1;
                     if let Some(coord) = &d.coordinate {
-                        targets.insert(coord.to_string());
+                        let table = d.table.as_ref().unwrap_or(&coord.table);
+                        entries.push((table, coord.to_string()));
                     }
                 }
             }
-            (Some(roots), targets)
+            let (sampled, truncated) = sample_cell_targets_by_table(entries, MAX_CHECK_TARGETS);
+            (Some(roots), sampled, truncated)
         }
         (DiagnosticCode::RuntimeError, DiagnosticSeverity::Warning) => {
-            for d in group {
-                if let Some(coord) = &d.coordinate {
-                    targets.insert(coord.to_string());
-                }
-            }
-            (Some(group.len()), targets)
+            let entries = group.iter().filter_map(|d| {
+                let coord = d.coordinate.as_ref()?;
+                let table = d.table.as_ref().unwrap_or(&coord.table);
+                Some((table, coord.to_string()))
+            });
+            let (sampled, truncated) = sample_cell_targets_by_table(entries, MAX_CHECK_TARGETS);
+            (Some(group.len()), sampled, truncated)
         }
         (
             DiagnosticCode::PrintLowScale
@@ -997,12 +1077,14 @@ fn collect_group_targets(
             | DiagnosticCode::AutoMixedColumnRoles,
             DiagnosticSeverity::Error | DiagnosticSeverity::Warning,
         ) => {
+            let mut targets = IndexSet::new();
             for d in group {
                 if let Some(sheet) = &d.sheet {
                     targets.insert(sheet.to_string());
                 }
             }
-            (None, targets)
+            let (sampled, truncated) = sample_unique_targets(targets, MAX_CHECK_TARGETS);
+            (None, sampled, truncated)
         }
         (
             DiagnosticCode::SubtitleOverflow
@@ -1011,12 +1093,14 @@ fn collect_group_targets(
             | DiagnosticCode::DeadVectorExpr,
             DiagnosticSeverity::Error | DiagnosticSeverity::Warning,
         ) => {
+            let mut targets = IndexSet::new();
             for d in group {
                 if let Some(table) = &d.table {
                     targets.insert(table.to_string());
                 }
             }
-            (None, targets)
+            let (sampled, truncated) = sample_unique_targets(targets, MAX_CHECK_TARGETS);
+            (None, sampled, truncated)
         }
         (
             DiagnosticCode::GridMeasureTextInflation
@@ -1027,12 +1111,13 @@ fn collect_group_targets(
             | DiagnosticCode::UnreferencedInput,
             DiagnosticSeverity::Error | DiagnosticSeverity::Warning,
         ) => {
-            for d in group {
-                if let Some(coord) = &d.coordinate {
-                    targets.insert(coord.to_string());
-                }
-            }
-            (None, targets)
+            let entries = group.iter().filter_map(|d| {
+                let coord = d.coordinate.as_ref()?;
+                let table = d.table.as_ref().unwrap_or(&coord.table);
+                Some((table, coord.to_string()))
+            });
+            let (sampled, truncated) = sample_cell_targets_by_table(entries, MAX_CHECK_TARGETS);
+            (None, sampled, truncated)
         }
     }
 }

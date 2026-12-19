@@ -772,8 +772,6 @@ EXPECTED_PARITY_LAYOUT_MD = (
     "- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Financials`:"
     " Column B mixes descriptor (IncomeStatement.line_item) and measure"
     " (PureMeasures.c1) roles, inflating width to 14.00 (measure-only 12.00)\n"
-    '- [warning] `RUNTIME_ERROR` `PureMeasures["r1", "c2"]`'
-    " (`'Financials'!C21`): Explicit NA() guard evaluated to #N/A (unpropagated)\n"
     "\n"
     "## Sheet: Financials\n"
     "Layout: auto | Bounds: B2:E22 (21r x 4c, w:40)\n"
@@ -928,7 +926,8 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
 
 
 def test_compiled_model_layout_markdown_scenarios() -> None:
-    # Partial tables filter in layout mode tags unselected siblings as (context) and scopes errors
+    # Partial tables filter in layout mode tags unselected siblings as (context)
+    # and omits non-layout warnings from ## Diagnostics.
     parity = _build_parity_model()
     md_partial = parity.to_markdown("layout", tables=["PureMeasures"])
     assert "## Sheet: Financials\n" in md_partial
@@ -937,8 +936,14 @@ def test_compiled_model_layout_markdown_scenarios() -> None:
     assert "  - `IncomeStatement` (context) [B2:E15]" in md_partial
     assert "  - `PureMeasures` [B18:C22]" in md_partial
     assert "  - `PureMeasures` (context)" not in md_partial
-    assert 'PureMeasures["r1", "c2"]' in md_partial
+    assert "## Diagnostics" not in md_partial
+    assert 'PureMeasures["r1", "c2"]' not in md_partial
     assert 'IncomeStatement["div_err", "2024E"]' not in md_partial
+
+    md_partial_err = parity.to_markdown("layout", tables=["IncomeStatement"])
+    assert "## Diagnostics" in md_partial_err
+    assert 'IncomeStatement["div_err", "2024E"]' in md_partial_err
+    assert 'Comps["msft_row", "ev"]' not in md_partial_err
 
     # Grid layout with multi-lane geometry, uniform width inflation, and auto chrome metadata
     model = Model("LayoutEndToEnd")
