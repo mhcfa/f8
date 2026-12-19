@@ -162,6 +162,41 @@ pub enum FunctionError {
         /// Referenced column identifier.
         col: ColId,
     },
+
+    /// A cell coordinate appears more than once across direct reference arguments of a multiplicity-sensitive aggregation function.
+    #[error(
+        "duplicate cell reference '{table}[\"{row}\", \"{col}\"]' across direct arguments of '{function}'"
+    )]
+    DuplicateAggregationReference {
+        /// Canonical uppercase function identifier.
+        function: &'static str,
+        /// Duplicated table identifier.
+        table: TableId,
+        /// Duplicated row identifier.
+        row: RowId,
+        /// Duplicated column identifier.
+        col: ColId,
+    },
+
+    /// Function-call nesting depth exceeds Excel's maximum.
+    #[error("formula function nesting depth ({depth}) exceeds Excel's maximum ({max})")]
+    FormulaNestingTooDeep {
+        /// Encountered nesting depth.
+        depth: usize,
+        /// Maximum permitted nesting depth.
+        max: usize,
+    },
+
+    /// Formula string literal exceeds Excel's maximum UTF-16 code unit length.
+    #[error(
+        "formula string literal length ({utf16_len} UTF-16 code units) exceeds Excel's maximum ({max})"
+    )]
+    FormulaStringLiteralTooLong {
+        /// Actual UTF-16 code unit length of the string literal.
+        utf16_len: usize,
+        /// Maximum permitted UTF-16 code unit length.
+        max: usize,
+    },
 }
 
 #[cfg(test)]

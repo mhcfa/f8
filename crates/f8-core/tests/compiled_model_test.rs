@@ -9,7 +9,8 @@ use f8_core::model::table::{ColumnSpec, RowSpec, TableSpec};
 use f8_core::model::theme::{Theme, ThemeSpec};
 use f8_core::value::{CellValue, ExcelError};
 use f8_core::{
-    CellError, CompiledModel, Compiler, InspectionError, ModelMarkdownDetail, ModelMarkdownOptions,
+    CellError, CompiledModel, Compiler, DependencyTraceOptions, DependencyTruncation,
+    InspectionError, ModelMarkdownDetail, ModelMarkdownOptions, RuntimeErrorOrigin,
 };
 
 mod fixtures;
@@ -63,13 +64,18 @@ fn test_scenario_3_model_overview_summary() {
     assert_eq!(summary.total_tables, 4);
     assert_eq!(summary.sheets.len(), 1);
 
-    // Every cell must be either a driver (literal) or a formula
+    // Disjoint cell partition must equal total_cells
     assert_eq!(
         summary.total_cells,
-        summary.total_drivers + summary.total_formulas
+        summary.total_measure_inputs
+            + summary.total_formula_cells
+            + summary.total_descriptor_cells
+            + summary.total_empty_cells
     );
-    assert!(summary.total_drivers > 0);
-    assert!(summary.total_formulas > 0);
+    assert!(summary.total_measure_inputs > 0);
+    assert!(summary.total_formula_cells > 0);
+    assert_eq!(summary.error_count, 0);
+    assert_eq!(summary.root_error_count, 0);
 
     // Verify sheet details
     let model_sheet = &summary.sheets[0];
@@ -408,12 +414,15 @@ fn test_scenario_8_precedents_of_direct_and_recursive() {
 
     // 1. Direct precedents
     let direct_tree = compiled
-        .precedents_of(&ni_id, false)
+        .precedents_of(&ni_id, &DependencyTraceOptions::default())
         .expect("Direct precedents query must succeed");
 
     assert_eq!(direct_tree.root, ni_id);
     assert_eq!(direct_tree.direct_count, 2);
-    assert_eq!(direct_tree.transitive_count, 2);
+    assert!(
+        direct_tree.transitive_count > 2,
+        "Direct query must still report full-DAG transitive_count"
+    );
     assert_eq!(direct_tree.nodes.len(), 2);
     for node in &direct_tree.nodes {
         assert!(
@@ -428,11 +437,21 @@ fn test_scenario_8_precedents_of_direct_and_recursive() {
 
     // 2. Recursive precedents
     let recursive_tree = compiled
-        .precedents_of(&ni_id, true)
+        .precedents_of(
+            &ni_id,
+            &DependencyTraceOptions {
+                recursive: Some(true),
+                ..Default::default()
+            },
+        )
         .expect("Recursive precedents query must succeed");
 
     assert_eq!(recursive_tree.root, ni_id);
     assert_eq!(recursive_tree.direct_count, 2);
+    assert_eq!(
+        direct_tree.transitive_count,
+        recursive_tree.transitive_count
+    );
     assert!(
         recursive_tree.transitive_count > 2,
         "Transitive precedent count must be > 2, got: {}",
@@ -462,12 +481,12 @@ fn test_scenario_9_dependents_of_direct_and_recursive() {
 
     // 1. Direct dependents
     let direct_tree = compiled
-        .dependents_of(&growth_id, false)
+        .dependents_of(&growth_id, &DependencyTraceOptions::default())
         .expect("Direct dependents query must succeed");
 
     assert_eq!(direct_tree.root, growth_id);
     assert_eq!(direct_tree.direct_count, 3); // revenue in y2024e, y2025e, y2026e
-    assert_eq!(direct_tree.transitive_count, 3);
+    assert!(direct_tree.transitive_count >= 10);
     let direct_cols: Vec<&str> = direct_tree
         .nodes
         .iter()
@@ -481,11 +500,21 @@ fn test_scenario_9_dependents_of_direct_and_recursive() {
 
     // 2. Recursive dependents (blast radius)
     let recursive_tree = compiled
-        .dependents_of(&growth_id, true)
+        .dependents_of(
+            &growth_id,
+            &DependencyTraceOptions {
+                recursive: Some(true),
+                ..Default::default()
+            },
+        )
         .expect("Recursive dependents query must succeed");
 
     assert_eq!(recursive_tree.root, growth_id);
     assert_eq!(recursive_tree.direct_count, 3);
+    assert_eq!(
+        direct_tree.transitive_count,
+        recursive_tree.transitive_count
+    );
     // Downstream blast radius reaches: revenue, cogs, gross_profit, sga, opex, ebit, ebt, tax, net_income, balance sheet, cash flow across timeline
     assert!(
         recursive_tree.transitive_count >= 10,
@@ -508,12 +537,12 @@ fn test_scenario_10_missing_cell_precedents_and_dependents_error() {
     );
 
     let err_prec = compiled
-        .precedents_of(&bad_cell, false)
+        .precedents_of(&bad_cell, &DependencyTraceOptions::default())
         .expect_err("Missing cell precedents must fail");
     assert_eq!(err_prec, InspectionError::CellNotFound(bad_cell.clone()));
 
     let err_dep = compiled
-        .dependents_of(&bad_cell, false)
+        .dependents_of(&bad_cell, &DependencyTraceOptions::default())
         .expect_err("Missing cell dependents must fail");
     assert_eq!(err_dep, InspectionError::CellNotFound(bad_cell));
 }
@@ -535,14 +564,20 @@ fn test_scenario_11_dag_pruning_on_reconvergent_paths() {
     );
 
     let tree = compiled
-        .precedents_of(&net_income_id, true)
+        .precedents_of(
+            &net_income_id,
+            &DependencyTraceOptions {
+                recursive: Some(true),
+                ..Default::default()
+            },
+        )
         .expect("Recursive precedents of net_income must succeed");
 
     // Recursively count nodes and find pruned occurrences
     fn find_pruned_nodes(nodes: &[f8_core::compiler::compiled::DependencyNode]) -> usize {
         let mut count = 0;
         for node in nodes {
-            if node.is_pruned {
+            if node.truncation == DependencyTruncation::AlreadyExpanded {
                 count += 1;
                 assert!(
                     node.children.is_empty(),
@@ -791,7 +826,13 @@ fn test_sheet_address_quoting_in_inspection_and_dependency_tree() {
     assert_eq!(quote_cell.physical_address, "'John''s Data'!B4");
 
     let tree = compiled
-        .precedents_of(&CellId::new("QuoteTbl", "r1", "c1"), true)
+        .precedents_of(
+            &CellId::new("QuoteTbl", "r1", "c1"),
+            &DependencyTraceOptions {
+                recursive: Some(true),
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert_eq!(tree.nodes[0].sheet_address, "'Cash Flow'!B4");
     assert_eq!(tree.nodes[0].children[0].sheet_address, "'Sheet1'!B4");
@@ -1052,12 +1093,16 @@ fn test_cell_error_serde_roundtrip_all_variants() {
             sheet: SheetId::from("Financials"),
             physical_address: "'Financials'!C14".to_string(),
             error: variant,
+            origin: RuntimeErrorOrigin::Root,
+            root_causes: Vec::new(),
             formula_expr: Some("1 / 0".to_string()),
             excel_formula: Some("=1/0".to_string()),
         };
         let json = serde_json::to_value(&record).unwrap();
         assert_eq!(json["error"], expected_code);
         assert_eq!(json["physical_address"], "'Financials'!C14");
+        assert_eq!(json["origin"], "root");
+        assert_eq!(json["root_causes"], serde_json::json!([]));
 
         let roundtripped: CellError = serde_json::from_value(json).unwrap();
         assert_eq!(roundtripped, record);
@@ -1068,6 +1113,8 @@ fn test_cell_error_serde_roundtrip_all_variants() {
         "sheet": "Financials",
         "physical_address": "'Financials'!C14",
         "error": "#BOGUS!",
+        "origin": "root",
+        "root_causes": [],
         "formula_expr": null,
         "excel_formula": null
     });
@@ -1096,7 +1143,7 @@ fn test_errors_clean_model_and_multi_sheet_ordering() {
     let clean = Compiler::compile(&manifest, &tables).unwrap();
     assert!(clean.errors().is_empty());
 
-    // Scenario 2: Multi-sheet errors returned in deterministic sheet -> table -> row -> col order
+    // Scenario 2: Multi-sheet errors returned roots-first (Error roots before unpropagated NA() roots)
     let compiled = build_parity_workbook();
     let errors = compiled.errors();
     assert_eq!(errors.len(), 3);
@@ -1108,6 +1155,8 @@ fn test_errors_clean_model_and_multi_sheet_ordering() {
             sheet: SheetId::from("Financials"),
             physical_address: "'Financials'!E15".to_string(),
             error: ExcelError::Div0,
+            origin: RuntimeErrorOrigin::Root,
+            root_causes: Vec::new(),
             formula_expr: Some("1 / 0".to_string()),
             excel_formula: Some("=1/0".to_string()),
         }
@@ -1115,23 +1164,27 @@ fn test_errors_clean_model_and_multi_sheet_ordering() {
     assert_eq!(
         errors[1],
         CellError {
-            coordinate: CellId::new("PureMeasures", "r1", "c2"),
-            sheet: SheetId::from("Financials"),
-            physical_address: "'Financials'!C21".to_string(),
-            error: ExcelError::Na,
-            formula_expr: Some("NA()".to_string()),
-            excel_formula: Some("=NA()".to_string()),
+            coordinate: CellId::new("Comps", "msft_row", "ev"),
+            sheet: SheetId::from("Valuation"),
+            physical_address: "'Valuation'!D6".to_string(),
+            error: ExcelError::Num,
+            origin: RuntimeErrorOrigin::Root,
+            root_causes: Vec::new(),
+            formula_expr: Some("LN(-1)".to_string()),
+            excel_formula: Some("=LN(-1)".to_string()),
         }
     );
     assert_eq!(
         errors[2],
         CellError {
-            coordinate: CellId::new("Comps", "msft_row", "ev"),
-            sheet: SheetId::from("Valuation"),
-            physical_address: "'Valuation'!D6".to_string(),
-            error: ExcelError::Num,
-            formula_expr: Some("LN(-1)".to_string()),
-            excel_formula: Some("=LN(-1)".to_string()),
+            coordinate: CellId::new("PureMeasures", "r1", "c2"),
+            sheet: SheetId::from("Financials"),
+            physical_address: "'Financials'!C21".to_string(),
+            error: ExcelError::Na,
+            origin: RuntimeErrorOrigin::Root,
+            root_causes: Vec::new(),
+            formula_expr: Some("NA()".to_string()),
+            excel_formula: Some("=NA()".to_string()),
         }
     );
 }
@@ -1146,12 +1199,11 @@ fn test_to_markdown_default_values_index_and_parity() {
         .unwrap();
     let expected_values = "\
 # ParityModel
-Sheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3
+Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2
 
 ## Runtime Errors
 
 - `IncomeStatement[\"div_err\", \"2024E\"]` (`'Financials'!E15`): `#DIV/0!` (`=1/0`)
-- `PureMeasures[\"r1\", \"c2\"]` (`'Financials'!C21`): `#N/A` (`=NA()`)
 - `Comps[\"msft_row\", \"ev\"]` (`'Valuation'!D6`): `#NUM!` (`=LN(-1)`)
 
 ## Sheet: Financials
@@ -1224,12 +1276,11 @@ _(no tables)_
         .unwrap();
     let expected_index = "\
 # ParityModel
-Sheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3
+Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2
 
 ## Runtime Errors
 
 - `IncomeStatement[\"div_err\", \"2024E\"]` (`'Financials'!E15`): `#DIV/0!` (`=1/0`)
-- `PureMeasures[\"r1\", \"c2\"]` (`'Financials'!C21`): `#N/A` (`=NA()`)
 - `Comps[\"msft_row\", \"ev\"]` (`'Valuation'!D6`): `#NUM!` (`=LN(-1)`)
 
 ## Sheet: Financials
@@ -1290,13 +1341,13 @@ _(no tables)_
         .unwrap();
     let expected_layout = "\
 # ParityModel
-Sheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3
+Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2
 
-## Runtime Errors
+## Diagnostics
 
-- `IncomeStatement[\"div_err\", \"2024E\"]` (`'Financials'!E15`): `#DIV/0!` (`=1/0`)
-- `PureMeasures[\"r1\", \"c2\"]` (`'Financials'!C21`): `#N/A` (`=NA()`)
-- `Comps[\"msft_row\", \"ev\"]` (`'Valuation'!D6`): `#NUM!` (`=LN(-1)`)
+- [error] `RUNTIME_ERROR` `IncomeStatement[\"div_err\", \"2024E\"]` (`'Financials'!E15`): Root runtime error #DIV/0!
+- [error] `RUNTIME_ERROR` `Comps[\"msft_row\", \"ev\"]` (`'Valuation'!D6`): Root runtime error #NUM!
+- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Financials`: Column B mixes descriptor (IncomeStatement.line_item) and measure (PureMeasures.c1) roles, inflating width to 14.00 (measure-only 12.00)
 
 ## Sheet: Financials
 Layout: auto | Bounds: B2:E22 (21r x 4c, w:40)
@@ -1337,14 +1388,14 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
 
     let compiled = build_parity_workbook();
 
-    // Scenario 6: Filtered to Valuation shows total Errors: 3 in header but only Comps error in Runtime Errors
+    // Scenario 6: Filtered to Valuation shows total Errors: 2 in header and Comps error in Runtime Errors
     let md_val = compiled
         .to_markdown(&ModelMarkdownOptions {
             sheets: Some(vec![SheetId::from("Valuation")]),
             ..Default::default()
         })
         .unwrap();
-    assert!(md_val.contains("| Errors: 3\n"));
+    assert!(md_val.contains("| Errors: 2 | Warnings: 2\n"));
     assert!(md_val.contains("## Runtime Errors"));
     assert!(md_val.contains(r#"Comps["msft_row", "ev"]"#));
     assert!(!md_val.contains("IncomeStatement"));
@@ -1357,11 +1408,12 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
             ..Default::default()
         })
         .unwrap();
-    assert!(md_notes.contains("| Errors: 3\n"));
+    assert!(md_notes.contains("| Errors: 2 | Warnings: 2\n"));
     assert!(!md_notes.contains("## Runtime Errors"));
     assert!(md_notes.contains("## Sheet: Notes\n\n_(no tables)_\n"));
 
-    // Standalone non-empty tables-only filter (sheets: None, tables: Some(...))
+    // Standalone non-empty tables-only filter (sheets: None, tables: Some(...)):
+    // PureMeasures only has an unpropagated NA() warning, so values mode omits ## Runtime Errors.
     let md_tables_only = compiled
         .to_markdown(&ModelMarkdownOptions {
             sheets: None,
@@ -1369,9 +1421,8 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
             ..Default::default()
         })
         .unwrap();
-    assert!(md_tables_only.contains("| Errors: 3\n"));
-    assert!(md_tables_only.contains("## Runtime Errors"));
-    assert!(md_tables_only.contains(r#"PureMeasures["r1", "c2"]"#));
+    assert!(md_tables_only.contains("| Errors: 2 | Warnings: 2\n"));
+    assert!(!md_tables_only.contains("## Runtime Errors"));
     assert!(!md_tables_only.contains("IncomeStatement"));
     assert!(!md_tables_only.contains("Comps"));
     assert!(md_tables_only.contains("## Sheet: Financials"));
@@ -1399,8 +1450,7 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
     assert!(pos_fin < pos_val);
 
     // Explicit empty allowlists emit only the model header
-    let expected_header_only =
-        "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3\n";
+    let expected_header_only = "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2\n";
     assert_eq!(
         compiled
             .to_markdown(&ModelMarkdownOptions {
@@ -1472,12 +1522,12 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
     let clean = Compiler::compile(&manifest, &[tbl]).unwrap();
     let clean_md = clean.to_markdown(&ModelMarkdownOptions::default()).unwrap();
     assert!(clean_md.starts_with(
-        "# Model\nSheets: 1 | Tables: 1 | Cells: 1 (1 drivers, 0 formulas) | Errors: 0\n"
+        "# Model\nSheets: 1 | Tables: 1 | Cells: 1 (1 inputs, 0 formulas, 0 descriptors, 0 empty) | Errors: 0 | Warnings: 0\n"
     ));
     assert!(!clean_md.contains("## Runtime Errors"));
     assert!(clean_md.contains("### `Summary`\n"));
 
-    // Degenerate gutter-only-columns table emits "Columns:" without trailing space in Index mode
+    // Degenerate gutter-only-columns table is rejected at Pass 1
     let mut gutter_tbl = TableSpec::new("GutterCols", "Gutter Cols");
     gutter_tbl.columns = vec![ColumnSpec::gutter()];
     gutter_tbl.rows = vec![RowSpec::section_header("Only Section")];
@@ -1494,15 +1544,19 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
             bands: SheetSpec::stacked_bands([TableId::from("GutterCols")]),
         }],
     };
-    let gutter_compiled = Compiler::compile(&gutter_manifest, &[gutter_tbl]).unwrap();
-    let gutter_index_md = gutter_compiled
-        .to_markdown(&ModelMarkdownOptions {
-            detail: ModelMarkdownDetail::Index,
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(gutter_index_md.contains("\nColumns:\nRows:\n- **Only Section**\n"));
-    assert!(!gutter_index_md.contains("Columns: \n"));
+    let gutter_err = Compiler::compile(&gutter_manifest, &[gutter_tbl]).unwrap_err();
+    assert!(matches!(
+        &gutter_err,
+        f8_core::CompilerError::Model(f8_core::model::ModelError::EmptyColumns { table })
+            if table.as_str() == "GutterCols"
+    ));
+    assert!(matches!(
+        gutter_err.diagnostic(),
+        f8_core::compiler::ErrorDiagnostic::SpecificationError {
+            table: Some(ref t),
+            ..
+        } if t == "GutterCols"
+    ));
 
     // Whitespace-only descriptor cells are treated as empty symmetrically across Values and Index
     let mut ws_tbl = TableSpec::new("WhitespaceDesc", "WhitespaceDesc");
@@ -2362,7 +2416,8 @@ fn test_to_markdown_layout_scenario_3_auto_metadata_chrome_wrap_and_collapsible(
 fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
     let compiled = build_parity_workbook();
 
-    // Partial tables filter on Financials: renders full sheet 2D layout, tags unselected sibling (context), scopes Runtime Errors
+    // Partial tables filter on Financials: renders full sheet 2D layout, tags unselected sibling (context),
+    // and omits non-layout warnings (PureMeasures["r1", "c2"] unpropagated NA() warning) from ## Diagnostics.
     let md_partial = compiled
         .to_markdown(&ModelMarkdownOptions {
             detail: ModelMarkdownDetail::Layout,
@@ -2371,9 +2426,9 @@ fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
             show_ids: true,
         })
         .unwrap();
-    assert!(md_partial.contains("| Errors: 3\n"));
-    assert!(md_partial.contains("## Runtime Errors"));
-    assert!(md_partial.contains(r#"PureMeasures["r1", "c2"]"#));
+    assert!(md_partial.contains("| Errors: 2 | Warnings: 2\n"));
+    assert!(!md_partial.contains("## Diagnostics"));
+    assert!(!md_partial.contains(r#"PureMeasures["r1", "c2"]"#));
     assert!(!md_partial.contains(r#"IncomeStatement["div_err", "2024E"]"#));
     assert!(!md_partial.contains(r#"Comps["msft_row", "ev"]"#));
     assert!(md_partial.contains("## Sheet: Financials\n"));
@@ -2384,6 +2439,20 @@ fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
     assert!(md_partial.contains("  - `IncomeStatement` (context) [B2:E15]"));
     assert!(md_partial.contains("  - `PureMeasures` [B18:C22]"));
     assert!(!md_partial.contains("`PureMeasures` (context)"));
+
+    // Partial tables filter on a table with a hard runtime error retains it under ## Diagnostics
+    let md_partial_err = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Layout,
+            sheets: None,
+            tables: Some(vec![TableId::from("IncomeStatement")]),
+            show_ids: true,
+        })
+        .unwrap();
+    assert!(md_partial_err.contains("## Diagnostics"));
+    assert!(md_partial_err.contains(r#"IncomeStatement["div_err", "2024E"]"#));
+    assert!(!md_partial_err.contains(r#"Comps["msft_row", "ev"]"#));
+    assert!(!md_partial_err.contains(r#"PureMeasures["r1", "c2"]"#));
 
     // Union including entire Financials sheet: no table tagged (context)
     let md_full_sheet = compiled
@@ -2396,7 +2465,7 @@ fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
         .unwrap();
     assert!(!md_full_sheet.contains("(context)"));
 
-    // Selected empty sheet emits _(no tables)_ and omits Runtime Errors
+    // Selected empty sheet emits _(no tables)_ and omits Diagnostics
     let md_empty_sheet = compiled
         .to_markdown(&ModelMarkdownOptions {
             detail: ModelMarkdownDetail::Layout,
@@ -2404,12 +2473,12 @@ fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
             ..Default::default()
         })
         .unwrap();
+    assert!(!md_empty_sheet.contains("## Diagnostics"));
     assert!(!md_empty_sheet.contains("## Runtime Errors"));
     assert!(md_empty_sheet.contains("## Sheet: Notes\n\n_(no tables)_\n"));
 
     // Explicit empty allowlists emit only the 2-line model header
-    let expected_header_only =
-        "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3\n";
+    let expected_header_only = "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2\n";
     for (sheets, tables) in [
         (Some(vec![]), None),
         (None, Some(vec![])),
@@ -2490,10 +2559,29 @@ fn test_to_markdown_layout_edge_cases() {
     let g_right = make_rect("GRight", 1, 1);
     let g_below = make_rect("GBelow", 2, 1);
 
-    // Edge case 3: Gutter-only grid sheet actual_w fallback to base_w
+    // Edge case 3: Degenerate gutter-only grid table is rejected at Pass 1
     let mut gutter_only = TableSpec::new("GutterOnly", "Gutter Only");
     gutter_only.columns = vec![ColumnSpec::gutter()];
     gutter_only.rows = vec![RowSpec::section_header("Spacer")];
+    let gutter_grid_manifest = ProjectManifest {
+        model_name: "GutterGridReject".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "GutterGrid".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: SheetLayoutSpec::grid_with_col_width(14.5),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("GutterOnly")]),
+        }],
+    };
+    let gutter_grid_err = Compiler::compile(&gutter_grid_manifest, &[gutter_only]).unwrap_err();
+    assert!(matches!(
+        &gutter_grid_err,
+        f8_core::CompilerError::Model(f8_core::model::ModelError::EmptyColumns { table })
+            if table.as_str() == "GutterOnly"
+    ));
 
     let manifest = ProjectManifest {
         model_name: "LayoutEdgeCases".to_string(),
@@ -2524,23 +2612,11 @@ fn test_to_markdown_layout_edge_cases() {
                     BandSpec::single("GBelow").with_gap(0),
                 ],
             },
-            SheetSpec {
-                name: "GutterGrid".to_string(),
-                tab_color: None,
-                freeze_panes: None,
-                show_gridlines: false,
-                layout: SheetLayoutSpec::grid_with_col_width(14.5),
-                print: None,
-                bands: SheetSpec::stacked_bands([TableId::from("GutterOnly")]),
-            },
         ],
     };
 
-    let compiled = Compiler::compile(
-        &manifest,
-        &[r_t1, r_t2, r_t3, g_left, g_right, g_below, gutter_only],
-    )
-    .unwrap();
+    let compiled =
+        Compiler::compile(&manifest, &[r_t1, r_t2, r_t3, g_left, g_right, g_below]).unwrap();
 
     // Check Spec Scenario 5: canonical band -> lane -> table order (T3, T1, T2) across all surfaces
     let expected_order = vec!["T3", "T1", "T2"];
@@ -2615,19 +2691,6 @@ fn test_to_markdown_layout_edge_cases() {
     assert!(md_zero.contains("- Band 2 (R6:R9, 4r x cols B..C, w:24, gap:0r):\n"));
     assert!(!md_zero.contains("right_of"));
     assert!(!md_zero.contains("stack"));
-
-    // Check gutter-only grid sheet actual_w fallback to base_w=14.5
-    let md_gutter = compiled
-        .to_markdown(&ModelMarkdownOptions {
-            detail: ModelMarkdownDetail::Layout,
-            sheets: Some(vec![SheetId::from("GutterGrid")]),
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(md_gutter.contains("Layout: grid (W=14.5) | Bounds: B2:B4 (3r x 1c, w:2)\n"));
-    assert!(!md_gutter.contains("base="));
-    assert!(md_gutter.contains("Columns: A..B:2\n"));
-    assert!(md_gutter.contains("| hdr:none body:R4 | cols: gutter B(1c)\n"));
 }
 
 #[test]
@@ -2719,7 +2782,7 @@ fn test_to_markdown_layout_spec_scenario_9_golden_parity() {
 
     let expected_full = "\
 # BandLaneParity
-Sheets: 3 | Tables: 9 | Cells: 25 (25 drivers, 0 formulas) | Errors: 0
+Sheets: 3 | Tables: 9 | Cells: 25 (15 inputs, 0 formulas, 10 descriptors, 0 empty) | Errors: 0 | Warnings: 0
 
 ## Sheet: DashAuto
 Layout: auto | Bounds: B2:F26 (25r x 5c, w:60)
@@ -2767,7 +2830,7 @@ _(no tables)_
         .unwrap();
     let expected_partial = "\
 # BandLaneParity
-Sheets: 3 | Tables: 9 | Cells: 25 (25 drivers, 0 formulas) | Errors: 0
+Sheets: 3 | Tables: 9 | Cells: 25 (15 inputs, 0 formulas, 10 descriptors, 0 empty) | Errors: 0 | Warnings: 0
 
 ## Sheet: DashAuto
 Layout: auto | Bounds: B2:F26 (25r x 5c, w:60)
@@ -2991,7 +3054,7 @@ fn test_to_markdown_layout_subtitle_overflow_and_descriptor_req() {
 
     let line_for = |id: &str| {
         md.lines()
-            .find(|line| line.contains(&format!("`{id}`")))
+            .find(|line| line.contains(&format!("`{id}` [")))
             .unwrap_or_else(|| panic!("missing line for `{id}` in:\n{md}"))
     };
 
@@ -3105,7 +3168,7 @@ fn test_to_markdown_layout_subtitle_overflow_and_descriptor_req() {
     let custom_line = |id: &str| {
         custom_md
             .lines()
-            .find(|line| line.contains(&format!("`{id}`")))
+            .find(|line| line.contains(&format!("`{id}` [")))
             .unwrap_or_else(|| panic!("missing line for `{id}` in:\n{custom_md}"))
     };
 
@@ -3734,7 +3797,7 @@ fn test_to_markdown_layout_cjk_req_subtitle_overflow_and_print_wrap() {
         "Unexpected GridCjk layout line: {grid_line}"
     );
 
-    let sub_line = md.lines().find(|l| l.contains("`SubOverCjk`")).unwrap();
+    let sub_line = md.lines().find(|l| l.contains("`SubOverCjk` [")).unwrap();
     assert!(
         sub_line.contains("| sub:1(40ch>w) hdr:"),
         "Expected Chinese subtitle overflow (40ch>w), got: {sub_line}"

@@ -190,13 +190,29 @@ impl InspectionError {
     #[must_use]
     pub fn diagnostic(&self) -> ErrorDiagnostic {
         let message = self.to_string();
-        let entity = match self {
-            Self::TableNotFound(t) => t.to_string(),
-            Self::CellNotFound(c) => c.to_string(),
-            Self::SheetNotFound(s) => s.to_string(),
-            Self::InvalidCoordinate(s) => s.clone(),
-        };
-        ErrorDiagnostic::InspectionError { message, entity }
+        match self {
+            Self::TableNotFound(t) => ErrorDiagnostic::InspectionError {
+                message,
+                entity: t.to_string(),
+            },
+            Self::CellNotFound(c) => ErrorDiagnostic::InspectionError {
+                message,
+                entity: c.to_string(),
+            },
+            Self::SheetNotFound(s) => ErrorDiagnostic::InspectionError {
+                message,
+                entity: s.to_string(),
+            },
+            Self::InvalidCoordinate(s) => ErrorDiagnostic::InspectionError {
+                message,
+                entity: s.clone(),
+            },
+            Self::InvalidOption { reason } => ErrorDiagnostic::SpecificationError {
+                message,
+                table: None,
+                reason: reason.clone(),
+            },
+        }
     }
 }
 
@@ -274,7 +290,8 @@ impl CompilerError {
                 | EvalError::TableNotFound(_)
                 | EvalError::RowNotFound { .. }
                 | EvalError::ConditionalFormatTypeMismatch { .. }
-                | EvalError::ConditionalFormatNullTarget { .. },
+                | EvalError::ConditionalFormatNullTarget { .. }
+                | EvalError::EvaluatedStringTooLong { .. },
             ) => ErrorDiagnostic::F8Error { message },
             Self::Layout(layout_err) => {
                 let table = match layout_err {
@@ -298,7 +315,8 @@ impl CompilerError {
             Self::Lowering(
                 LoweringError::MissingCellCoordinate { .. }
                 | LoweringError::EmptyRange { .. }
-                | LoweringError::SyntaxError { .. },
+                | LoweringError::SyntaxError { .. }
+                | LoweringError::FormulaTooLong { .. },
             ) => ErrorDiagnostic::F8Error { message },
             Self::Emission(
                 EmissionError::Xlsx(_)
@@ -308,7 +326,8 @@ impl CompilerError {
                 | EmissionError::MissingTable { .. }
                 | EmissionError::MissingCell { .. }
                 | EmissionError::MissingFormula { .. }
-                | EmissionError::MissingEvaluatedCell { .. },
+                | EmissionError::MissingEvaluatedCell { .. }
+                | EmissionError::StrictCheckFailed { .. },
             ) => ErrorDiagnostic::EmissionError { message },
             Self::Inspection(insp_err) => insp_err.diagnostic(),
         }
@@ -335,6 +354,7 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::NonFiniteCellNumber { table, .. }
         | ModelError::EmptyColumns { table }
         | ModelError::EmptyRows { table }
+        | ModelError::StringTooLong { table, .. }
         | ModelError::DuplicateSheetTable { table, .. }
         | ModelError::EmptyConditionalFormatRows { table, .. }
         | ModelError::EmptyConditionalFormatCols { table, .. }
@@ -348,7 +368,8 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::InvalidScalePercentile { table, .. }
         | ModelError::ConditionalFormatTextTooLong { table, .. }
         | ModelError::InvalidScaleAnchorSlot { table, .. }
-        | ModelError::InvertedScaleBounds { table, .. } => Some(table.to_string()),
+        | ModelError::InvertedScaleBounds { table, .. }
+        | ModelError::ShadowedConditionalFormatRule { table, .. } => Some(table.to_string()),
         ModelError::EmptySheets
         | ModelError::DuplicateSheetName { .. }
         | ModelError::InvalidSheetName { .. }

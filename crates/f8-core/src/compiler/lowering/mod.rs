@@ -7,6 +7,8 @@
 pub mod address;
 pub mod error;
 
+use std::cmp::Ordering;
+
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,224 @@ use crate::expr::ast::{
     BinaryOp, BinarySide, CallArg, ColSelector, Expr, Literal, RowSelector, TableRef, UnaryOp,
     format_number_literal,
 };
+
+/// Maximum UTF-16 code unit length allowed by Excel for a worksheet formula (including leading `=`
+/// and Pass 6b `_xlfn.` / `_xlfn._xlws.` future-function prefixes).
+pub const MAX_EXCEL_FORMULA_UTF16: usize = 8_192;
+
+const XLFN_PREFIX_UTF16: usize = "_xlfn.".len();
+const XLFN_XLWS_PREFIX_UTF16: usize = "_xlfn._xlws.".len();
+
+/// Sorted uppercase Excel 2010+ future/dynamic function names prefixed with `_xlfn.` (`+6` UTF-16 units)
+/// by `rust_xlsxwriter-0.102.0::Formula::future_functions` (types 0 and 1).
+const XLFN_FUTURE_FUNCTIONS: &[&str] = &[
+    "ACOT",
+    "ACOTH",
+    "AGGREGATE",
+    "ANCHORARRAY",
+    "ARABIC",
+    "ARRAYTOTEXT",
+    "BASE",
+    "BETA.DIST",
+    "BETA.INV",
+    "BINOM.DIST",
+    "BINOM.DIST.RANGE",
+    "BINOM.INV",
+    "BITAND",
+    "BITLSHIFT",
+    "BITOR",
+    "BITRSHIFT",
+    "BITXOR",
+    "BYCOL",
+    "BYROW",
+    "CEILING.MATH",
+    "CEILING.PRECISE",
+    "CHISQ.DIST",
+    "CHISQ.DIST.RT",
+    "CHISQ.INV",
+    "CHISQ.INV.RT",
+    "CHISQ.TEST",
+    "CHOOSECOLS",
+    "CHOOSEROWS",
+    "COMBINA",
+    "CONCAT",
+    "CONFIDENCE.NORM",
+    "CONFIDENCE.T",
+    "COT",
+    "COTH",
+    "COVARIANCE.P",
+    "COVARIANCE.S",
+    "CSC",
+    "CSCH",
+    "DAYS",
+    "DECIMAL",
+    "DROP",
+    "ERF.PRECISE",
+    "ERFC.PRECISE",
+    "EXPAND",
+    "EXPON.DIST",
+    "F.DIST",
+    "F.DIST.RT",
+    "F.INV",
+    "F.INV.RT",
+    "F.TEST",
+    "FIELDVALUE",
+    "FILTERXML",
+    "FLOOR.MATH",
+    "FLOOR.PRECISE",
+    "FORECAST.ETS",
+    "FORECAST.ETS.CONFINT",
+    "FORECAST.ETS.SEASONALITY",
+    "FORECAST.ETS.STAT",
+    "FORECAST.LINEAR",
+    "FORMULATEXT",
+    "GAMMA",
+    "GAMMA.DIST",
+    "GAMMA.INV",
+    "GAMMALN.PRECISE",
+    "GAUSS",
+    "HSTACK",
+    "HYPGEOM.DIST",
+    "IFNA",
+    "IFS",
+    "IMAGE",
+    "IMCOSH",
+    "IMCOT",
+    "IMCSC",
+    "IMCSCH",
+    "IMSEC",
+    "IMSECH",
+    "IMSINH",
+    "IMTAN",
+    "ISFORMULA",
+    "ISOMITTED",
+    "ISOWEEKNUM",
+    "LAMBDA",
+    "LET",
+    "LOGNORM.DIST",
+    "LOGNORM.INV",
+    "MAKEARRAY",
+    "MAP",
+    "MAXIFS",
+    "MINIFS",
+    "MODE.MULT",
+    "MODE.SNGL",
+    "MUNIT",
+    "NEGBINOM.DIST",
+    "NORM.DIST",
+    "NORM.INV",
+    "NORM.S.DIST",
+    "NORM.S.INV",
+    "NUMBERVALUE",
+    "PDURATION",
+    "PERCENTILE.EXC",
+    "PERCENTILE.INC",
+    "PERCENTRANK.EXC",
+    "PERCENTRANK.INC",
+    "PERMUTATIONA",
+    "PHI",
+    "POISSON.DIST",
+    "PQSOURCE",
+    "PYTHON_STR",
+    "PYTHON_TYPE",
+    "PYTHON_TYPENAME",
+    "QUARTILE.EXC",
+    "QUARTILE.INC",
+    "QUERYSTRING",
+    "RANDARRAY",
+    "RANK.AVG",
+    "RANK.EQ",
+    "REDUCE",
+    "RRI",
+    "SCAN",
+    "SEC",
+    "SECH",
+    "SEQUENCE",
+    "SHEET",
+    "SHEETS",
+    "SINGLE",
+    "SKEW.P",
+    "SORTBY",
+    "STDEV.P",
+    "STDEV.S",
+    "SWITCH",
+    "T.DIST",
+    "T.DIST.2T",
+    "T.DIST.RT",
+    "T.INV",
+    "T.INV.2T",
+    "T.TEST",
+    "TAKE",
+    "TEXTAFTER",
+    "TEXTBEFORE",
+    "TEXTJOIN",
+    "TEXTSPLIT",
+    "TOCOL",
+    "TOROW",
+    "UNICHAR",
+    "UNICODE",
+    "UNIQUE",
+    "VALUETOTEXT",
+    "VAR.P",
+    "VAR.S",
+    "VSTACK",
+    "WEBSERVICE",
+    "WEIBULL.DIST",
+    "WRAPCOLS",
+    "WRAPROWS",
+    "XLOOKUP",
+    "XMATCH",
+    "XOR",
+    "Z.TEST",
+];
+
+/// Sorted uppercase dynamic function names prefixed with `_xlfn._xlws.` (`+12` UTF-16 units)
+/// by `rust_xlsxwriter-0.102.0::Formula::future_functions` (type 2).
+const XLWS_FUTURE_FUNCTIONS: &[&str] = &["FILTER", "PY", "SORT"];
+
+fn cmp_ascii_upper_entry(entry: &str, name: &str) -> Ordering {
+    entry
+        .bytes()
+        .cmp(name.bytes().map(|b| b.to_ascii_uppercase()))
+}
+
+fn xlfn_function_overhead_utf16(name: &str) -> usize {
+    if XLFN_FUTURE_FUNCTIONS
+        .binary_search_by(|entry| cmp_ascii_upper_entry(entry, name))
+        .is_ok()
+    {
+        XLFN_PREFIX_UTF16
+    } else if XLWS_FUTURE_FUNCTIONS
+        .binary_search_by(|entry| cmp_ascii_upper_entry(entry, name))
+        .is_ok()
+    {
+        XLFN_XLWS_PREFIX_UTF16
+    } else {
+        0
+    }
+}
+
+fn xlfn_prefix_overhead_utf16(expr: &Expr) -> usize {
+    match expr {
+        Expr::Literal(_) | Expr::Reference(_) => 0,
+        Expr::Unary { op: _, expr } => xlfn_prefix_overhead_utf16(expr),
+        Expr::Binary { op: _, left, right } => {
+            xlfn_prefix_overhead_utf16(left) + xlfn_prefix_overhead_utf16(right)
+        }
+        Expr::FunctionCall { name, args } => {
+            let mut overhead = xlfn_function_overhead_utf16(name);
+            for arg in args {
+                match arg {
+                    CallArg::Expr(arg_expr) => {
+                        overhead += xlfn_prefix_overhead_utf16(arg_expr);
+                    }
+                    CallArg::Omitted => {}
+                }
+            }
+            overhead
+        }
+    }
+}
 
 /// Deterministic map of lowered Excel formula strings indexed by [`CellId`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -67,7 +287,8 @@ impl FormulaLowerer {
     ///
     /// # Errors
     /// Returns [`LoweringError`] if reference resolution fails, coordinates are missing from the layout map,
-    /// or a syntax error occurs.
+    /// a syntax error occurs, or the emitted UTF-16 formula length (including leading `=` and Excel
+    /// `_xlfn.` / `_xlfn._xlws.` prefixes) exceeds [`MAX_EXCEL_FORMULA_UTF16`] (`LoweringError::FormulaTooLong`).
     pub fn lower_cell(
         origin: &CellId,
         expr: &Expr,
@@ -75,7 +296,19 @@ impl FormulaLowerer {
         layout_map: &LayoutMap,
     ) -> Result<String, LoweringError> {
         let inner = lower_expr_inner(expr, origin, symbol_table, layout_map)?;
-        Ok(format!("={inner}"))
+        let lowered = format!("={inner}");
+        let overhead = xlfn_prefix_overhead_utf16(expr);
+        if lowered.len().saturating_add(overhead) > MAX_EXCEL_FORMULA_UTF16 {
+            let utf16_len = lowered.encode_utf16().count() + overhead;
+            if utf16_len > MAX_EXCEL_FORMULA_UTF16 {
+                return Err(LoweringError::FormulaTooLong {
+                    cell: origin.clone(),
+                    utf16_len,
+                    max: MAX_EXCEL_FORMULA_UTF16,
+                });
+            }
+        }
+        Ok(lowered)
     }
 
     /// Lowers all formula cells in the workbook grid into a deterministic [`LoweredFormulaMap`].
@@ -340,5 +573,281 @@ fn format_unary_operand(child_expr: &Expr, child_str: String, _parent_op: UnaryO
         format!("({child_str})")
     } else {
         child_str
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Read};
+
+    use indexmap::IndexSet;
+
+    use super::*;
+    use crate::compiler::{Compiler, EmissionOptions};
+    use crate::functions::FunctionRegistry;
+    use crate::model::manifest::{ProjectManifest, SheetSpec};
+    use crate::model::table::{CellInput, ColumnSpec, RowSpec, TableSpec};
+    use crate::model::theme::ThemeSpec;
+
+    fn must<T, E: std::fmt::Debug>(res: Result<T, E>, ctx: &str) -> T {
+        match res {
+            Ok(v) => v,
+            Err(e) => panic!("{ctx}: {e:?}"),
+        }
+    }
+
+    fn extract_sheet1_formulas(xlsx_bytes: &[u8]) -> IndexMap<String, String> {
+        let mut archive = must(
+            zip::ZipArchive::new(Cursor::new(xlsx_bytes)),
+            "open xlsx zip",
+        );
+        let mut sheet_xml = String::new();
+        {
+            let mut file = must(
+                archive.by_name("xl/worksheets/sheet1.xml"),
+                "read xl/worksheets/sheet1.xml",
+            );
+            must(file.read_to_string(&mut sheet_xml), "read sheet1 xml");
+        }
+        let mut out = IndexMap::new();
+        let mut rest = sheet_xml.as_str();
+        while let Some(c_pos) = rest.find("<c r=\"") {
+            let after_r = &rest[c_pos + 6..];
+            let Some(quote_end) = after_r.find('"') else {
+                break;
+            };
+            let cell_ref = &after_r[..quote_end];
+            let Some(cell_end) = after_r.find("</c>") else {
+                break;
+            };
+            let cell_body = &after_r[..cell_end];
+            if let Some(f_start) = cell_body.find("<f")
+                && let Some(gt_rel) = cell_body[f_start..].find('>')
+                && let Some(f_end_rel) = cell_body[f_start + gt_rel + 1..].find("</f>")
+            {
+                let f_text = &cell_body[f_start + gt_rel + 1..f_start + gt_rel + 1 + f_end_rel];
+                let unescaped = f_text
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'");
+                out.insert(cell_ref.to_string(), unescaped);
+            }
+            rest = &after_r[cell_end + 4..];
+        }
+        out
+    }
+
+    #[test]
+    fn test_future_function_tables_are_sorted_unique_and_disjoint() {
+        assert_eq!(XLFN_FUTURE_FUNCTIONS.len(), 158);
+        assert_eq!(XLWS_FUTURE_FUNCTIONS.len(), 3);
+
+        for window in XLFN_FUTURE_FUNCTIONS.windows(2) {
+            assert!(
+                window[0] < window[1],
+                "XLFN_FUTURE_FUNCTIONS out of order: {:?} >= {:?}",
+                window[0],
+                window[1]
+            );
+        }
+        for window in XLWS_FUTURE_FUNCTIONS.windows(2) {
+            assert!(
+                window[0] < window[1],
+                "XLWS_FUTURE_FUNCTIONS out of order: {:?} >= {:?}",
+                window[0],
+                window[1]
+            );
+        }
+        for &name in XLWS_FUTURE_FUNCTIONS {
+            assert!(
+                XLFN_FUTURE_FUNCTIONS.binary_search(&name).is_err(),
+                "{name} appears in both XLFN and XLWS tables"
+            );
+        }
+        assert_eq!(xlfn_function_overhead_utf16("xlookup"), 6);
+        assert_eq!(xlfn_function_overhead_utf16("Stdev.S"), 6);
+        assert_eq!(xlfn_function_overhead_utf16("filter"), 12);
+        assert_eq!(xlfn_function_overhead_utf16("Sort"), 12);
+        assert_eq!(xlfn_function_overhead_utf16("py"), 12);
+        assert_eq!(xlfn_function_overhead_utf16("SUM"), 0);
+        assert_eq!(xlfn_function_overhead_utf16("sum"), 0);
+    }
+
+    #[test]
+    fn test_xlfn_overhead_all_45_standard_functions_matches_rust_xlsxwriter_xml() {
+        // Minimal valid formula exercising every single built-in function in FunctionRegistry::standard()
+        let cases: &[(&str, &str)] = &[
+            ("ABS", "ABS(-1)"),
+            ("AND", "AND(TRUE, FALSE)"),
+            ("AVERAGE", r#"AVERAGE(T["n1".."n3", "v"])"#),
+            ("CHOOSE", "CHOOSE(1, 10, 20)"),
+            ("COUNT", r#"COUNT(T["n1".."n3", "v"])"#),
+            ("DATE", "DATE(2025, 1, 15)"),
+            ("DAY", "DAY(DATE(2025, 1, 15))"),
+            ("EDATE", "EDATE(DATE(2025, 1, 15), 3)"),
+            ("EOMONTH", "EOMONTH(DATE(2025, 1, 15), 1)"),
+            ("EXP", "EXP(1)"),
+            ("FV", "FV(0.05, 10, -100)"),
+            ("IF", "IF(TRUE, 1, 2)"),
+            ("IFERROR", "IFERROR(1 / 0, 0)"),
+            ("INDEX", r#"INDEX(T["n1".."n3", "v"], 2)"#),
+            ("IRR", r#"IRR(T["cf1".."cf3", "v"])"#),
+            ("ISERROR", "ISERROR(1 / 0)"),
+            ("LN", "LN(10)"),
+            ("MAX", r#"MAX(T["n1".."n3", "v"])"#),
+            ("MEDIAN", r#"MEDIAN(T["n1".."n3", "v"])"#),
+            ("MIN", r#"MIN(T["n1".."n3", "v"])"#),
+            ("MOD", "MOD(10, 3)"),
+            ("MONTH", "MONTH(DATE(2025, 1, 15))"),
+            ("NA", "NA()"),
+            ("NORM.S.DIST", "NORM.S.DIST(0, TRUE)"),
+            ("NORM.S.INV", "NORM.S.INV(0.5)"),
+            ("NOT", "NOT(FALSE)"),
+            ("NPER", "NPER(0.05, -100, 500)"),
+            ("NPV", r#"NPV(0.1, T["n1".."n3", "v"])"#),
+            ("OR", "OR(TRUE, FALSE)"),
+            (
+                "PERCENTILE.INC",
+                r#"PERCENTILE.INC(T["n1".."n3", "v"], 0.5)"#,
+            ),
+            ("PMT", "PMT(0.05, 10, -1000)"),
+            ("PV", "PV(0.05, 10, -100)"),
+            ("RATE", "RATE(10, -100, 500)"),
+            ("ROUND", "ROUND(3.14159, 2)"),
+            ("ROUNDDOWN", "ROUNDDOWN(3.14159, 2)"),
+            ("ROUNDUP", "ROUNDUP(3.14159, 2)"),
+            ("STDEV.S", r#"STDEV.S(T["n1".."n3", "v"])"#),
+            ("SUM", r#"SUM(T["n1".."n3", "v"])"#),
+            (
+                "SUMPRODUCT",
+                r#"SUMPRODUCT(T["n1".."n3", "v"], T["n1".."n3", "v"])"#,
+            ),
+            ("XIRR", r#"XIRR(T["cf1".."cf3", "v"], T["d1".."d3", "v"])"#),
+            (
+                "XLOOKUP",
+                r#"XLOOKUP(2, T["n1".."n3", "v"], T["n1".."n3", "v"])"#,
+            ),
+            ("XMATCH", r#"XMATCH(2, T["n1".."n3", "v"])"#),
+            (
+                "XNPV",
+                r#"XNPV(0.1, T["cf1".."cf3", "v"], T["d1".."d3", "v"])"#,
+            ),
+            ("YEAR", "YEAR(DATE(2025, 1, 15))"),
+            ("YEARFRAC", "YEARFRAC(DATE(2025, 1, 1), DATE(2026, 1, 1))"),
+        ];
+
+        let registry = FunctionRegistry::standard();
+        let registered: IndexSet<&str> = registry.iter().map(|(n, _)| n).collect();
+        let covered: IndexSet<&str> = cases.iter().map(|(n, _)| *n).collect();
+        let missing: Vec<&str> = registered.difference(&covered).copied().collect();
+        let extra: Vec<&str> = covered.difference(&registered).copied().collect();
+        assert!(
+            missing.is_empty(),
+            "missing built-in functions from XML _xlfn. parity sweep: {missing:?}"
+        );
+        assert!(
+            extra.is_empty(),
+            "unregistered functions in XML _xlfn. parity sweep: {extra:?}"
+        );
+        assert_eq!(cases.len(), registry.len());
+
+        let mut table = TableSpec::new("T", "All Functions");
+        table.columns = vec![ColumnSpec::new("v").with_header("Val")];
+        table.rows = vec![
+            RowSpec::new("n1").with_cell("v", 1.0),
+            RowSpec::new("n2").with_cell("v", 2.0),
+            RowSpec::new("n3").with_cell("v", 3.0),
+            RowSpec::new("cf1").with_cell("v", -100.0),
+            RowSpec::new("cf2").with_cell("v", 60.0),
+            RowSpec::new("cf3").with_cell("v", 70.0),
+            RowSpec::new("d1").with_cell("v", 45_658.0),
+            RowSpec::new("d2").with_cell("v", 46_023.0),
+            RowSpec::new("d3").with_cell("v", 46_388.0),
+        ];
+
+        for (idx, (_, formula)) in cases.iter().enumerate() {
+            table.rows.push(
+                RowSpec::new(format!("fn_{idx}")).with_cell("v", CellInput::formula(*formula)),
+            );
+        }
+
+        let manifest = ProjectManifest {
+            model_name: "AllBuiltinsParity".to_string(),
+            theme: ThemeSpec::default(),
+            sheets: vec![SheetSpec {
+                name: "Sheet1".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands(["T"]),
+            }],
+        };
+
+        let compiled = must(
+            Compiler::compile(&manifest, &[table]),
+            "compile all builtins",
+        );
+        let xlsx = must(
+            compiled.emit_workbook(&EmissionOptions::default()),
+            "emit all builtins xlsx",
+        );
+        let xml_formulas = extract_sheet1_formulas(&xlsx);
+
+        let mut prefixed_builtins = Vec::new();
+        for (idx, (fn_name, _)) in cases.iter().enumerate() {
+            let cell_id = CellId::new("T", format!("fn_{idx}"), "v");
+            let Some(cell_node) = compiled.grid.get(&cell_id) else {
+                panic!("missing cell {cell_id}");
+            };
+            let CellPayload::Formula(expr) = &cell_node.payload else {
+                panic!("expected formula in {cell_id}");
+            };
+            let Some(lowered) = compiled.lowered_map.get(&cell_id) else {
+                panic!("missing lowered formula for {cell_id}");
+            };
+            assert!(
+                !lowered.contains("_xlfn."),
+                "LoweredFormulaMap must stay clean for {fn_name}: {lowered}"
+            );
+            let Some(phys) = compiled.layout_map.get_cell(&cell_id) else {
+                panic!("missing layout coord for {cell_id}");
+            };
+            let a1 = must(
+                crate::compiler::layout::coordinate_to_a1(phys.col, phys.row),
+                "a1 coord",
+            );
+            let Some(emitted_xml_f) = xml_formulas.get(&a1) else {
+                panic!("missing <f> tag for {fn_name} at {a1}");
+            };
+
+            let clean_without_eq = lowered.strip_prefix('=').unwrap_or(lowered);
+            let expected_overhead = xlfn_prefix_overhead_utf16(expr);
+            let actual_overhead = emitted_xml_f
+                .encode_utf16()
+                .count()
+                .saturating_sub(clean_without_eq.encode_utf16().count());
+            assert_eq!(
+                expected_overhead, actual_overhead,
+                "Pass 6a _xlfn. overhead mismatch for {fn_name}: lowered={lowered}, xml={emitted_xml_f}"
+            );
+            if actual_overhead > 0 {
+                prefixed_builtins.push(*fn_name);
+            }
+        }
+        assert_eq!(
+            prefixed_builtins,
+            vec![
+                "NORM.S.DIST",
+                "NORM.S.INV",
+                "PERCENTILE.INC",
+                "STDEV.S",
+                "XLOOKUP",
+                "XMATCH",
+            ]
+        );
     }
 }

@@ -2,14 +2,18 @@
 
 use std::convert::Infallible;
 
+use indexmap::IndexSet;
+
 use crate::expr::ast::{BinaryOp, CallArg, Expr, Literal, TableRef, UnaryOp};
 use crate::functions::binder::resolve_parameter;
 use crate::functions::error::FunctionError;
 use crate::functions::registry::FunctionRegistry;
 use crate::functions::traits::{
-    BranchPolicy, ExcelFunction, LookupPolicy, ParamKind, ParamType, RolePolicy, ShapePolicy,
-    ValidationPolicy,
+    BranchPolicy, ExcelFunction, LookupPolicy, MAX_EXCEL_FORMULA_NESTING, MAX_EXCEL_FUNCTION_ARGS,
+    ParamKind, ParamType, ParameterDef, RolePolicy, ShapePolicy, ValidationPolicy,
 };
+use crate::model::MAX_EXCEL_FORMULA_STRING_UTF16;
+use crate::model::id::{ColId, RowId, TableId};
 use crate::model::table::AxisRole;
 use crate::value::{TypeError, ValueType};
 
@@ -79,6 +83,8 @@ pub struct StaticRef {
     pub axis_role: AxisRole,
     /// Per-cell static value types in row-major order (empty when element types are unavailable).
     pub elem_types: Vec<Option<ValueType>>,
+    /// Resolved cell coordinates in row-major order (empty when coordinate identity is unavailable).
+    pub cells: Vec<(TableId, RowId, ColId)>,
 }
 
 /// Error produced during static AST expression and slice-shape validation.
@@ -150,12 +156,13 @@ impl FunctionRegistry {
     where
         F: FnMut(&TableRef) -> Result<Option<StaticRef>, E>,
     {
-        self.synth_expr(expr, &mut resolve_ref)
+        self.synth_expr(expr, 0, &mut resolve_ref)
     }
 
     fn synth_expr<E, F>(
         &self,
         expr: &Expr,
+        call_depth: usize,
         resolve_ref: &mut F,
     ) -> Result<Option<ValueType>, StageAError<E>>
     where
@@ -165,7 +172,20 @@ impl FunctionRegistry {
             Expr::Literal(lit) => {
                 let vt = match lit {
                     Literal::Number(_) => ValueType::Number,
-                    Literal::String(_) => ValueType::Text,
+                    Literal::String(s) => {
+                        if s.len() > MAX_EXCEL_FORMULA_STRING_UTF16 {
+                            let utf16_len = s.encode_utf16().count();
+                            if utf16_len > MAX_EXCEL_FORMULA_STRING_UTF16 {
+                                return Err(StageAError::Function(
+                                    FunctionError::FormulaStringLiteralTooLong {
+                                        utf16_len,
+                                        max: MAX_EXCEL_FORMULA_STRING_UTF16,
+                                    },
+                                ));
+                            }
+                        }
+                        ValueType::Text
+                    }
                     Literal::Boolean(_) => ValueType::Boolean,
                 };
                 Ok(Some(vt))
@@ -194,7 +214,7 @@ impl FunctionRegistry {
 
             Expr::Unary { op, expr: inner } => match op {
                 UnaryOp::Neg => {
-                    if let Some(found) = self.synth_expr(inner, resolve_ref)?
+                    if let Some(found) = self.synth_expr(inner, call_depth, resolve_ref)?
                         && found != ValueType::Number
                     {
                         return Err(StageAError::Function(FunctionError::Type(
@@ -211,7 +231,7 @@ impl FunctionRegistry {
 
             Expr::Binary { op, left, right } => match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow => {
-                    if let Some(found) = self.synth_expr(left, resolve_ref)?
+                    if let Some(found) = self.synth_expr(left, call_depth, resolve_ref)?
                         && found != ValueType::Number
                     {
                         return Err(StageAError::Function(FunctionError::Type(
@@ -222,7 +242,7 @@ impl FunctionRegistry {
                             },
                         )));
                     }
-                    if let Some(found) = self.synth_expr(right, resolve_ref)?
+                    if let Some(found) = self.synth_expr(right, call_depth, resolve_ref)?
                         && found != ValueType::Number
                     {
                         return Err(StageAError::Function(FunctionError::Type(
@@ -241,8 +261,8 @@ impl FunctionRegistry {
                 | BinaryOp::Lte
                 | BinaryOp::Gt
                 | BinaryOp::Gte => {
-                    let left_vt = self.synth_expr(left, resolve_ref)?;
-                    let right_vt = self.synth_expr(right, resolve_ref)?;
+                    let left_vt = self.synth_expr(left, call_depth, resolve_ref)?;
+                    let right_vt = self.synth_expr(right, call_depth, resolve_ref)?;
                     if let (Some(l_vt), Some(r_vt)) = (left_vt, right_vt)
                         && l_vt != r_vt
                     {
@@ -259,25 +279,43 @@ impl FunctionRegistry {
             },
 
             Expr::FunctionCall { name, args } => {
+                let next_depth = call_depth + 1;
+                if next_depth > MAX_EXCEL_FORMULA_NESTING {
+                    return Err(StageAError::Function(
+                        FunctionError::FormulaNestingTooDeep {
+                            depth: next_depth,
+                            max: MAX_EXCEL_FORMULA_NESTING,
+                        },
+                    ));
+                }
                 let func = self.validate_call(name, args)?;
                 match func.validation_policy() {
                     ValidationPolicy::Standard => self.synth_positional_call(
                         func,
                         args,
                         PositionalPolicy::Standard,
+                        next_depth,
+                        resolve_ref,
+                    ),
+                    ValidationPolicy::UniqueCellAggregation => self.synth_positional_call(
+                        func,
+                        args,
+                        PositionalPolicy::UniqueCellAggregation,
+                        next_depth,
                         resolve_ref,
                     ),
                     ValidationPolicy::ShapeCoupled(shape_policy) => self.synth_positional_call(
                         func,
                         args,
                         PositionalPolicy::ShapeCoupled(shape_policy),
+                        next_depth,
                         resolve_ref,
                     ),
                     ValidationPolicy::Branch(branch_policy) => {
-                        self.synth_branch_call(func, args, branch_policy, resolve_ref)
+                        self.synth_branch_call(func, args, branch_policy, next_depth, resolve_ref)
                     }
                     ValidationPolicy::Lookup(lookup_policy) => {
-                        self.synth_lookup_call(func, args, lookup_policy, resolve_ref)
+                        self.synth_lookup_call(func, args, lookup_policy, next_depth, resolve_ref)
                     }
                 }
             }
@@ -288,17 +326,17 @@ impl FunctionRegistry {
         &self,
         arg_expr: &Expr,
         function: &'static str,
-        param: &'static str,
+        param: &ParameterDef,
         position: usize,
-        param_type: ParamType,
+        call_depth: usize,
         resolve_ref: &mut F,
     ) -> Result<Option<ValueType>, StageAError<E>>
     where
         F: FnMut(&TableRef) -> Result<Option<StaticRef>, E>,
     {
-        let vt_opt = self.synth_expr(arg_expr, resolve_ref)?;
+        let vt_opt = self.synth_expr(arg_expr, call_depth, resolve_ref)?;
         if let Some(found) = vt_opt {
-            check_param_value_type(found, function, param, position, param_type)?;
+            check_param_value_type(found, function, param.name, position, param.param_type)?;
         }
         Ok(vt_opt)
     }
@@ -386,6 +424,7 @@ impl FunctionRegistry {
         args: &[CallArg],
         resolved_refs: &[Option<StaticRef>],
         idx: usize,
+        call_depth: usize,
         resolve_ref: &mut F,
     ) -> Result<Option<ValueType>, StageAError<E>>
     where
@@ -420,9 +459,9 @@ impl FunctionRegistry {
             | Expr::FunctionCall { .. } => self.synth_and_check_param(
                 arg_expr,
                 func.name(),
-                param.name,
+                param,
                 position,
-                param.param_type,
+                call_depth,
                 resolve_ref,
             ),
         }
@@ -433,6 +472,7 @@ impl FunctionRegistry {
         func: &dyn ExcelFunction,
         args: &[CallArg],
         call_policy: PositionalPolicy,
+        call_depth: usize,
         resolve_ref: &mut F,
     ) -> Result<Option<ValueType>, StageAError<E>>
     where
@@ -446,8 +486,12 @@ impl FunctionRegistry {
             validate_shape_policy(func.name(), shape_policy, &shapes)?;
         }
 
-        // Pass C: Declarative `RolePolicy::MeasureOnly` runs before element `ParamType` checks.
+        // Pass C: Declarative `RolePolicy::MeasureOnly` runs before duplicate-ref and element `ParamType` checks.
         validate_role_policies(func, &resolved_refs)?;
+
+        if matches!(call_policy, PositionalPolicy::UniqueCellAggregation) {
+            validate_unique_aggregation_refs(func.name(), &resolved_refs)?;
+        }
 
         // Pass D: Per-argument value-type and subtree validation.
         for (idx, call_arg) in args.iter().enumerate() {
@@ -498,9 +542,9 @@ impl FunctionRegistry {
                     self.synth_and_check_param(
                         arg_expr,
                         func.name(),
-                        param.name,
+                        param,
                         position,
-                        param.param_type,
+                        call_depth,
                         resolve_ref,
                     )?;
                 }
@@ -515,6 +559,7 @@ impl FunctionRegistry {
         func: &dyn ExcelFunction,
         args: &[CallArg],
         branch_policy: BranchPolicy,
+        call_depth: usize,
         resolve_ref: &mut F,
     ) -> Result<Option<ValueType>, StageAError<E>>
     where
@@ -529,7 +574,14 @@ impl FunctionRegistry {
         // Pass D: Selector value-type check followed by left-to-right branch arm unification.
         let start_idx = match branch_policy {
             BranchPolicy::If | BranchPolicy::Choose => {
-                self.synth_resolved_scalar_arg(func, args, &resolved_refs, 0, resolve_ref)?;
+                self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    0,
+                    call_depth,
+                    resolve_ref,
+                )?;
                 1
             }
             BranchPolicy::ErrorTrap => 0,
@@ -537,8 +589,14 @@ impl FunctionRegistry {
 
         let mut unifier = BranchTypeUnifier::new(func.name());
         for idx in start_idx..args.len() {
-            let arm_vt =
-                self.synth_resolved_scalar_arg(func, args, &resolved_refs, idx, resolve_ref)?;
+            let arm_vt = self.synth_resolved_scalar_arg(
+                func,
+                args,
+                &resolved_refs,
+                idx,
+                call_depth,
+                resolve_ref,
+            )?;
             unifier.record(idx + 1, arm_vt)?;
         }
 
@@ -550,6 +608,7 @@ impl FunctionRegistry {
         func: &dyn ExcelFunction,
         args: &[CallArg],
         lookup_policy: LookupPolicy,
+        call_depth: usize,
         resolve_ref: &mut F,
     ) -> Result<Option<ValueType>, StageAError<E>>
     where
@@ -589,8 +648,22 @@ impl FunctionRegistry {
                     )?,
                     None => None,
                 };
-                self.synth_resolved_scalar_arg(func, args, &resolved_refs, 1, resolve_ref)?;
-                self.synth_resolved_scalar_arg(func, args, &resolved_refs, 2, resolve_ref)?;
+                self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    1,
+                    call_depth,
+                    resolve_ref,
+                )?;
+                self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    2,
+                    call_depth,
+                    resolve_ref,
+                )?;
                 Ok(arr_vt)
             }
 
@@ -616,8 +689,14 @@ impl FunctionRegistry {
                 validate_role_policies(func, &resolved_refs)?;
 
                 // Pass D: Left-to-right synthesis, homogeneity, and branch unification (pos 1..=6).
-                let lookup_vt =
-                    self.synth_resolved_scalar_arg(func, args, &resolved_refs, 0, resolve_ref)?;
+                let lookup_vt = self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    0,
+                    call_depth,
+                    resolve_ref,
+                )?;
 
                 if let Some(res_l) = resolved_refs.get(1).and_then(Option::as_ref) {
                     validate_homogeneous_elem_types(
@@ -641,12 +720,32 @@ impl FunctionRegistry {
                 };
                 let mut unifier = BranchTypeUnifier::with_initial(func.name(), ret_vt);
 
-                let nf_vt =
-                    self.synth_resolved_scalar_arg(func, args, &resolved_refs, 3, resolve_ref)?;
+                let nf_vt = self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    3,
+                    call_depth,
+                    resolve_ref,
+                )?;
                 unifier.record(4, nf_vt)?;
 
-                self.synth_resolved_scalar_arg(func, args, &resolved_refs, 4, resolve_ref)?;
-                self.synth_resolved_scalar_arg(func, args, &resolved_refs, 5, resolve_ref)?;
+                self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    4,
+                    call_depth,
+                    resolve_ref,
+                )?;
+                self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    5,
+                    call_depth,
+                    resolve_ref,
+                )?;
 
                 Ok(unifier.unified())
             }
@@ -660,8 +759,14 @@ impl FunctionRegistry {
                 validate_role_policies(func, &resolved_refs)?;
 
                 // Pass D: Left-to-right synthesis and homogeneity validation (pos 1..=4).
-                let lookup_vt =
-                    self.synth_resolved_scalar_arg(func, args, &resolved_refs, 0, resolve_ref)?;
+                let lookup_vt = self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    0,
+                    call_depth,
+                    resolve_ref,
+                )?;
 
                 if let Some(res_l) = resolved_refs.get(1).and_then(Option::as_ref) {
                     validate_homogeneous_elem_types(
@@ -673,8 +778,22 @@ impl FunctionRegistry {
                     )?;
                 }
 
-                self.synth_resolved_scalar_arg(func, args, &resolved_refs, 2, resolve_ref)?;
-                self.synth_resolved_scalar_arg(func, args, &resolved_refs, 3, resolve_ref)?;
+                self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    2,
+                    call_depth,
+                    resolve_ref,
+                )?;
+                self.synth_resolved_scalar_arg(
+                    func,
+                    args,
+                    &resolved_refs,
+                    3,
+                    call_depth,
+                    resolve_ref,
+                )?;
 
                 Ok(Some(ValueType::Number))
             }
@@ -687,7 +806,28 @@ type ResolvedArgShapes = (Vec<Option<(usize, usize)>>, Vec<Option<StaticRef>>);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PositionalPolicy {
     Standard,
+    UniqueCellAggregation,
     ShapeCoupled(ShapePolicy),
+}
+
+fn validate_unique_aggregation_refs(
+    function: &'static str,
+    resolved_refs: &[Option<StaticRef>],
+) -> Result<(), FunctionError> {
+    let mut seen: IndexSet<&(TableId, RowId, ColId)> = IndexSet::new();
+    for res in resolved_refs.iter().flatten() {
+        for cell in &res.cells {
+            if !seen.insert(cell) {
+                return Err(FunctionError::DuplicateAggregationReference {
+                    function,
+                    table: cell.0.clone(),
+                    row: cell.1.clone(),
+                    col: cell.2.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_role_policies(
@@ -869,12 +1009,13 @@ pub(crate) fn validate_signature(
         });
     }
 
-    if let Some(max) = func.max_args()
-        && args.len() > max
-    {
+    let effective_max = func
+        .max_args()
+        .map_or(MAX_EXCEL_FUNCTION_ARGS, |m| m.min(MAX_EXCEL_FUNCTION_ARGS));
+    if args.len() > effective_max {
         return Err(FunctionError::TooManyArguments {
             function: func.name(),
-            expected: max,
+            expected: effective_max,
             found: args.len(),
         });
     }

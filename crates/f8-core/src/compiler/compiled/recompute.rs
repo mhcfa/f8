@@ -13,12 +13,14 @@ use crate::compiler::eval::{
 use crate::compiler::ir::cell::CellPayload;
 use crate::compiler::ir::id::CellId;
 use crate::functions::registry::FunctionRegistry;
+use crate::model::MAX_EXCEL_CELL_STRING_UTF16;
 use crate::model::error::ModelError;
 use crate::model::id::{ColId, RowId, TableId};
 use crate::model::table::ValueLiteral;
 use crate::value::{CellValue, ValueType};
 
 use super::CompiledModel;
+use super::diagnostics::{self, CheckOptions, CheckReport, Diagnostic, DiagnosticFilter};
 use super::error::InspectionError;
 use super::model::CellError;
 
@@ -38,7 +40,8 @@ impl CompiledModel {
     ///
     /// # Errors
     /// Returns [`CompilerError::Inspection`] if an override coordinate does not exist,
-    /// [`CompilerError::Model`] if a numeric override is non-finite, or [`CompilerError::Eval`]
+    /// [`CompilerError::Model`] if a numeric override is non-finite or a string override exceeds
+    /// `32,767` UTF-16 code units (`ModelError::StringTooLong`), or [`CompilerError::Eval`]
     /// if incremental Stage A static validation or Stage B runtime evaluation fails.
     pub fn recompute(
         self: &Arc<Self>,
@@ -52,7 +55,8 @@ impl CompiledModel {
     ///
     /// # Errors
     /// Returns [`CompilerError::Inspection`] if an override coordinate does not exist,
-    /// [`CompilerError::Model`] if a numeric override is non-finite, or [`CompilerError::Eval`]
+    /// [`CompilerError::Model`] if a numeric override is non-finite or a string override exceeds
+    /// `32,767` UTF-16 code units (`ModelError::StringTooLong`), or [`CompilerError::Eval`]
     /// if incremental Stage A static validation or Stage B runtime evaluation fails.
     pub fn recompute_with_registry(
         self: &Arc<Self>,
@@ -69,7 +73,8 @@ impl RecomputedModel {
     ///
     /// # Errors
     /// Returns [`CompilerError::Inspection`] if an override coordinate does not exist,
-    /// [`CompilerError::Model`] if a numeric override is non-finite, or [`CompilerError::Eval`]
+    /// [`CompilerError::Model`] if a numeric override is non-finite or a string override exceeds
+    /// `32,767` UTF-16 code units (`ModelError::StringTooLong`), or [`CompilerError::Eval`]
     /// if incremental Stage A static validation or Stage B runtime evaluation fails.
     pub fn recompute(
         &self,
@@ -83,7 +88,8 @@ impl RecomputedModel {
     ///
     /// # Errors
     /// Returns [`CompilerError::Inspection`] if an override coordinate does not exist,
-    /// [`CompilerError::Model`] if a numeric override is non-finite, or [`CompilerError::Eval`]
+    /// [`CompilerError::Model`] if a numeric override is non-finite or a string override exceeds
+    /// `32,767` UTF-16 code units (`ModelError::StringTooLong`), or [`CompilerError::Eval`]
     /// if incremental Stage A static validation or Stage B runtime evaluation fails.
     pub fn recompute_with_registry(
         &self,
@@ -142,8 +148,38 @@ impl RecomputedModel {
             .cell_formatted_with(table, row, col, unit, self.value_lookup())
     }
 
-    /// Returns all active runtime Excel domain errors in deterministic canonical
-    /// `sheet -> band -> lane -> table -> row -> column` order.
+    /// Runs a bounded health-check triage combining immutable base layout/AST diagnostics with
+    /// overlay runtime error evaluation.
+    ///
+    /// # Errors
+    /// Returns [`InspectionError::TableNotFound`] if any table in `options.input_tables` does not exist.
+    pub fn check(&self, options: &CheckOptions) -> Result<CheckReport, InspectionError> {
+        diagnostics::check_with(&self.base, self.value_lookup(), options)
+    }
+
+    /// Queries structured diagnostic records combining immutable base layout/AST diagnostics with
+    /// overlay runtime error evaluation.
+    ///
+    /// # Errors
+    /// Returns [`InspectionError::SheetNotFound`] if any sheet in `filter.sheets` does not exist,
+    /// or [`InspectionError::TableNotFound`] if any table in `filter.tables` or `filter.input_tables`
+    /// does not exist.
+    pub fn diagnostics(
+        &self,
+        filter: &DiagnosticFilter,
+    ) -> Result<Vec<Diagnostic>, InspectionError> {
+        diagnostics::diagnostics_with(&self.base, self.value_lookup(), filter)
+    }
+
+    /// Fast-path check returning `true` iff any error-severity runtime error exists in the recomputed view.
+    #[must_use]
+    pub fn has_errors(&self) -> bool {
+        diagnostics::has_errors_with(&self.base, self.value_lookup())
+    }
+
+    /// Returns all active runtime Excel domain errors sorted roots-first (`Error`-severity roots
+    /// before unpropagated `NA()` roots, then propagated cascades), breaking ties by canonical
+    /// `sheet -> band -> lane -> table -> row -> column` position.
     #[must_use]
     pub fn errors(&self) -> Vec<CellError> {
         self.base.errors_with(self.value_lookup())
@@ -223,15 +259,30 @@ fn recompute_from(
             )));
         };
 
-        if let ValueLiteral::Number(n) = literal
-            && !n.is_finite()
-        {
-            return Err(CompilerError::Model(ModelError::NonFiniteCellNumber {
-                table: cell_id.table.clone(),
-                row: cell_id.row.clone(),
-                column: cell_id.col.clone(),
-                value: *n,
-            }));
+        match literal {
+            ValueLiteral::Number(n) if !n.is_finite() => {
+                return Err(CompilerError::Model(ModelError::NonFiniteCellNumber {
+                    table: cell_id.table.clone(),
+                    row: cell_id.row.clone(),
+                    column: cell_id.col.clone(),
+                    value: *n,
+                }));
+            }
+            ValueLiteral::String(s) if s.len() > MAX_EXCEL_CELL_STRING_UTF16 => {
+                let utf16_len = s.encode_utf16().count();
+                if utf16_len > MAX_EXCEL_CELL_STRING_UTF16 {
+                    return Err(CompilerError::Model(ModelError::StringTooLong {
+                        table: cell_id.table.clone(),
+                        context: format!("row '{}', column '{}' cell", cell_id.row, cell_id.col),
+                        utf16_len,
+                        max: MAX_EXCEL_CELL_STRING_UTF16,
+                    }));
+                }
+            }
+            ValueLiteral::Number(_)
+            | ValueLiteral::String(_)
+            | ValueLiteral::Boolean(_)
+            | ValueLiteral::Null => {}
         }
 
         let prev_val = lookup_active_value(&base, prev_values, cell_id);

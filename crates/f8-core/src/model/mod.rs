@@ -29,8 +29,9 @@ pub use print::{
     PaperSize, PrintFitMode, SheetPrintSpec, compile_header_footer, validate_header_footer_spec,
 };
 pub use table::{
-    AxisRole, CellInput, ColumnSpec, DataColumnSpec, DataRowSpec, DetailedCellInput, RowSpec,
-    SectionHeaderRowSpec, TableSpec, ValueLiteral, validate_tables,
+    AxisRole, CellInput, ColumnSpec, DataColumnSpec, DataRowSpec, DetailedCellInput,
+    MAX_EXCEL_CELL_STRING_UTF16, MAX_EXCEL_NOTE_UTF16, RowSpec, SectionHeaderRowSpec, TableSpec,
+    ValueLiteral, validate_tables,
 };
 pub use theme::{
     BorderStyle, BordersConfig, ConditionalFormatThemeConfig, FormatDefaults, MetricsConfig,

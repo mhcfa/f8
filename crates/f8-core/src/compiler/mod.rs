@@ -13,11 +13,14 @@ pub mod layout;
 pub mod lowering;
 
 pub use compiled::{
-    CellError, CellInspection, CellNeighborInspection, ColumnInspection, CompiledModel,
-    DependencyNode, DependencyTree, InspectionError, ModelMarkdownDetail, ModelMarkdownOptions,
-    ModelSummary, RecomputedModel, RowInspection, SheetCellInspection, SheetCellKind,
-    SheetInspection, SheetRowInspection, SheetSummary, TableCellInfo, TableInspection,
-    TableSummary, parse_coordinate_tokens,
+    ActionSyntax, CellError, CellInspection, CellNeighborInspection, CheckItem, CheckOptions,
+    CheckReport, CheckStatus, ColumnInspection, CompiledModel, DependencyNode,
+    DependencyTraceFormat, DependencyTraceOptions, DependencyTree, DependencyTruncation,
+    Diagnostic, DiagnosticCode, DiagnosticFilter, DiagnosticSeverity, FORMULA_COMPLEXITY_MAX_REFS,
+    FORMULA_COMPLEXITY_MAX_UTF16, InspectionError, MAX_CHECK_TARGETS, ModelMarkdownDetail,
+    ModelMarkdownOptions, ModelSummary, NextAction, RecomputedModel, RowInspection,
+    RuntimeErrorOrigin, SheetCellInspection, SheetCellKind, SheetInspection, SheetRowInspection,
+    SheetSummary, TableCellInfo, TableInspection, TableSummary, parse_coordinate_tokens,
 };
 pub use emission::{
     CellFormatKey, EmissionError, EmissionOptions, FormatCache, SpanEdge, WorkbookEmitter,
@@ -28,7 +31,7 @@ pub use layout::{
     LayoutError, LayoutMap, LayoutPlanner, PhysicalCoordinate, PrintArea, SheetLayout,
     SheetPrintLayout, StyleRole, TablePlacement, col_to_excel_col,
 };
-pub use lowering::{FormulaLowerer, LoweredFormulaMap, LoweringError};
+pub use lowering::{FormulaLowerer, LoweredFormulaMap, LoweringError, MAX_EXCEL_FORMULA_UTF16};
 
 use crate::functions::registry::FunctionRegistry;
 use crate::model::manifest::ProjectManifest;

@@ -19,6 +19,32 @@ export type ExcelErrorCode =
   | "#N/A"
   | "#NAME?"
 
+export type DiagnosticCode =
+  | "RUNTIME_ERROR"
+  | "PRINT_LOW_SCALE"
+  | "PRINT_PAGE_OVERFLOW"
+  | "SUBTITLE_OVERFLOW"
+  | "HEADER_CLIP"
+  | "GRID_MEASURE_TEXT_INFLATION"
+  | "AUTO_MIXED_COLUMN_ROLES"
+  | "STACKED_COLUMN_MISALIGNMENT"
+  | "SUBTOTAL_DOUBLE_COUNT"
+  | "IFERROR_ZERO_IN_DISTRIBUTION"
+  | "DEAD_VECTOR_EXPR"
+  | "FORMULA_COMPLEXITY"
+  | "VECTOR_LITERAL_OVERRIDE"
+  | "UNREFERENCED_INPUT"
+
+export type DiagnosticSeverity = "error" | "warning"
+
+export type RuntimeErrorOrigin = "root" | "propagated"
+
+export type CheckStatus = "clean" | "warnings" | "errors"
+
+export type DependencyTruncation = "none" | "already_expanded" | "max_depth"
+
+export type DependencyTraceFormat = "tree" | "flat"
+
 export type ModelMarkdownDetail = "values" | "index" | "layout"
 
 export type FormatPreset =
@@ -246,8 +272,84 @@ export interface CellError {
   readonly sheet: string
   readonly physicalAddress: string
   readonly error: ExcelErrorCode
+  readonly origin: RuntimeErrorOrigin
+  readonly rootCauses: readonly CellCoordinate[]
   readonly formulaExpr: string | null
   readonly excelFormula: string | null
+}
+
+export interface DiagnosticsNextAction {
+  readonly kind: "diagnostics"
+  readonly codes: readonly DiagnosticCode[]
+  readonly severity: DiagnosticSeverity | null
+  readonly rootsOnly: boolean
+  readonly sheets: readonly string[]
+  readonly tables: readonly string[]
+}
+
+export interface LayoutNextAction {
+  readonly kind: "layout"
+  readonly sheets: readonly string[]
+}
+
+export interface UnreferencedInputsNextAction {
+  readonly kind: "unreferenced_inputs"
+  readonly tables: readonly string[]
+}
+
+export type NextAction =
+  | DiagnosticsNextAction
+  | LayoutNextAction
+  | UnreferencedInputsNextAction
+
+export interface Diagnostic {
+  readonly code: DiagnosticCode
+  readonly severity: DiagnosticSeverity
+  readonly origin: RuntimeErrorOrigin | null
+  readonly excelError: ExcelErrorCode | null
+  readonly isExplicitNa: boolean | null
+  readonly sheet: string | null
+  readonly table: string | null
+  readonly coordinate: CellCoordinate | null
+  readonly physicalAddress: string | null
+  readonly rootCauses: readonly CellCoordinate[]
+  readonly message: string
+}
+
+export interface CheckItem {
+  readonly code: DiagnosticCode
+  readonly severity: DiagnosticSeverity
+  readonly count: number
+  readonly rootCount: number | null
+  readonly affectedTargets: readonly string[]
+  readonly truncatedCount: number
+  readonly nextAction: NextAction
+}
+
+export interface CheckReportData {
+  readonly status: CheckStatus
+  readonly errorCount: number
+  readonly rootErrorCount: number
+  readonly warningCount: number
+  readonly items: readonly CheckItem[]
+}
+
+export interface CheckOptions {
+  readonly inputTables?: readonly string[]
+}
+
+export interface DiagnosticFilter {
+  readonly codes?: readonly DiagnosticCode[]
+  readonly severity?: DiagnosticSeverity
+  readonly sheets?: readonly string[]
+  readonly tables?: readonly string[]
+  readonly rootsOnly?: boolean
+  readonly inputTables?: readonly string[]
+}
+
+export interface UnreferencedInputsOptions {
+  readonly sheets?: readonly string[]
+  readonly tables?: readonly string[]
 }
 
 export interface ModelMarkdownOptions {
@@ -263,8 +365,10 @@ export interface TableSummary {
   readonly rowCount: number
   readonly colCount: number
   readonly cellCount: number
-  readonly driverCount: number
-  readonly formulaCount: number
+  readonly measureInputs: number
+  readonly formulaCells: number
+  readonly descriptorCells: number
+  readonly emptyCells: number
 }
 
 export interface SheetSummary {
@@ -280,8 +384,14 @@ export interface ModelSummary {
   readonly totalSheets: number
   readonly totalTables: number
   readonly totalCells: number
-  readonly totalDrivers: number
-  readonly totalFormulas: number
+  readonly totalMeasureInputs: number
+  readonly totalFormulaCells: number
+  readonly totalDescriptorCells: number
+  readonly totalEmptyCells: number
+  readonly errorCount: number
+  readonly rootErrorCount: number
+  readonly warningCount: number
+  readonly diagnosticsByCode: Readonly<Partial<Record<DiagnosticCode, number>>>
 }
 
 export interface CellNeighborInspection {
@@ -329,6 +439,7 @@ export interface RowInspection {
   readonly indent: number
   readonly style: SemanticStyle | null
   readonly shade: Shade | null
+  readonly note: string | null
 }
 
 export interface TableCellInfo {
@@ -343,6 +454,7 @@ export interface TableCellInfo {
   readonly format: FormatPreset | null
   readonly decimals: number | null
   readonly currency: CurrencyCode | null
+  readonly note: string | null
 }
 
 export interface FormatDefaults {
@@ -401,8 +513,10 @@ export interface DependencyNode {
   readonly sheetAddress: string
   readonly value: CellValueDict | null
   readonly formattedValue: string | null
+  readonly formulaExpr: string | null
   readonly excelFormula: string | null
-  readonly isPruned: boolean
+  readonly depth: number
+  readonly truncation: DependencyTruncation
   readonly children: readonly DependencyNode[]
 }
 
@@ -416,6 +530,7 @@ export interface DependencyTree {
 export interface EmissionOptions {
   readonly valuesOnly?: boolean
   readonly omitFormulaCache?: boolean
+  readonly strict?: boolean
   readonly title?: string
   readonly author?: string
 }
@@ -426,6 +541,8 @@ export interface FormattedOptions {
 
 export interface DependencyTraceOptions {
   readonly recursive?: boolean
+  readonly maxDepth?: number
+  readonly format?: DependencyTraceFormat
 }
 
 export type TableOrient = "records" | "dict" | "index" | "split"

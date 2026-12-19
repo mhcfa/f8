@@ -25,4 +25,11 @@ pub enum InspectionError {
         "Invalid coordinate '{0}': expected 3 positional arguments (<table row col>) or 1 canonical IR string (Table[\"row\", \"col\"])"
     )]
     InvalidCoordinate(String),
+
+    /// Invalid option or filter argument supplied to an inspection query.
+    #[error("{reason}")]
+    InvalidOption {
+        /// Human-readable reason explaining the invalid option or constraint violation.
+        reason: String,
+    },
 }

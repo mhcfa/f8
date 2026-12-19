@@ -662,12 +662,12 @@ def _build_parity_model() -> CompiledModel:
 
 EXPECTED_PARITY_VALUES_MD = (
     "# ParityModel\n"
-    "Sheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3\n"
+    "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty)"
+    " | Errors: 2 | Warnings: 2\n"
     "\n"
     "## Runtime Errors\n"
     "\n"
     '- `IncomeStatement["div_err", "2024E"]` (`\'Financials\'!E15`): `#DIV/0!` (`=1/0`)\n'
-    '- `PureMeasures["r1", "c2"]` (`\'Financials\'!C21`): `#N/A` (`=NA()`)\n'
     '- `Comps["msft_row", "ev"]` (`\'Valuation\'!D6`): `#NUM!` (`=LN(-1)`)\n'
     "\n"
     "## Sheet: Financials\n"
@@ -712,12 +712,12 @@ EXPECTED_PARITY_VALUES_MD = (
 
 EXPECTED_PARITY_INDEX_MD = (
     "# ParityModel\n"
-    "Sheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3\n"
+    "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty)"
+    " | Errors: 2 | Warnings: 2\n"
     "\n"
     "## Runtime Errors\n"
     "\n"
     '- `IncomeStatement["div_err", "2024E"]` (`\'Financials\'!E15`): `#DIV/0!` (`=1/0`)\n'
-    '- `PureMeasures["r1", "c2"]` (`\'Financials\'!C21`): `#N/A` (`=NA()`)\n'
     '- `Comps["msft_row", "ev"]` (`\'Valuation\'!D6`): `#NUM!` (`=LN(-1)`)\n'
     "\n"
     "## Sheet: Financials\n"
@@ -760,13 +760,18 @@ EXPECTED_PARITY_INDEX_MD = (
 
 EXPECTED_PARITY_LAYOUT_MD = (
     "# ParityModel\n"
-    "Sheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3\n"
+    "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty)"
+    " | Errors: 2 | Warnings: 2\n"
     "\n"
-    "## Runtime Errors\n"
+    "## Diagnostics\n"
     "\n"
-    '- `IncomeStatement["div_err", "2024E"]` (`\'Financials\'!E15`): `#DIV/0!` (`=1/0`)\n'
-    '- `PureMeasures["r1", "c2"]` (`\'Financials\'!C21`): `#N/A` (`=NA()`)\n'
-    '- `Comps["msft_row", "ev"]` (`\'Valuation\'!D6`): `#NUM!` (`=LN(-1)`)\n'
+    '- [error] `RUNTIME_ERROR` `IncomeStatement["div_err", "2024E"]`'
+    " (`'Financials'!E15`): Root runtime error #DIV/0!\n"
+    '- [error] `RUNTIME_ERROR` `Comps["msft_row", "ev"]`'
+    " (`'Valuation'!D6`): Root runtime error #NUM!\n"
+    "- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Financials`:"
+    " Column B mixes descriptor (IncomeStatement.line_item) and measure"
+    " (PureMeasures.c1) roles, inflating width to 14.00 (measure-only 12.00)\n"
     "\n"
     "## Sheet: Financials\n"
     "Layout: auto | Bounds: B2:E22 (21r x 4c, w:40)\n"
@@ -806,10 +811,10 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
     assert clean.errors() == []
     clean_md = clean.to_markdown()
     assert type(clean_md) is str
-    assert "| Errors: 0\n" in clean_md
+    assert "| Errors: 0 | Warnings: 0\n" in clean_md
     assert "## Runtime Errors" not in clean_md
 
-    # Scenario 2: Deterministic error list across sheets/tables
+    # Scenario 2: Deterministic error list across sheets/tables (error roots before warning roots)
     compiled = _build_parity_model()
     errs: list[CellError] = compiled.errors()
     assert errs == [
@@ -818,24 +823,30 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
             "sheet": "Financials",
             "physical_address": "'Financials'!E15",
             "error": "#DIV/0!",
+            "origin": "root",
+            "root_causes": [],
             "formula_expr": "1 / 0",
             "excel_formula": "=1/0",
-        },
-        {
-            "coordinate": {"table": "PureMeasures", "row": "r1", "col": "c2"},
-            "sheet": "Financials",
-            "physical_address": "'Financials'!C21",
-            "error": "#N/A",
-            "formula_expr": "NA()",
-            "excel_formula": "=NA()",
         },
         {
             "coordinate": {"table": "Comps", "row": "msft_row", "col": "ev"},
             "sheet": "Valuation",
             "physical_address": "'Valuation'!D6",
             "error": "#NUM!",
+            "origin": "root",
+            "root_causes": [],
             "formula_expr": "LN(-1)",
             "excel_formula": "=LN(-1)",
+        },
+        {
+            "coordinate": {"table": "PureMeasures", "row": "r1", "col": "c2"},
+            "sheet": "Financials",
+            "physical_address": "'Financials'!C21",
+            "error": "#N/A",
+            "origin": "root",
+            "root_causes": [],
+            "formula_expr": "NA()",
+            "excel_formula": "=NA()",
         },
     ]
 
@@ -863,13 +874,13 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
 
     # Scenarios 6 & 7: Filtering, union, deduplication, empty allowlists, empty sheet, strict errors
     md_val_only = compiled.to_markdown(sheets=("Valuation",))
-    assert "| Errors: 3\n" in md_val_only
+    assert "| Errors: 2 | Warnings: 2\n" in md_val_only
     assert "## Runtime Errors" in md_val_only
     assert 'Comps["msft_row", "ev"]' in md_val_only
     assert "IncomeStatement" not in md_val_only
 
     md_notes_only = compiled.to_markdown(sheets=["Notes"])
-    assert "| Errors: 3\n" in md_notes_only
+    assert "| Errors: 2 | Warnings: 2\n" in md_notes_only
     assert "## Runtime Errors" not in md_notes_only
     assert "## Sheet: Notes\n\n_(no tables)_\n" in md_notes_only
 
@@ -883,7 +894,9 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
     assert md_union.index("## Sheet: Financials") < md_union.index("## Sheet: Valuation")
 
     expected_header_only = (
-        "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (19 drivers, 6 formulas) | Errors: 3\n"
+        "# ParityModel\n"
+        "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty)"
+        " | Errors: 2 | Warnings: 2\n"
     )
     assert compiled.to_markdown(sheets=[]) == expected_header_only
     assert compiled.to_markdown(tables=[]) == expected_header_only
@@ -913,7 +926,8 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
 
 
 def test_compiled_model_layout_markdown_scenarios() -> None:
-    # Partial tables filter in layout mode tags unselected siblings as (context) and scopes errors
+    # Partial tables filter in layout mode tags unselected siblings as (context)
+    # and omits non-layout warnings from ## Diagnostics.
     parity = _build_parity_model()
     md_partial = parity.to_markdown("layout", tables=["PureMeasures"])
     assert "## Sheet: Financials\n" in md_partial
@@ -922,8 +936,14 @@ def test_compiled_model_layout_markdown_scenarios() -> None:
     assert "  - `IncomeStatement` (context) [B2:E15]" in md_partial
     assert "  - `PureMeasures` [B18:C22]" in md_partial
     assert "  - `PureMeasures` (context)" not in md_partial
-    assert 'PureMeasures["r1", "c2"]' in md_partial
+    assert "## Diagnostics" not in md_partial
+    assert 'PureMeasures["r1", "c2"]' not in md_partial
     assert 'IncomeStatement["div_err", "2024E"]' not in md_partial
+
+    md_partial_err = parity.to_markdown("layout", tables=["IncomeStatement"])
+    assert "## Diagnostics" in md_partial_err
+    assert 'IncomeStatement["div_err", "2024E"]' in md_partial_err
+    assert 'Comps["msft_row", "ev"]' not in md_partial_err
 
     # Grid layout with multi-lane geometry, uniform width inflation, and auto chrome metadata
     model = Model("LayoutEndToEnd")
@@ -1005,8 +1025,10 @@ def test_compiled_model_layout_markdown_scenarios() -> None:
     victim.add_row("r1", cells={"item": "Revenue", "val": 2.0})  # 7+1=8, stretched to 3c
 
     diag_md = diag_model.compile().to_markdown("layout")
-    culprit_line = next(line for line in diag_md.splitlines() if "`Culprit`" in line)
-    victim_line = next(line for line in diag_md.splitlines() if "`Victim`" in line)
+    assert "## Diagnostics" in diag_md
+    assert "SUBTITLE_OVERFLOW" in diag_md
+    culprit_line = next(line for line in diag_md.splitlines() if "`Culprit` [" in line)
+    victim_line = next(line for line in diag_md.splitlines() if "`Victim` [" in line)
     assert "sub:1(73ch>w)" in culprit_line
     assert "cols: desc B..D(3c, req:25), measure E(1c)" in culprit_line
     assert "sub:1 hdr:" in victim_line
@@ -1114,7 +1136,8 @@ def test_bold_style_values_index_and_table_auditor_markdown() -> None:
 
 EXPECTED_BAND_LANE_PARITY_FULL_MD = (
     "# BandLaneParity\n"
-    "Sheets: 3 | Tables: 9 | Cells: 25 (25 drivers, 0 formulas) | Errors: 0\n"
+    "Sheets: 3 | Tables: 9 | Cells: 25 (15 inputs, 0 formulas, 10 descriptors, 0 empty)"
+    " | Errors: 0 | Warnings: 0\n"
     "\n"
     "## Sheet: DashAuto\n"
     "Layout: auto | Bounds: B2:F26 (25r x 5c, w:60)\n"
@@ -1161,7 +1184,8 @@ EXPECTED_BAND_LANE_PARITY_FULL_MD = (
 
 EXPECTED_BAND_LANE_PARITY_PARTIAL_MD = (
     "# BandLaneParity\n"
-    "Sheets: 3 | Tables: 9 | Cells: 25 (25 drivers, 0 formulas) | Errors: 0\n"
+    "Sheets: 3 | Tables: 9 | Cells: 25 (15 inputs, 0 formulas, 10 descriptors, 0 empty)"
+    " | Errors: 0 | Warnings: 0\n"
     "\n"
     "## Sheet: DashAuto\n"
     "Layout: auto | Bounds: B2:F26 (25r x 5c, w:60)\n"

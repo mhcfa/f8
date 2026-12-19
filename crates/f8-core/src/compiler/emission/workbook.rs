@@ -51,6 +51,8 @@ pub struct EmissionOptions {
     pub title: Option<String>,
     /// Document author metadata in docProps/core.xml.
     pub author: Option<String>,
+    /// When true, aborts workbook emission with `EmissionError::StrictCheckFailed` if `has_errors()` is true.
+    pub strict: bool,
 }
 
 impl EmissionOptions {
@@ -85,6 +87,13 @@ impl EmissionOptions {
     #[must_use]
     pub fn with_author(mut self, author: impl Into<String>) -> Self {
         self.author = Some(author.into());
+        self
+    }
+
+    /// Builder method enabling or disabling strict runtime-error emission gating.
+    #[must_use]
+    pub const fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
         self
     }
 }

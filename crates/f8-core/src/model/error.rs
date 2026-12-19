@@ -94,11 +94,21 @@ pub enum ModelError {
     #[error("Table '{table}': duplicate table id '{table}' across project")]
     DuplicateTableId { table: TableId },
 
-    #[error("Table '{table}' has no columns declared")]
+    #[error("Table '{table}' has no data columns declared")]
     EmptyColumns { table: TableId },
 
-    #[error("Table '{table}' has no rows declared")]
+    #[error("Table '{table}' has no data rows declared")]
     EmptyRows { table: TableId },
+
+    #[error(
+        "Table '{table}': {context} length ({utf16_len} UTF-16 code units) exceeds Excel's maximum ({max})"
+    )]
+    StringTooLong {
+        table: TableId,
+        context: String,
+        utf16_len: usize,
+        max: usize,
+    },
 
     #[error("Project manifest must declare at least one worksheet")]
     EmptySheets,
@@ -390,4 +400,22 @@ pub enum ModelError {
         upper_slot: ScaleAnchorSlot,
         upper_value: f64,
     },
+
+    #[error(
+        "Table '{table}': conditional format rule #{rule_index} is completely shadowed by earlier rule(s) {}",
+        format_rule_indices(shadowed_by)
+    )]
+    ShadowedConditionalFormatRule {
+        table: TableId,
+        rule_index: usize,
+        shadowed_by: Vec<usize>,
+    },
+}
+
+fn format_rule_indices(indices: &[usize]) -> String {
+    indices
+        .iter()
+        .map(|idx| format!("#{idx}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }

@@ -95,7 +95,8 @@ fn test_scenario_1_category_folder_modularization_and_registration() {
     }
 
     // Invariant: Every FunctionCategory::Math function (13 total) enforces ParamType::Number, return_type Some(Number),
-    // ValidationPolicy::Standard (except SUMPRODUCT), and RolePolicy::MeasureOnly on range-accepting parameters
+    // expected ValidationPolicy (UniqueCellAggregation for SUM/AVERAGE/COUNT, ShapeCoupled for SUMPRODUCT, Standard otherwise),
+    // and RolePolicy::MeasureOnly on range-accepting parameters
     let mut math_count = 0usize;
     for (name, func) in registry.iter() {
         if func.category() == FunctionCategory::Math {
@@ -105,7 +106,13 @@ fn test_scenario_1_category_folder_modularization_and_registration() {
                 Some(ValueType::Number),
                 "Math function {name} must return Some(ValueType::Number)"
             );
-            if name != "SUMPRODUCT" {
+            if matches!(name, "SUM" | "AVERAGE" | "COUNT") {
+                assert_eq!(
+                    func.validation_policy(),
+                    ValidationPolicy::UniqueCellAggregation,
+                    "Math function {name} must use ValidationPolicy::UniqueCellAggregation"
+                );
+            } else if name != "SUMPRODUCT" {
                 assert_eq!(
                     func.validation_policy(),
                     ValidationPolicy::Standard,
@@ -206,6 +213,7 @@ fn test_scenario_2_average_calculation_and_empty_divisor() {
             cols: 1,
             axis_role: AxisRole::Measure,
             elem_types: vec![Some(ValueType::Number), Some(ValueType::Text)],
+            cells: Vec::new(),
         }))
     };
     assert_eq!(
@@ -267,6 +275,7 @@ fn test_scenario_3_count_semantics_and_retired_counta() {
             cols: 1,
             axis_role: AxisRole::Measure,
             elem_types: vec![Some(ValueType::Number), Some(ValueType::Text)],
+            cells: Vec::new(),
         }))
     };
     assert_eq!(
@@ -291,6 +300,7 @@ fn test_scenario_3_count_semantics_and_retired_counta() {
             cols: 1,
             axis_role: AxisRole::Descriptor,
             elem_types: vec![Some(ValueType::Number); 2],
+            cells: Vec::new(),
         }))
     };
     assert_eq!(
@@ -459,6 +469,7 @@ fn test_scenario_4_max_and_min_with_range_filtering_and_empty_fallback() {
             cols: 1,
             axis_role: AxisRole::Measure,
             elem_types: vec![Some(ValueType::Text)],
+            cells: Vec::new(),
         }))
     };
     assert_eq!(
@@ -730,6 +741,7 @@ fn test_scenario_6_sumproduct_dimension_checking_and_calculation() {
                     Some(found_type),
                     Some(ValueType::Number),
                 ],
+                cells: Vec::new(),
             }))
         };
         assert_eq!(
@@ -767,6 +779,7 @@ fn test_scenario_6_sumproduct_dimension_checking_and_calculation() {
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number); rows],
+                cells: Vec::new(),
             }))
         };
     assert_eq!(
@@ -1522,6 +1535,7 @@ fn test_ln_exp_mod_strict_typing_arity_omission_slice_and_empty_rejection() {
             cols: 1,
             axis_role: AxisRole::Measure,
             elem_types: vec![Some(ValueType::Number), Some(ValueType::Number)],
+            cells: Vec::new(),
         }))
     };
     for slice_formula in [

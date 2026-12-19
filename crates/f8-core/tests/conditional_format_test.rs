@@ -409,12 +409,12 @@ fn test_scenario_2_exact_text_quoting_and_na_formula_tolerance() {
             rows: all_rows.clone(),
             cols: status_col.clone(),
             rule: ConditionalFormatRule::CellCompare {
-                op: CellComparisonOp::NotEqual,
+                op: CellComparisonOp::Equal,
                 value: ThresholdValue::Text {
-                    value: "123".to_string(),
+                    value: "XLOOKUP(1,2,3)".to_string(),
                 },
                 style: DiscreteFormatStyle {
-                    tone: SemanticTone::Positive,
+                    tone: SemanticTone::Neutral,
                     mode: ToneStyleMode::TextOnly,
                 },
                 stop_if_true: false,
@@ -424,12 +424,12 @@ fn test_scenario_2_exact_text_quoting_and_na_formula_tolerance() {
             rows: all_rows.clone(),
             cols: status_col,
             rule: ConditionalFormatRule::CellCompare {
-                op: CellComparisonOp::Equal,
+                op: CellComparisonOp::NotEqual,
                 value: ThresholdValue::Text {
-                    value: "XLOOKUP(1,2,3)".to_string(),
+                    value: "123".to_string(),
                 },
                 style: DiscreteFormatStyle {
-                    tone: SemanticTone::Neutral,
+                    tone: SemanticTone::Positive,
                     mode: ToneStyleMode::TextOnly,
                 },
                 stop_if_true: false,
@@ -1690,24 +1690,28 @@ fn test_scenario_6_determinism_inspection_invariance_and_values_only() {
             "inspect plain cell"
         )
     );
+    let recursive_opts = f8_core::compiler::DependencyTraceOptions {
+        recursive: Some(true),
+        ..Default::default()
+    };
     assert_eq!(
         must(
-            compiled_cf_1.precedents_of(&target_cell, true),
+            compiled_cf_1.precedents_of(&target_cell, &recursive_opts),
             "cf precedents"
         ),
         must(
-            compiled_plain.precedents_of(&target_cell, true),
+            compiled_plain.precedents_of(&target_cell, &recursive_opts),
             "plain precedents"
         )
     );
     let seed_cell = CellId::new("Perf", "rev", "y1");
     assert_eq!(
         must(
-            compiled_cf_1.dependents_of(&seed_cell, true),
+            compiled_cf_1.dependents_of(&seed_cell, &recursive_opts),
             "cf dependents"
         ),
         must(
-            compiled_plain.dependents_of(&seed_cell, true),
+            compiled_plain.dependents_of(&seed_cell, &recursive_opts),
             "plain dependents"
         )
     );

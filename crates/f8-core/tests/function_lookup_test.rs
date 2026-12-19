@@ -271,6 +271,7 @@ fn test_scenario_2_fallback_handling_xlookup() {
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types,
+                cells: Vec::new(),
             }))
         }),
         Err(f8_core::functions::StageAError::Function(
@@ -906,6 +907,7 @@ fn test_scenario_8_dimension_validation() {
                 cols: 2,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number); 4],
+                cells: Vec::new(),
             }))
         };
     assert_eq!(
@@ -941,6 +943,7 @@ fn test_scenario_8_dimension_validation() {
             cols: 1,
             axis_role: AxisRole::Measure,
             elem_types: vec![Some(ValueType::Number); rows],
+            cells: Vec::new(),
         }))
     };
     assert_eq!(
@@ -1054,6 +1057,7 @@ fn test_scenario_9_index_dimensions_and_bounds() {
                 cols: 3,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number); 6],
+                cells: Vec::new(),
             }))
         };
     assert_eq!(
@@ -1334,6 +1338,7 @@ fn test_excel_parity_edge_cases() {
             cols: 1,
             axis_role: AxisRole::Measure,
             elem_types: vec![Some(ValueType::Number); 2],
+            cells: Vec::new(),
         }))
     };
     assert_eq!(
@@ -1965,6 +1970,7 @@ fn test_lookup_direct_guards_error_bubbling_and_find_match_validation() {
             cols: 2,
             axis_role: AxisRole::Measure,
             elem_types: vec![Some(ValueType::Number); 4],
+            cells: Vec::new(),
         }))
     };
     assert_eq!(
@@ -2000,6 +2006,7 @@ fn test_lookup_direct_guards_error_bubbling_and_find_match_validation() {
             cols: 1,
             axis_role: AxisRole::Measure,
             elem_types: vec![Some(ValueType::Number), Some(ValueType::Text)],
+            cells: Vec::new(),
         }))
     };
     assert_eq!(

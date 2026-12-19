@@ -49,6 +49,7 @@ fn test_models_emit_in_memory() {
         author: Some("f8 Institutional Engine".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let ts_buffer = ts_compiled
@@ -93,6 +94,7 @@ fn test_models_emit_in_memory() {
         author: Some("Audit Engine".to_string()),
         values_only: true,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let ts_frozen = ts_compiled
@@ -117,6 +119,7 @@ fn test_models_emit_in_memory() {
         author: Some("Sponsor Private Equity".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let lbo_buffer = Compiler::emit_workbook(&lbo_manifest, &lbo_tables, &lbo_options)
@@ -171,6 +174,7 @@ fn test_models_emit_in_memory() {
         author: Some("f8 Design System".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let showcase_buffer =
@@ -289,6 +293,7 @@ fn test_models_emit_in_memory() {
         author: Some("f8 Parity Engine".to_string()),
         values_only: false,
         omit_formula_cache: true,
+        strict: false,
     };
 
     let uncached_buffer = parity_compiled
@@ -336,6 +341,7 @@ fn test_models_emit_in_memory() {
         author: Some("f8 Parity Engine".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let cached_buffer = parity_compiled
@@ -417,6 +423,7 @@ fn test_models_emit_in_memory() {
         author: Some("f8 Valuation Engine".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let tc_buffer = Compiler::emit_workbook(&tc_manifest, &tc_tables, &tc_options)
@@ -646,6 +653,7 @@ fn test_export_xlsx_to_disk() {
         author: Some("f8 Institutional Engine".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let ts_buf = Compiler::emit_workbook(&ts_manifest, &ts_tables, &ts_options)
@@ -671,6 +679,7 @@ fn test_export_xlsx_to_disk() {
         author: Some("Sponsor Private Equity".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let lbo_buf = Compiler::emit_workbook(&lbo_manifest, &lbo_tables, &lbo_options)
@@ -705,6 +714,7 @@ fn test_export_xlsx_to_disk() {
         author: Some("f8 Design System".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let sc_buf = Compiler::emit_workbook(&showcase_manifest, &showcase_tables, &showcase_options)
@@ -728,6 +738,7 @@ fn test_export_xlsx_to_disk() {
         author: Some("f8 Parity Engine".to_string()),
         values_only: false,
         omit_formula_cache: true,
+        strict: false,
     };
 
     let parity_buf = Compiler::emit_workbook(&parity_manifest, &parity_tables, &parity_options)
@@ -763,6 +774,7 @@ fn test_export_xlsx_to_disk() {
         author: Some("f8 Valuation Engine".to_string()),
         values_only: false,
         omit_formula_cache: false,
+        strict: false,
     };
 
     let tc_buf = Compiler::emit_workbook(&tc_manifest, &tc_tables, &tc_options)

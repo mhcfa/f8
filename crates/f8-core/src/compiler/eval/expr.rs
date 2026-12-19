@@ -10,6 +10,7 @@ use crate::compiler::ir::symbol::SymbolTable;
 use crate::expr::ast::{BinaryOp, Expr, Literal, UnaryOp};
 use crate::functions::error::FunctionError;
 use crate::functions::{FunctionRegistry, StageAError, StaticRef};
+use crate::model::MAX_EXCEL_CELL_STRING_UTF16;
 use crate::value::{CellValue, ExcelError, TypeError};
 
 /// Zero-clone cell value lookup over either a single complete map or a base + delta overlay.
@@ -57,11 +58,17 @@ pub fn eval_expr(
                 .iter()
                 .map(|cid| memoized_values.get(cid).and_then(CellValue::value_type))
                 .collect();
+            let cells = slice
+                .cells
+                .into_iter()
+                .map(|cid| (cid.table, cid.row, cid.col))
+                .collect();
             Ok(Some(StaticRef {
                 rows: slice.rows,
                 cols: slice.cols,
                 axis_role: slice.axis_role,
                 elem_types,
+                cells,
             }))
         })
         .map_err(|err| match err {
@@ -78,7 +85,8 @@ pub fn eval_expr(
 }
 
 /// Evaluates an already-validated root formula AST expression at `origin`, rejecting a top-level
-/// `CellValue::Empty` result with `TypeError::EmptyFormulaResult`.
+/// `CellValue::Empty` result with `TypeError::EmptyFormulaResult` and any evaluated `CellValue::Text`
+/// exceeding Excel's 32,767 UTF-16 code unit limit with `EvalError::EvaluatedStringTooLong`.
 pub(crate) fn eval_root_expr_validated(
     expr: &Expr,
     origin: &CellId,
@@ -91,10 +99,20 @@ pub(crate) fn eval_root_expr_validated(
             cell: Box::new(origin.clone()),
             source: TypeError::EmptyFormulaResult,
         }),
-        other @ (CellValue::Number(_)
-        | CellValue::Text(_)
-        | CellValue::Boolean(_)
-        | CellValue::Error(_)) => Ok(other),
+        CellValue::Text(s) => {
+            if s.len() > MAX_EXCEL_CELL_STRING_UTF16 {
+                let utf16_len = s.encode_utf16().count();
+                if utf16_len > MAX_EXCEL_CELL_STRING_UTF16 {
+                    return Err(EvalError::EvaluatedStringTooLong {
+                        cell: Box::new(origin.clone()),
+                        utf16_len,
+                        max: MAX_EXCEL_CELL_STRING_UTF16,
+                    });
+                }
+            }
+            Ok(CellValue::Text(s))
+        }
+        other @ (CellValue::Number(_) | CellValue::Boolean(_) | CellValue::Error(_)) => Ok(other),
     }
 }
 

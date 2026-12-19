@@ -5,7 +5,8 @@ use f8_core::compiler::InspectionError as CoreInspectionError;
 use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CompiledModel, ModelMarkdownOptions, RecomputedModel, parse_coordinate_tokens,
+    CheckOptions, CompiledModel, DependencyTraceOptions, DiagnosticFilter, ModelMarkdownOptions,
+    RecomputedModel, parse_coordinate_tokens,
 };
 use f8_core::model::id::{SheetId, TableId};
 use f8_core::model::table::ValueLiteral;
@@ -193,6 +194,13 @@ fn cell_value_to_num(cell_id: &CellId, val: CellValue) -> Result<f64, JsValue> {
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct UnreferencedInputsRequest {
+    sheets: Option<Vec<SheetId>>,
+    tables: Option<Vec<TableId>>,
+}
+
 #[wasm_bindgen]
 impl WasmCompiledModel {
     /// Emits the compiled OpenXML (`.xlsx`) workbook into an in-memory byte buffer.
@@ -224,7 +232,54 @@ impl WasmCompiledModel {
         to_json(&self.inner.summary())
     }
 
-    /// Returns all runtime Excel domain errors discovered during workbook evaluation as a JSON string.
+    /// Runs the unified model health check and returns a JSON-encoded `CheckReport`.
+    pub fn check(&self, options_json: Option<String>) -> Result<String, JsValue> {
+        let opts: CheckOptions = match options_json.as_deref() {
+            None => CheckOptions::default(),
+            Some(json) => from_json(json)?,
+        };
+        let report = self
+            .inner
+            .check(&opts)
+            .map_err(|e| map_inspection_error(&e))?;
+        to_json(&report)
+    }
+
+    /// Queries structured model diagnostics with optional filtering as a JSON string.
+    pub fn diagnostics(&self, filter_json: Option<String>) -> Result<String, JsValue> {
+        let filter: DiagnosticFilter = match filter_json.as_deref() {
+            None => DiagnosticFilter::default(),
+            Some(json) => from_json(json)?,
+        };
+        let diags = self
+            .inner
+            .diagnostics(&filter)
+            .map_err(|e| map_inspection_error(&e))?;
+        to_json(&diags)
+    }
+
+    /// Returns `true` iff the model contains at least one error-severity runtime error.
+    #[wasm_bindgen(js_name = "hasErrors")]
+    #[must_use]
+    pub fn has_errors(&self) -> bool {
+        self.inner.has_errors()
+    }
+
+    /// Returns non-null measure literal cells that have zero downstream dependents as a JSON string.
+    #[wasm_bindgen(js_name = "unreferencedInputs")]
+    pub fn unreferenced_inputs(&self, options_json: Option<String>) -> Result<String, JsValue> {
+        let req: UnreferencedInputsRequest = match options_json.as_deref() {
+            None => UnreferencedInputsRequest::default(),
+            Some(json) => from_json(json)?,
+        };
+        let cells = self
+            .inner
+            .unreferenced_inputs(req.sheets.as_deref(), req.tables.as_deref())
+            .map_err(|e| map_inspection_error(&e))?;
+        to_json(&cells)
+    }
+
+    /// Returns all runtime Excel domain errors sorted roots-first as a JSON string.
     pub fn errors(&self) -> Result<String, JsValue> {
         to_json(&self.inner.errors())
     }
@@ -352,18 +407,21 @@ impl WasmCompiledModel {
         target: &str,
         row: Option<String>,
         col: Option<String>,
-        recursive: Option<bool>,
+        options_json: Option<String>,
     ) -> Result<String, JsValue> {
         let cell_id = self
             .inner
             .parse_coordinate(target, row.as_deref(), col.as_deref())
             .map_err(|e| map_inspection_error(&e))?;
 
-        let is_recursive = recursive.unwrap_or_default();
+        let options: DependencyTraceOptions = match options_json.as_deref() {
+            None => DependencyTraceOptions::default(),
+            Some(json) => from_json(json)?,
+        };
 
         let tree = self
             .inner
-            .precedents_of(&cell_id, is_recursive)
+            .precedents_of(&cell_id, &options)
             .map_err(|e| map_inspection_error(&e))?;
 
         to_json(&tree)
@@ -376,18 +434,21 @@ impl WasmCompiledModel {
         target: &str,
         row: Option<String>,
         col: Option<String>,
-        recursive: Option<bool>,
+        options_json: Option<String>,
     ) -> Result<String, JsValue> {
         let cell_id = self
             .inner
             .parse_coordinate(target, row.as_deref(), col.as_deref())
             .map_err(|e| map_inspection_error(&e))?;
 
-        let is_recursive = recursive.unwrap_or_default();
+        let options: DependencyTraceOptions = match options_json.as_deref() {
+            None => DependencyTraceOptions::default(),
+            Some(json) => from_json(json)?,
+        };
 
         let tree = self
             .inner
-            .dependents_of(&cell_id, is_recursive)
+            .dependents_of(&cell_id, &options)
             .map_err(|e| map_inspection_error(&e))?;
 
         to_json(&tree)
@@ -407,7 +468,40 @@ impl WasmRecomputedModel {
         Ok(WasmRecomputedModel::new(recomputed))
     }
 
-    /// Returns all active runtime Excel domain errors as a JSON string.
+    /// Runs the unified model health check on this recomputed view and returns a JSON-encoded `CheckReport`.
+    pub fn check(&self, options_json: Option<String>) -> Result<String, JsValue> {
+        let opts: CheckOptions = match options_json.as_deref() {
+            None => CheckOptions::default(),
+            Some(json) => from_json(json)?,
+        };
+        let report = self
+            .inner
+            .check(&opts)
+            .map_err(|e| map_inspection_error(&e))?;
+        to_json(&report)
+    }
+
+    /// Queries structured model diagnostics on this recomputed view with optional filtering as a JSON string.
+    pub fn diagnostics(&self, filter_json: Option<String>) -> Result<String, JsValue> {
+        let filter: DiagnosticFilter = match filter_json.as_deref() {
+            None => DiagnosticFilter::default(),
+            Some(json) => from_json(json)?,
+        };
+        let diags = self
+            .inner
+            .diagnostics(&filter)
+            .map_err(|e| map_inspection_error(&e))?;
+        to_json(&diags)
+    }
+
+    /// Returns `true` iff this recomputed view contains at least one error-severity runtime error.
+    #[wasm_bindgen(js_name = "hasErrors")]
+    #[must_use]
+    pub fn has_errors(&self) -> bool {
+        self.inner.has_errors()
+    }
+
+    /// Returns all active runtime Excel domain errors sorted roots-first as a JSON string.
     pub fn errors(&self) -> Result<String, JsValue> {
         to_json(&self.inner.errors())
     }

@@ -1,6 +1,6 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 
-import { TableAuditor } from "./audit.js"
+import { CheckReport, TableAuditor } from "./audit.js"
 import {
   EmissionError,
   F8Error,
@@ -14,17 +14,27 @@ import {
   validateOptionObject,
 } from "./validation.js"
 import type {
+  CellCoordinate,
   CellError,
   CellInspection,
   CellNeighborInspection,
   CellOverrides,
   CellScalarValue,
   CellValueDict,
+  CheckItem,
+  CheckOptions,
+  CheckStatus,
   ColumnInspection,
   CurrencyCode,
   DependencyNode,
+  DependencyTraceFormat,
   DependencyTraceOptions,
   DependencyTree,
+  DependencyTruncation,
+  Diagnostic,
+  DiagnosticCode,
+  DiagnosticFilter,
+  DiagnosticSeverity,
   EmissionOptions,
   ExcelErrorCode,
   FormatDefaults,
@@ -33,7 +43,9 @@ import type {
   ModelMarkdownDetail,
   ModelMarkdownOptions,
   ModelSummary,
+  NextAction,
   RowInspection,
+  RuntimeErrorOrigin,
   SemanticStyle,
   Shade,
   SheetCellInspection,
@@ -44,11 +56,15 @@ import type {
   TableCellInfo,
   TableInspection,
   TableSummary,
+  UnreferencedInputsOptions,
 } from "./types.js"
 
 export interface WasmRecomputedModelBinding {
   free(): void
   recompute(overridesJson: string): WasmRecomputedModelBinding
+  check(optionsJson?: string): string
+  diagnostics(filterJson?: string): string
+  hasErrors(): boolean
   errors(): string
   value(target: string, row?: string, col?: string): unknown
   num(target: string, row?: string, col?: string): number
@@ -60,6 +76,10 @@ export interface WasmCompiledModelBinding {
   emitWorkbook(optionsJson?: string): Uint8Array
   recompute(overridesJson: string): WasmRecomputedModelBinding
   summary(): string
+  check(optionsJson?: string): string
+  diagnostics(filterJson?: string): string
+  hasErrors(): boolean
+  unreferencedInputs(optionsJson?: string): string
   errors(): string
   toMarkdown(optionsJson?: string): string
   value(target: string, row?: string, col?: string): unknown
@@ -72,13 +92,13 @@ export interface WasmCompiledModelBinding {
     target: string,
     row?: string,
     col?: string,
-    recursive?: boolean
+    optionsJson?: string
   ): string
   dependentsOf(
     target: string,
     row?: string,
     col?: string,
-    recursive?: boolean
+    optionsJson?: string
   ): string
 }
 
@@ -93,8 +113,60 @@ interface RawCellError {
   readonly sheet: string
   readonly physical_address: string
   readonly error: ExcelErrorCode
+  readonly origin: RuntimeErrorOrigin
+  readonly root_causes: readonly RawCoordinate[]
   readonly formula_expr: string | null
   readonly excel_formula: string | null
+}
+
+type RawNextAction =
+  | {
+      readonly kind: "diagnostics"
+      readonly codes: readonly DiagnosticCode[]
+      readonly severity: DiagnosticSeverity | null
+      readonly roots_only: boolean
+      readonly sheets: readonly string[]
+      readonly tables: readonly string[]
+    }
+  | {
+      readonly kind: "layout"
+      readonly sheets: readonly string[]
+    }
+  | {
+      readonly kind: "unreferenced_inputs"
+      readonly tables: readonly string[]
+    }
+
+interface RawDiagnostic {
+  readonly code: DiagnosticCode
+  readonly severity: DiagnosticSeverity
+  readonly origin: RuntimeErrorOrigin | null
+  readonly excel_error: ExcelErrorCode | null
+  readonly is_explicit_na: boolean | null
+  readonly sheet: string | null
+  readonly table: string | null
+  readonly coordinate: RawCoordinate | null
+  readonly physical_address: string | null
+  readonly root_causes: readonly RawCoordinate[]
+  readonly message: string
+}
+
+interface RawCheckItem {
+  readonly code: DiagnosticCode
+  readonly severity: DiagnosticSeverity
+  readonly count: number
+  readonly root_count: number | null
+  readonly affected_targets: readonly string[]
+  readonly truncated_count: number
+  readonly next_action: RawNextAction
+}
+
+interface RawCheckReport {
+  readonly status: CheckStatus
+  readonly error_count: number
+  readonly root_error_count: number
+  readonly warning_count: number
+  readonly items: readonly RawCheckItem[]
 }
 
 interface RawTableSummary {
@@ -103,8 +175,10 @@ interface RawTableSummary {
   readonly row_count: number
   readonly col_count: number
   readonly cell_count: number
-  readonly driver_count: number
-  readonly formula_count: number
+  readonly measure_inputs: number
+  readonly formula_cells: number
+  readonly descriptor_cells: number
+  readonly empty_cells: number
 }
 
 interface RawSheetSummary {
@@ -120,8 +194,16 @@ interface RawModelSummary {
   readonly total_sheets: number
   readonly total_tables: number
   readonly total_cells: number
-  readonly total_drivers: number
-  readonly total_formulas: number
+  readonly total_measure_inputs: number
+  readonly total_formula_cells: number
+  readonly total_descriptor_cells: number
+  readonly total_empty_cells: number
+  readonly error_count: number
+  readonly root_error_count: number
+  readonly warning_count: number
+  readonly diagnostics_by_code: Readonly<
+    Partial<Record<DiagnosticCode, number>>
+  >
 }
 
 interface RawCellNeighborInspection {
@@ -169,6 +251,7 @@ interface RawRowInspection {
   readonly indent: number
   readonly style: SemanticStyle | null
   readonly shade: Shade | null
+  readonly note: string | null
 }
 
 interface RawTableCellInfo {
@@ -183,6 +266,7 @@ interface RawTableCellInfo {
   readonly format: FormatPreset | null
   readonly decimals: number | null
   readonly currency: CurrencyCode | null
+  readonly note: string | null
 }
 
 interface RawFormatDefaults {
@@ -241,8 +325,10 @@ interface RawDependencyNode {
   readonly sheet_address: string
   readonly value: CellValueDict | null
   readonly formatted_value: string | null
+  readonly formula_expr: string | null
   readonly excel_formula: string | null
-  readonly is_pruned: boolean
+  readonly depth: number
+  readonly truncation: DependencyTruncation
   readonly children: readonly RawDependencyNode[]
 }
 
@@ -253,6 +339,14 @@ interface RawDependencyTree {
   readonly nodes: readonly RawDependencyNode[]
 }
 
+function mapCoordinate(raw: RawCoordinate): CellCoordinate {
+  return {
+    table: raw.table,
+    row: raw.row,
+    col: raw.col,
+  }
+}
+
 function mapTableSummary(raw: RawTableSummary): TableSummary {
   return {
     id: raw.id,
@@ -260,8 +354,10 @@ function mapTableSummary(raw: RawTableSummary): TableSummary {
     rowCount: raw.row_count,
     colCount: raw.col_count,
     cellCount: raw.cell_count,
-    driverCount: raw.driver_count,
-    formulaCount: raw.formula_count,
+    measureInputs: raw.measure_inputs,
+    formulaCells: raw.formula_cells,
+    descriptorCells: raw.descriptor_cells,
+    emptyCells: raw.empty_cells,
   }
 }
 
@@ -281,24 +377,90 @@ function mapModelSummary(raw: RawModelSummary): ModelSummary {
     totalSheets: raw.total_sheets,
     totalTables: raw.total_tables,
     totalCells: raw.total_cells,
-    totalDrivers: raw.total_drivers,
-    totalFormulas: raw.total_formulas,
+    totalMeasureInputs: raw.total_measure_inputs,
+    totalFormulaCells: raw.total_formula_cells,
+    totalDescriptorCells: raw.total_descriptor_cells,
+    totalEmptyCells: raw.total_empty_cells,
+    errorCount: raw.error_count,
+    rootErrorCount: raw.root_error_count,
+    warningCount: raw.warning_count,
+    diagnosticsByCode: { ...raw.diagnostics_by_code },
   }
 }
 
 function mapCellError(raw: RawCellError): CellError {
   return {
-    coordinate: {
-      table: raw.coordinate.table,
-      row: raw.coordinate.row,
-      col: raw.coordinate.col,
-    },
+    coordinate: mapCoordinate(raw.coordinate),
     sheet: raw.sheet,
     physicalAddress: raw.physical_address,
     error: raw.error,
+    origin: raw.origin,
+    rootCauses: (raw.root_causes ?? []).map(mapCoordinate),
     formulaExpr: raw.formula_expr ?? null,
     excelFormula: raw.excel_formula ?? null,
   }
+}
+
+function mapNextAction(raw: RawNextAction): NextAction {
+  switch (raw.kind) {
+    case "diagnostics":
+      return {
+        kind: "diagnostics",
+        codes: [...(raw.codes ?? [])],
+        severity: raw.severity ?? null,
+        rootsOnly: Boolean(raw.roots_only),
+        sheets: [...(raw.sheets ?? [])],
+        tables: [...(raw.tables ?? [])],
+      }
+    case "layout":
+      return {
+        kind: "layout",
+        sheets: [...(raw.sheets ?? [])],
+      }
+    case "unreferenced_inputs":
+      return {
+        kind: "unreferenced_inputs",
+        tables: [...(raw.tables ?? [])],
+      }
+  }
+}
+
+function mapDiagnostic(raw: RawDiagnostic): Diagnostic {
+  return {
+    code: raw.code,
+    severity: raw.severity,
+    origin: raw.origin ?? null,
+    excelError: raw.excel_error ?? null,
+    isExplicitNa: raw.is_explicit_na ?? null,
+    sheet: raw.sheet ?? null,
+    table: raw.table ?? null,
+    coordinate: raw.coordinate !== null ? mapCoordinate(raw.coordinate) : null,
+    physicalAddress: raw.physical_address ?? null,
+    rootCauses: (raw.root_causes ?? []).map(mapCoordinate),
+    message: raw.message,
+  }
+}
+
+function mapCheckItem(raw: RawCheckItem): CheckItem {
+  return {
+    code: raw.code,
+    severity: raw.severity,
+    count: raw.count,
+    rootCount: raw.root_count ?? null,
+    affectedTargets: [...(raw.affected_targets ?? [])],
+    truncatedCount: raw.truncated_count,
+    nextAction: mapNextAction(raw.next_action),
+  }
+}
+
+function mapCheckReport(raw: RawCheckReport): CheckReport {
+  return new CheckReport({
+    status: raw.status,
+    errorCount: raw.error_count,
+    rootErrorCount: raw.root_error_count,
+    warningCount: raw.warning_count,
+    items: (raw.items ?? []).map(mapCheckItem),
+  })
 }
 
 function mapCellNeighborInspection(
@@ -363,6 +525,7 @@ function mapRowInspection(row: RawRowInspection): RowInspection {
     indent: row.indent ?? 0,
     style: row.style ?? null,
     shade: row.shade ?? null,
+    note: row.note ?? null,
   }
 }
 
@@ -379,6 +542,7 @@ function mapTableCellInfo(cell: RawTableCellInfo): TableCellInfo {
     format: cell.format ?? null,
     decimals: cell.decimals ?? null,
     currency: cell.currency ?? null,
+    note: cell.note ?? null,
   }
 }
 
@@ -451,16 +615,14 @@ function mapSheetInspection(raw: RawSheetInspection): SheetInspection {
 
 function mapDependencyNode(node: RawDependencyNode): DependencyNode {
   return {
-    cellId: {
-      table: node.cell_id.table,
-      row: node.cell_id.row,
-      col: node.cell_id.col,
-    },
+    cellId: mapCoordinate(node.cell_id),
     sheetAddress: node.sheet_address,
     value: node.value ?? null,
     formattedValue: node.formatted_value ?? null,
+    formulaExpr: node.formula_expr ?? null,
     excelFormula: node.excel_formula ?? null,
-    isPruned: Boolean(node.is_pruned),
+    depth: node.depth,
+    truncation: node.truncation,
     children: (node.children ?? []).map(mapDependencyNode),
   }
 }
@@ -549,6 +711,7 @@ function serializeOverrides(overrides: unknown): string {
 const ALLOWED_EMISSION_OPTION_KEYS: ReadonlySet<string> = new Set([
   "valuesOnly",
   "omitFormulaCache",
+  "strict",
   "title",
   "author",
 ])
@@ -565,7 +728,156 @@ const ALLOWED_MODEL_MARKDOWN_OPTION_KEYS_WITHOUT_DETAIL: ReadonlySet<string> =
 
 const ALLOWED_DEPENDENCY_TRACE_OPTION_KEYS: ReadonlySet<string> = new Set([
   "recursive",
+  "maxDepth",
+  "format",
 ])
+
+const ALLOWED_CHECK_OPTION_KEYS: ReadonlySet<string> = new Set(["inputTables"])
+
+const ALLOWED_DIAGNOSTIC_FILTER_KEYS: ReadonlySet<string> = new Set([
+  "codes",
+  "severity",
+  "sheets",
+  "tables",
+  "rootsOnly",
+  "inputTables",
+])
+
+const ALLOWED_UNREFERENCED_INPUTS_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "sheets",
+  "tables",
+])
+
+function parseOptionalStringList(
+  value: unknown,
+  context: string,
+  field: string
+): string[] | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(value)) {
+    const msg = `Invalid ${context} option '${field}' of type '${describeValueKind(value)}': expected an array of strings`
+    throw new SpecificationError(msg, null, msg)
+  }
+  const out: string[] = []
+  for (let i = 0; i < value.length; i++) {
+    const elem: unknown = value[i]
+    if (typeof elem !== "string") {
+      const msg = `Invalid ${context} option '${field}': all elements must be strings`
+      throw new SpecificationError(msg, null, msg)
+    }
+    out.push(elem)
+  }
+  return out
+}
+
+function serializeCheckOptions(options: unknown): string | undefined {
+  const validated = validateOptionObject(
+    options,
+    "check options",
+    ALLOWED_CHECK_OPTION_KEYS
+  )
+  if (validated === undefined) {
+    return undefined
+  }
+  const payload: Record<string, unknown> = {}
+  const inputTables = parseOptionalStringList(
+    validated.inputTables,
+    "check",
+    "inputTables"
+  )
+  if (inputTables !== undefined) {
+    payload.input_tables = inputTables
+  }
+  return stringifyStrict(payload)
+}
+
+function serializeDiagnosticFilter(filter: unknown): string | undefined {
+  const validated = validateOptionObject(
+    filter,
+    "diagnostics filter",
+    ALLOWED_DIAGNOSTIC_FILTER_KEYS
+  )
+  if (validated === undefined) {
+    return undefined
+  }
+  const payload: Record<string, unknown> = {}
+  const codes = parseOptionalStringList(validated.codes, "diagnostics", "codes")
+  if (codes !== undefined) {
+    payload.codes = codes
+  }
+  if (validated.severity !== undefined) {
+    if (typeof validated.severity !== "string") {
+      const msg = `Invalid diagnostics option 'severity' of type '${describeValueKind(validated.severity)}': expected 'error' or 'warning'`
+      throw new SpecificationError(msg, null, msg)
+    }
+    payload.severity = validated.severity
+  }
+  const sheets = parseOptionalStringList(
+    validated.sheets,
+    "diagnostics",
+    "sheets"
+  )
+  if (sheets !== undefined) {
+    payload.sheets = sheets
+  }
+  const tables = parseOptionalStringList(
+    validated.tables,
+    "diagnostics",
+    "tables"
+  )
+  if (tables !== undefined) {
+    payload.tables = tables
+  }
+  if (validated.rootsOnly !== undefined) {
+    if (typeof validated.rootsOnly !== "boolean") {
+      const msg = `Invalid diagnostics option 'rootsOnly' of type '${describeValueKind(validated.rootsOnly)}': expected a boolean`
+      throw new SpecificationError(msg, null, msg)
+    }
+    payload.roots_only = validated.rootsOnly
+  }
+  const inputTables = parseOptionalStringList(
+    validated.inputTables,
+    "diagnostics",
+    "inputTables"
+  )
+  if (inputTables !== undefined) {
+    payload.input_tables = inputTables
+  }
+  return stringifyStrict(payload)
+}
+
+function serializeUnreferencedInputsOptions(
+  options: unknown
+): string | undefined {
+  const validated = validateOptionObject(
+    options,
+    "unreferencedInputs options",
+    ALLOWED_UNREFERENCED_INPUTS_OPTION_KEYS
+  )
+  if (validated === undefined) {
+    return undefined
+  }
+  const payload: Record<string, unknown> = {}
+  const sheets = parseOptionalStringList(
+    validated.sheets,
+    "unreferencedInputs",
+    "sheets"
+  )
+  if (sheets !== undefined) {
+    payload.sheets = sheets
+  }
+  const tables = parseOptionalStringList(
+    validated.tables,
+    "unreferencedInputs",
+    "tables"
+  )
+  if (tables !== undefined) {
+    payload.tables = tables
+  }
+  return stringifyStrict(payload)
+}
 
 function resolveFormattedArgs(
   arg2: unknown,
@@ -606,7 +918,7 @@ function resolveDependencyTraceArgs(
 ): {
   readonly row: string | undefined
   readonly col: string | undefined
-  readonly recursive: boolean
+  readonly optionsJson: string | undefined
 } {
   let row: string | undefined
   let col: string | undefined
@@ -634,18 +946,40 @@ function resolveDependencyTraceArgs(
     ALLOWED_DEPENDENCY_TRACE_OPTION_KEYS
   )
   if (validated === undefined) {
-    return { row, col, recursive: false }
+    return { row, col, optionsJson: undefined }
   }
-  const recursive = validated.recursive
-  if (recursive !== undefined && typeof recursive !== "boolean") {
-    const msg = `Invalid ${methodName} option 'recursive' of type '${describeValueKind(recursive)}': expected a boolean`
-    throw new SpecificationError(msg, null, msg)
+  const payload: Record<string, unknown> = {}
+  if (validated.recursive !== undefined) {
+    if (typeof validated.recursive !== "boolean") {
+      const msg = `Invalid ${methodName} option 'recursive' of type '${describeValueKind(validated.recursive)}': expected a boolean`
+      throw new SpecificationError(msg, null, msg)
+    }
+    payload.recursive = validated.recursive
   }
-  return { row, col, recursive: recursive ?? false }
+  if (validated.maxDepth !== undefined) {
+    const md = validated.maxDepth
+    if (typeof md !== "number" || !Number.isSafeInteger(md) || md < 1) {
+      const msg = `Invalid ${methodName} option 'maxDepth': expected a positive integer >= 1`
+      throw new SpecificationError(msg, null, msg)
+    }
+    payload.max_depth = md
+  }
+  if (validated.format !== undefined) {
+    const fmt = validated.format
+    if (fmt !== "tree" && fmt !== "flat") {
+      const msg = `Invalid ${methodName} option 'format': expected 'tree' or 'flat'`
+      throw new SpecificationError(msg, null, msg)
+    }
+    payload.format = fmt as DependencyTraceFormat
+  }
+  return { row, col, optionsJson: stringifyStrict(payload) }
 }
 
 export interface ModelView {
   recompute(overrides: CellOverrides): RecomputedModel
+  check(options?: CheckOptions): CheckReport
+  diagnostics(filter?: DiagnosticFilter): Diagnostic[]
+  hasErrors(): boolean
   errors(): CellError[]
   value(coordinate: string): CellScalarValue
   value(table: string, row: string, col: string): CellScalarValue
@@ -688,6 +1022,39 @@ export class RecomputedModel implements ModelView, Disposable {
     try {
       const overridesJson = serializeOverrides(overrides)
       return new RecomputedModel(this.#wasm.recompute(overridesJson))
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  check(options?: CheckOptions): CheckReport {
+    this.#ensureNotDisposed()
+    try {
+      const optionsJson = serializeCheckOptions(options)
+      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckReport
+      return mapCheckReport(raw)
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  diagnostics(filter?: DiagnosticFilter): Diagnostic[] {
+    this.#ensureNotDisposed()
+    try {
+      const filterJson = serializeDiagnosticFilter(filter)
+      const raw = JSON.parse(
+        this.#wasm.diagnostics(filterJson)
+      ) as readonly RawDiagnostic[]
+      return (raw ?? []).map(mapDiagnostic)
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  hasErrors(): boolean {
+    this.#ensureNotDisposed()
+    try {
+      return this.#wasm.hasErrors()
     } catch (err) {
       throw toF8Error(err)
     }
@@ -789,6 +1156,9 @@ export class CompiledModel implements ModelView, Disposable {
         if (validated.omitFormulaCache !== undefined) {
           payload.omit_formula_cache = validated.omitFormulaCache
         }
+        if (validated.strict !== undefined) {
+          payload.strict = validated.strict
+        }
         if (validated.title !== undefined) {
           payload.title = validated.title
         }
@@ -855,6 +1225,52 @@ export class CompiledModel implements ModelView, Disposable {
     }
   }
 
+  check(options?: CheckOptions): CheckReport {
+    this.#ensureNotDisposed()
+    try {
+      const optionsJson = serializeCheckOptions(options)
+      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckReport
+      return mapCheckReport(raw)
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  diagnostics(filter?: DiagnosticFilter): Diagnostic[] {
+    this.#ensureNotDisposed()
+    try {
+      const filterJson = serializeDiagnosticFilter(filter)
+      const raw = JSON.parse(
+        this.#wasm.diagnostics(filterJson)
+      ) as readonly RawDiagnostic[]
+      return (raw ?? []).map(mapDiagnostic)
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  hasErrors(): boolean {
+    this.#ensureNotDisposed()
+    try {
+      return this.#wasm.hasErrors()
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
+  unreferencedInputs(options?: UnreferencedInputsOptions): CellCoordinate[] {
+    this.#ensureNotDisposed()
+    try {
+      const optionsJson = serializeUnreferencedInputsOptions(options)
+      const raw = JSON.parse(
+        this.#wasm.unreferencedInputs(optionsJson)
+      ) as readonly RawCoordinate[]
+      return (raw ?? []).map(mapCoordinate)
+    } catch (err) {
+      throw toF8Error(err)
+    }
+  }
+
   errors(): CellError[] {
     this.#ensureNotDisposed()
     try {
@@ -901,9 +1317,8 @@ export class CompiledModel implements ModelView, Disposable {
     }
 
     if (detail !== "values" && detail !== "index" && detail !== "layout") {
-      throw new Error(
-        `Invalid detail mode '${String(detail)}'. Expected one of 'values', 'index', 'layout'.`
-      )
+      const msg = `Invalid detail mode '${String(detail)}'. Expected one of 'values', 'index', 'layout'.`
+      throw new SpecificationError(msg, null, msg)
     }
 
     try {
@@ -1036,14 +1451,14 @@ export class CompiledModel implements ModelView, Disposable {
   ): DependencyTree {
     this.#ensureNotDisposed()
     try {
-      const { row, col, recursive } = resolveDependencyTraceArgs(
+      const { row, col, optionsJson } = resolveDependencyTraceArgs(
         arg2,
         arg3,
         arg4,
         "precedentsOf"
       )
       const raw = JSON.parse(
-        this.#wasm.precedentsOf(target, row, col, recursive)
+        this.#wasm.precedentsOf(target, row, col, optionsJson)
       ) as RawDependencyTree
       return mapDependencyTree(raw)
     } catch (err) {
@@ -1069,14 +1484,14 @@ export class CompiledModel implements ModelView, Disposable {
   ): DependencyTree {
     this.#ensureNotDisposed()
     try {
-      const { row, col, recursive } = resolveDependencyTraceArgs(
+      const { row, col, optionsJson } = resolveDependencyTraceArgs(
         arg2,
         arg3,
         arg4,
         "dependentsOf"
       )
       const raw = JSON.parse(
-        this.#wasm.dependentsOf(target, row, col, recursive)
+        this.#wasm.dependentsOf(target, row, col, optionsJson)
       ) as RawDependencyTree
       return mapDependencyTree(raw)
     } catch (err) {
