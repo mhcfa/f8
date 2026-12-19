@@ -2,7 +2,7 @@ use crate::functions::common::{NumericCollector, require_args, scalar_number};
 use crate::functions::error::FunctionError;
 use crate::functions::traits::{
     EvalContext, ExcelFunction, FunctionArg, FunctionCategory, ParamKind, ParamType, ParameterDef,
-    VariadicRule,
+    ValidationPolicy, VariadicRule,
 };
 use crate::value::{CellValue, ExcelError, ValueType};
 
@@ -39,6 +39,10 @@ impl ExcelFunction for MedianFunction {
 
     fn variadic_rule(&self) -> VariadicRule {
         VariadicRule::Single
+    }
+
+    fn validation_policy(&self) -> ValidationPolicy {
+        ValidationPolicy::UniqueCellAggregation
     }
 
     fn evaluate(
@@ -113,6 +117,10 @@ impl ExcelFunction for StdevSFunction {
 
     fn variadic_rule(&self) -> VariadicRule {
         VariadicRule::Single
+    }
+
+    fn validation_policy(&self) -> ValidationPolicy {
+        ValidationPolicy::UniqueCellAggregation
     }
 
     fn evaluate(

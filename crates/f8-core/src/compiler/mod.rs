@@ -31,7 +31,7 @@ pub use layout::{
     LayoutError, LayoutMap, LayoutPlanner, PhysicalCoordinate, PrintArea, SheetLayout,
     SheetPrintLayout, StyleRole, TablePlacement, col_to_excel_col,
 };
-pub use lowering::{FormulaLowerer, LoweredFormulaMap, LoweringError};
+pub use lowering::{FormulaLowerer, LoweredFormulaMap, LoweringError, MAX_EXCEL_FORMULA_UTF16};
 
 use crate::functions::registry::FunctionRegistry;
 use crate::model::manifest::ProjectManifest;

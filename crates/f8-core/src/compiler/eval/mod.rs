@@ -43,11 +43,17 @@ where
             .validate_and_synth_expr(expr, |table_ref| {
                 let slice = resolve_table_ref(cell_id, table_ref, symbol_table)?;
                 let elem_types = slice.cells.iter().map(&lookup_type).collect();
+                let cells = slice
+                    .cells
+                    .into_iter()
+                    .map(|cid| (cid.table, cid.row, cid.col))
+                    .collect();
                 Ok(Some(StaticRef {
                     rows: slice.rows,
                     cols: slice.cols,
                     axis_role: slice.axis_role,
                     elem_types,
+                    cells,
                 }))
             })
             .map_err(|err| match err {

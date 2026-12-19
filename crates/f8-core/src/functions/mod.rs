@@ -21,7 +21,8 @@ pub use error::FunctionError;
 pub use registry::FunctionRegistry;
 pub use traits::{
     BranchPolicy, EmptyPolicy, EvalContext, ExcelFunction, FunctionArg, FunctionCategory,
-    LookupPolicy, ParamKind, ParamRequirement, ParamType, ParameterDef, RangeGrid, ReferenceKind,
-    RolePolicy, ShapePolicy, ValidationPolicy, VariadicRule,
+    LookupPolicy, MAX_EXCEL_FORMULA_NESTING, MAX_EXCEL_FUNCTION_ARGS, ParamKind, ParamRequirement,
+    ParamType, ParameterDef, RangeGrid, ReferenceKind, RolePolicy, ShapePolicy, ValidationPolicy,
+    VariadicRule,
 };
 pub use typecheck::{StageAError, StaticRef};

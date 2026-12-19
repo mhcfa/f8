@@ -136,10 +136,14 @@ fn test_scenario_3_statistical_taxonomy_and_catalog_invariants() {
                 Some(ValueType::Number),
                 "Statistical function {name} must return Some(ValueType::Number)"
             );
+            let expected_policy = match name {
+                "MEDIAN" | "STDEV.S" => ValidationPolicy::UniqueCellAggregation,
+                _ => ValidationPolicy::Standard,
+            };
             assert_eq!(
                 func.validation_policy(),
-                ValidationPolicy::Standard,
-                "Statistical function {name} must use ValidationPolicy::Standard"
+                expected_policy,
+                "Statistical function {name} must use {expected_policy:?}"
             );
             for param in func.parameters() {
                 if name == "NORM.S.DIST" && param.name == "cumulative" {
@@ -539,6 +543,7 @@ fn test_scenario_4_stdev_s_nominal_precision_sparse_and_errors() {
                 cols: 1,
                 axis_role: AxisRole::Descriptor,
                 elem_types: vec![Some(ValueType::Number); 4],
+                cells: Vec::new(),
             }))
         };
     assert_eq!(
@@ -802,6 +807,7 @@ fn test_scenario_5_percentile_inc_interpolation_bubbling_and_strict_typing() {
                 cols: 1,
                 axis_role: AxisRole::Descriptor,
                 elem_types: vec![Some(ValueType::Number); 4],
+                cells: Vec::new(),
             }))
         };
     assert_eq!(

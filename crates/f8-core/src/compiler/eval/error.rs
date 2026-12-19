@@ -86,6 +86,16 @@ pub enum EvalError {
         rule_index: usize,
         cell: Box<CellId>,
     },
+
+    /// Evaluated formula text exceeds Excel's maximum cell string length.
+    #[error(
+        "Evaluated text in cell '{cell}' length ({utf16_len} UTF-16 code units) exceeds Excel's maximum ({max})"
+    )]
+    EvaluatedStringTooLong {
+        cell: Box<CellId>,
+        utf16_len: usize,
+        max: usize,
+    },
 }
 
 impl EvalError {
@@ -129,7 +139,10 @@ impl EvalError {
             | FunctionError::LengthMismatch { .. }
             | FunctionError::ExpectedOneDimensionalSlice { .. }
             | FunctionError::MissingColumnIndexFor2DSlice { .. }
-            | FunctionError::DescriptorReferenceNotAllowed { .. }) => Self::Function {
+            | FunctionError::DescriptorReferenceNotAllowed { .. }
+            | FunctionError::DuplicateAggregationReference { .. }
+            | FunctionError::FormulaNestingTooDeep { .. }
+            | FunctionError::FormulaStringLiteralTooLong { .. }) => Self::Function {
                 cell: Box::new(cell),
                 source: Box::new(other),
             },

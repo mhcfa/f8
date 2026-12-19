@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fmt;
 
 use indexmap::{IndexMap, IndexSet};
@@ -301,7 +302,418 @@ fn validate_anchor_pair_order(
     Ok(())
 }
 
-/// Validates all Pass 1 structural, axis-role, threshold, and anchor invariants on a table's conditional formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StyleChannel {
+    Fill,
+    Text,
+}
+
+impl ToneStyleMode {
+    const fn channels(self) -> &'static [StyleChannel] {
+        match self {
+            Self::FillAndText => &[StyleChannel::Fill, StyleChannel::Text],
+            Self::FillOnly => &[StyleChannel::Fill],
+            Self::TextOnly => &[StyleChannel::Text],
+        }
+    }
+}
+
+fn blocks_channel(mode: ToneStyleMode, stop_if_true: bool, channel: StyleChannel) -> bool {
+    stop_if_true || mode.channels().contains(&channel)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LowerBound {
+    NegInf,
+    Open(f64),
+    Closed(f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum UpperBound {
+    PosInf,
+    Open(f64),
+    Closed(f64),
+}
+
+impl LowerBound {
+    fn tightest(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::NegInf, x) | (x, Self::NegInf) => x,
+            (Self::Closed(a), Self::Closed(b)) => match a.total_cmp(&b) {
+                Ordering::Less => Self::Closed(b),
+                Ordering::Equal | Ordering::Greater => Self::Closed(a),
+            },
+            (Self::Open(a), Self::Open(b)) => match a.total_cmp(&b) {
+                Ordering::Less => Self::Open(b),
+                Ordering::Equal | Ordering::Greater => Self::Open(a),
+            },
+            (Self::Open(a), Self::Closed(b)) | (Self::Closed(b), Self::Open(a)) => {
+                match a.total_cmp(&b) {
+                    Ordering::Less => Self::Closed(b),
+                    Ordering::Equal | Ordering::Greater => Self::Open(a),
+                }
+            }
+        }
+    }
+}
+
+impl UpperBound {
+    fn tightest(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::PosInf, x) | (x, Self::PosInf) => x,
+            (Self::Closed(a), Self::Closed(b)) => match a.total_cmp(&b) {
+                Ordering::Greater => Self::Closed(b),
+                Ordering::Less | Ordering::Equal => Self::Closed(a),
+            },
+            (Self::Open(a), Self::Open(b)) => match a.total_cmp(&b) {
+                Ordering::Greater => Self::Open(b),
+                Ordering::Less | Ordering::Equal => Self::Open(a),
+            },
+            (Self::Open(a), Self::Closed(b)) | (Self::Closed(b), Self::Open(a)) => {
+                match a.total_cmp(&b) {
+                    Ordering::Greater => Self::Closed(b),
+                    Ordering::Less | Ordering::Equal => Self::Open(a),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RealInterval {
+    lower: LowerBound,
+    upper: UpperBound,
+}
+
+impl RealInterval {
+    fn is_non_empty(self) -> bool {
+        match (self.lower, self.upper) {
+            (LowerBound::NegInf, _) | (_, UpperBound::PosInf) => true,
+            (LowerBound::Closed(a), UpperBound::Closed(b)) => a.total_cmp(&b) != Ordering::Greater,
+            (LowerBound::Closed(a), UpperBound::Open(b))
+            | (LowerBound::Open(a), UpperBound::Closed(b))
+            | (LowerBound::Open(a), UpperBound::Open(b)) => a.total_cmp(&b) == Ordering::Less,
+        }
+    }
+
+    fn intersect(self, other: Self) -> Option<Self> {
+        let candidate = Self {
+            lower: self.lower.tightest(other.lower),
+            upper: self.upper.tightest(other.upper),
+        };
+        candidate.is_non_empty().then_some(candidate)
+    }
+
+    fn subtract(self, sub: Self, out: &mut Vec<Self>) {
+        if self.intersect(sub).is_none() {
+            out.push(self);
+            return;
+        }
+        let left_comp = match sub.lower {
+            LowerBound::NegInf => None,
+            LowerBound::Open(a) => Some(Self {
+                lower: LowerBound::NegInf,
+                upper: UpperBound::Closed(a),
+            }),
+            LowerBound::Closed(a) => Some(Self {
+                lower: LowerBound::NegInf,
+                upper: UpperBound::Open(a),
+            }),
+        };
+        if let Some(left) = left_comp
+            && let Some(rem) = self.intersect(left)
+        {
+            out.push(rem);
+        }
+        let right_comp = match sub.upper {
+            UpperBound::PosInf => None,
+            UpperBound::Open(b) => Some(Self {
+                lower: LowerBound::Closed(b),
+                upper: UpperBound::PosInf,
+            }),
+            UpperBound::Closed(b) => Some(Self {
+                lower: LowerBound::Open(b),
+                upper: UpperBound::PosInf,
+            }),
+        };
+        if let Some(right) = right_comp
+            && let Some(rem) = self.intersect(right)
+        {
+            out.push(rem);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct NumericPredicate {
+    intervals: Vec<RealInterval>,
+}
+
+impl NumericPredicate {
+    fn from_op(op: CellComparisonOp, raw_value: f64) -> Self {
+        let v = normalize_zero(raw_value);
+        let intervals = match op {
+            CellComparisonOp::Equal => vec![RealInterval {
+                lower: LowerBound::Closed(v),
+                upper: UpperBound::Closed(v),
+            }],
+            CellComparisonOp::NotEqual => vec![
+                RealInterval {
+                    lower: LowerBound::NegInf,
+                    upper: UpperBound::Open(v),
+                },
+                RealInterval {
+                    lower: LowerBound::Open(v),
+                    upper: UpperBound::PosInf,
+                },
+            ],
+            CellComparisonOp::GreaterThan => vec![RealInterval {
+                lower: LowerBound::Open(v),
+                upper: UpperBound::PosInf,
+            }],
+            CellComparisonOp::GreaterThanOrEqual => vec![RealInterval {
+                lower: LowerBound::Closed(v),
+                upper: UpperBound::PosInf,
+            }],
+            CellComparisonOp::LessThan => vec![RealInterval {
+                lower: LowerBound::NegInf,
+                upper: UpperBound::Open(v),
+            }],
+            CellComparisonOp::LessThanOrEqual => vec![RealInterval {
+                lower: LowerBound::NegInf,
+                upper: UpperBound::Closed(v),
+            }],
+        };
+        Self { intervals }
+    }
+
+    fn intersects(&self, other: &Self) -> bool {
+        self.intervals
+            .iter()
+            .any(|a| other.intervals.iter().any(|b| a.intersect(*b).is_some()))
+    }
+
+    fn is_covered_by(&self, covering: &[&Self]) -> bool {
+        let mut remaining = self.intervals.clone();
+        let mut next = Vec::with_capacity(remaining.len() + 2);
+        for cov in covering {
+            for &sub in &cov.intervals {
+                next.clear();
+                for &cur in &remaining {
+                    cur.subtract(sub, &mut next);
+                }
+                std::mem::swap(&mut remaining, &mut next);
+                if remaining.is_empty() {
+                    return true;
+                }
+            }
+        }
+        remaining.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+enum TextPredicate {
+    Equal(String),
+    NotEqual(String),
+}
+
+impl TextPredicate {
+    fn from_op(op: CellComparisonOp, value: &str) -> Option<Self> {
+        let folded = value.to_lowercase();
+        match op {
+            CellComparisonOp::Equal => Some(Self::Equal(folded)),
+            CellComparisonOp::NotEqual => Some(Self::NotEqual(folded)),
+            CellComparisonOp::GreaterThan
+            | CellComparisonOp::GreaterThanOrEqual
+            | CellComparisonOp::LessThan
+            | CellComparisonOp::LessThanOrEqual => None,
+        }
+    }
+
+    fn intersects(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Equal(a), Self::Equal(b)) => a == b,
+            (Self::Equal(a), Self::NotEqual(b)) | (Self::NotEqual(b), Self::Equal(a)) => a != b,
+            (Self::NotEqual(_), Self::NotEqual(_)) => true,
+        }
+    }
+
+    fn is_covered_by(&self, covering: &[&Self]) -> bool {
+        let mut eq_set: IndexSet<&str> = IndexSet::new();
+        let mut neq_set: IndexSet<&str> = IndexSet::new();
+        for cov in covering {
+            match cov {
+                Self::Equal(s) => {
+                    eq_set.insert(s.as_str());
+                }
+                Self::NotEqual(s) => {
+                    neq_set.insert(s.as_str());
+                }
+            }
+        }
+        match self {
+            Self::Equal(a) => {
+                eq_set.contains(a.as_str()) || neq_set.iter().any(|&b| b != a.as_str())
+            }
+            Self::NotEqual(a) => {
+                neq_set.contains(a.as_str())
+                    || neq_set.len() >= 2
+                    || neq_set.iter().any(|&b| eq_set.contains(b))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum CellComparePredicate {
+    Numeric(NumericPredicate),
+    Text(TextPredicate),
+}
+
+impl CellComparePredicate {
+    fn same_domain(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Numeric(_), Self::Numeric(_)) | (Self::Text(_), Self::Text(_))
+        )
+    }
+
+    fn intersects(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.intersects(b),
+            (Self::Text(a), Self::Text(b)) => a.intersects(b),
+            (Self::Numeric(_), Self::Text(_)) | (Self::Text(_), Self::Numeric(_)) => false,
+        }
+    }
+}
+
+struct PriorCellCompare<'a> {
+    rule_index: usize,
+    rows: IndexSet<&'a RowId>,
+    cols: IndexSet<&'a ColId>,
+    predicate: CellComparePredicate,
+    mode: ToneStyleMode,
+    stop_if_true: bool,
+}
+
+fn sets_intersect<T: Eq + std::hash::Hash>(a: &IndexSet<T>, b: &IndexSet<T>) -> bool {
+    if a.len() <= b.len() {
+        a.iter().any(|item| b.contains(item))
+    } else {
+        b.iter().any(|item| a.contains(item))
+    }
+}
+
+fn intersect_sorted_indices(a: &[usize], b: &[usize], out: &mut Vec<usize>) {
+    out.clear();
+    let mut i = 0;
+    let mut j = 0;
+    while let (Some(&va), Some(&vb)) = (a.get(i), b.get(j)) {
+        match va.cmp(&vb) {
+            Ordering::Less => i += 1,
+            Ordering::Greater => j += 1,
+            Ordering::Equal => {
+                out.push(va);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+}
+
+fn find_shadowing_rules(
+    prior: &[PriorCellCompare<'_>],
+    rows: &IndexSet<&RowId>,
+    cols: &IndexSet<&ColId>,
+    predicate: &CellComparePredicate,
+    mode: ToneStyleMode,
+) -> Option<Vec<usize>> {
+    let required_channels = mode.channels();
+    let candidates: Vec<&PriorCellCompare<'_>> = prior
+        .iter()
+        .filter(|cand| {
+            cand.predicate.same_domain(predicate)
+                && sets_intersect(&cand.rows, rows)
+                && sets_intersect(&cand.cols, cols)
+                && required_channels
+                    .iter()
+                    .any(|&ch| blocks_channel(cand.mode, cand.stop_if_true, ch))
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let mut row_classes: IndexSet<Vec<usize>> = IndexSet::new();
+    for &row_id in rows {
+        let sig: Vec<usize> = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, cand)| cand.rows.contains(row_id).then_some(idx))
+            .collect();
+        row_classes.insert(sig);
+    }
+
+    let mut col_classes: IndexSet<Vec<usize>> = IndexSet::new();
+    for &col_id in cols {
+        let sig: Vec<usize> = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, cand)| cand.cols.contains(col_id).then_some(idx))
+            .collect();
+        col_classes.insert(sig);
+    }
+
+    let mut cell_cands: Vec<usize> = Vec::with_capacity(candidates.len());
+    for row_sig in &row_classes {
+        for col_sig in &col_classes {
+            intersect_sorted_indices(row_sig, col_sig, &mut cell_cands);
+            for &ch in required_channels {
+                let covered = match predicate {
+                    CellComparePredicate::Numeric(target_num) => {
+                        let covering: Vec<&NumericPredicate> = cell_cands
+                            .iter()
+                            .filter_map(|&idx| candidates.get(idx).copied())
+                            .filter(|cand| blocks_channel(cand.mode, cand.stop_if_true, ch))
+                            .filter_map(|cand| match &cand.predicate {
+                                CellComparePredicate::Numeric(p) => Some(p),
+                                CellComparePredicate::Text(_) => None,
+                            })
+                            .collect();
+                        target_num.is_covered_by(&covering)
+                    }
+                    CellComparePredicate::Text(target_text) => {
+                        let covering: Vec<&TextPredicate> = cell_cands
+                            .iter()
+                            .filter_map(|&idx| candidates.get(idx).copied())
+                            .filter(|cand| blocks_channel(cand.mode, cand.stop_if_true, ch))
+                            .filter_map(|cand| match &cand.predicate {
+                                CellComparePredicate::Text(p) => Some(p),
+                                CellComparePredicate::Numeric(_) => None,
+                            })
+                            .collect();
+                        target_text.is_covered_by(&covering)
+                    }
+                };
+                if !covered {
+                    return None;
+                }
+            }
+        }
+    }
+
+    let shadowed_by: Vec<usize> = candidates
+        .iter()
+        .filter(|cand| cand.predicate.intersects(predicate))
+        .map(|cand| cand.rule_index)
+        .collect();
+    Some(shadowed_by)
+}
+
+/// Validates all Pass 1 structural, axis-role, threshold, anchor, and shadowing invariants on a table's conditional formats.
 pub(crate) fn validate_table_conditional_formats(table: &TableSpec) -> Result<(), ModelError> {
     if table.conditional_formats.is_empty() {
         return Ok(());
@@ -324,6 +736,8 @@ pub(crate) fn validate_table_conditional_formats(table: &TableSpec) -> Result<()
             ColumnSpec::Gutter => None,
         })
         .collect();
+
+    let mut prior_cell_compares: Vec<PriorCellCompare<'_>> = Vec::new();
 
     for (rule_index, cf) in table.conditional_formats.iter().enumerate() {
         if cf.rows.is_empty() {
@@ -386,38 +800,72 @@ pub(crate) fn validate_table_conditional_formats(table: &TableSpec) -> Result<()
             ConditionalFormatRule::CellCompare {
                 op,
                 value,
-                style: _,
-                stop_if_true: _,
-            } => match value {
-                ThresholdValue::Number { value } => {
-                    if !value.is_finite() {
-                        return Err(ModelError::NonFiniteConditionalFormatNumber {
-                            table: table.id.clone(),
-                            rule_index,
-                            field: "value",
-                            value: *value,
-                        });
+                style,
+                stop_if_true,
+            } => {
+                let predicate = match value {
+                    ThresholdValue::Number { value } => {
+                        if !value.is_finite() {
+                            return Err(ModelError::NonFiniteConditionalFormatNumber {
+                                table: table.id.clone(),
+                                rule_index,
+                                field: "value",
+                                value: *value,
+                            });
+                        }
+                        CellComparePredicate::Numeric(NumericPredicate::from_op(*op, *value))
                     }
+                    ThresholdValue::Text { value } => {
+                        if op.is_ordering() {
+                            return Err(ModelError::InvalidTextComparisonOp {
+                                table: table.id.clone(),
+                                rule_index,
+                                op: *op,
+                            });
+                        }
+                        let utf16_len = value.encode_utf16().count();
+                        if utf16_len > MAX_EXCEL_FORMULA_STRING_UTF16 {
+                            return Err(ModelError::ConditionalFormatTextTooLong {
+                                table: table.id.clone(),
+                                rule_index,
+                                utf16_len,
+                                max: MAX_EXCEL_FORMULA_STRING_UTF16,
+                            });
+                        }
+                        let Some(text_pred) = TextPredicate::from_op(*op, value) else {
+                            return Err(ModelError::InvalidTextComparisonOp {
+                                table: table.id.clone(),
+                                rule_index,
+                                op: *op,
+                            });
+                        };
+                        CellComparePredicate::Text(text_pred)
+                    }
+                };
+
+                if let Some(shadowed_by) = find_shadowing_rules(
+                    &prior_cell_compares,
+                    &seen_rows,
+                    &seen_cols,
+                    &predicate,
+                    style.mode,
+                ) {
+                    return Err(ModelError::ShadowedConditionalFormatRule {
+                        table: table.id.clone(),
+                        rule_index,
+                        shadowed_by,
+                    });
                 }
-                ThresholdValue::Text { value } => {
-                    if op.is_ordering() {
-                        return Err(ModelError::InvalidTextComparisonOp {
-                            table: table.id.clone(),
-                            rule_index,
-                            op: *op,
-                        });
-                    }
-                    let utf16_len = value.encode_utf16().count();
-                    if utf16_len > MAX_EXCEL_FORMULA_STRING_UTF16 {
-                        return Err(ModelError::ConditionalFormatTextTooLong {
-                            table: table.id.clone(),
-                            rule_index,
-                            utf16_len,
-                            max: MAX_EXCEL_FORMULA_STRING_UTF16,
-                        });
-                    }
-                }
-            },
+
+                prior_cell_compares.push(PriorCellCompare {
+                    rule_index,
+                    rows: seen_rows,
+                    cols: seen_cols,
+                    predicate,
+                    mode: style.mode,
+                    stop_if_true: *stop_if_true,
+                });
+            }
             ConditionalFormatRule::TwoColorScale {
                 direction: _,
                 min,

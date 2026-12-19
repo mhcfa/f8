@@ -928,10 +928,10 @@ fn test_scenario_7_formula_complexity_vector_overrides_and_unreferenced_inputs()
         .join(" + ");
     fc.rows
         .push(RowSpec::new("chain_21").with_cell("c1", CellInput::formula(chain_21)));
-    let long_lit = "x".repeat(520);
+    let seg = "x".repeat(200);
     fc.rows.push(RowSpec::new("long_utf16").with_cell(
         "c1",
-        CellInput::formula(format!(r#"IF(TRUE, "{long_lit}", "")"#)),
+        CellInput::formula(format!(r#"CHOOSE(1, "{seg}", "{seg}", "{seg}")"#)),
     ));
 
     // Table 2: Vector literal overrides (row.expr with descriptor column between measures)

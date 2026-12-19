@@ -2,7 +2,7 @@ use crate::functions::common::NumericCollector;
 use crate::functions::error::FunctionError;
 use crate::functions::traits::{
     EvalContext, ExcelFunction, FunctionArg, FunctionCategory, ParamKind, ParamType, ParameterDef,
-    ReferenceKind, VariadicRule,
+    ReferenceKind, ValidationPolicy, VariadicRule,
 };
 use crate::value::{CellValue, ExcelError, ValueType};
 
@@ -39,6 +39,10 @@ impl ExcelFunction for SumFunction {
 
     fn variadic_rule(&self) -> VariadicRule {
         VariadicRule::Single
+    }
+
+    fn validation_policy(&self) -> ValidationPolicy {
+        ValidationPolicy::UniqueCellAggregation
     }
 
     fn evaluate(
@@ -93,6 +97,10 @@ impl ExcelFunction for AverageFunction {
 
     fn variadic_rule(&self) -> VariadicRule {
         VariadicRule::Single
+    }
+
+    fn validation_policy(&self) -> ValidationPolicy {
+        ValidationPolicy::UniqueCellAggregation
     }
 
     fn evaluate(
@@ -154,6 +162,10 @@ impl ExcelFunction for CountFunction {
 
     fn variadic_rule(&self) -> VariadicRule {
         VariadicRule::Single
+    }
+
+    fn validation_policy(&self) -> ValidationPolicy {
+        ValidationPolicy::UniqueCellAggregation
     }
 
     fn evaluate(

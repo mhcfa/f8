@@ -481,6 +481,7 @@ fn test_scenario_4_sum_aggregation_and_range_filtering() {
             cols: 1,
             axis_role: AxisRole::Descriptor,
             elem_types: vec![Some(ValueType::Number)],
+            cells: Vec::new(),
         }))
     };
     assert_eq!(
@@ -856,6 +857,9 @@ fn test_registry_metadata_and_iteration() {
     let mut non_standard_count = 0usize;
     for (name, func) in registry.iter() {
         let expected_policy = match name {
+            "SUM" | "AVERAGE" | "COUNT" | "MEDIAN" | "STDEV.S" => {
+                ValidationPolicy::UniqueCellAggregation
+            }
             "IF" => ValidationPolicy::Branch(BranchPolicy::If),
             "CHOOSE" => ValidationPolicy::Branch(BranchPolicy::Choose),
             "IFERROR" => ValidationPolicy::Branch(BranchPolicy::ErrorTrap),
@@ -886,7 +890,7 @@ fn test_registry_metadata_and_iteration() {
             "unexpected ValidationPolicy for {name}"
         );
     }
-    assert_eq!(non_standard_count, 9);
+    assert_eq!(non_standard_count, 14);
 }
 
 #[test]
@@ -1228,6 +1232,7 @@ fn test_stage_a_static_scalar_slice_and_shape_strictness() {
             cols,
             axis_role,
             elem_types: vec![],
+            cells: Vec::new(),
         }))
     };
 
@@ -1491,6 +1496,7 @@ fn test_cluster_b_stage_a_descriptor_roles_and_date_annuity_domains() {
             cols,
             axis_role,
             elem_types: vec![],
+            cells: Vec::new(),
         }))
     };
 
@@ -1774,6 +1780,7 @@ fn test_scalar_measure_only_role_policy_and_iferror_param_kind() {
             cols: 1,
             axis_role: AxisRole::Descriptor,
             elem_types: vec![Some(ValueType::Number)],
+            cells: Vec::new(),
         }))
     });
     assert_eq!(
@@ -1795,6 +1802,7 @@ fn test_scalar_measure_only_role_policy_and_iferror_param_kind() {
             cols: 1,
             axis_role: AxisRole::Descriptor,
             elem_types: vec![Some(ValueType::Number), Some(ValueType::Number)],
+            cells: Vec::new(),
         }))
     });
     assert_eq!(
@@ -1814,6 +1822,7 @@ fn test_scalar_measure_only_role_policy_and_iferror_param_kind() {
             cols: 1,
             axis_role: AxisRole::Measure,
             elem_types: vec![Some(ValueType::Number)],
+            cells: Vec::new(),
         }))
     });
     assert_eq!(res_measure, Ok(()));
@@ -2201,6 +2210,7 @@ fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() 
                 cols: 1,
                 axis_role: AxisRole::Descriptor,
                 elem_types: vec![Some(ValueType::Text)],
+                cells: Vec::new(),
             }))
         }),
         Err(StageAError::Function(
@@ -2220,6 +2230,7 @@ fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() 
                 cols: 1,
                 axis_role: AxisRole::Descriptor,
                 elem_types: vec![Some(ValueType::Number), Some(ValueType::Number)],
+                cells: Vec::new(),
             }))
         }),
         Err(StageAError::Function(FunctionError::SliceInScalarContext {
@@ -2236,6 +2247,7 @@ fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() 
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Text)],
+                cells: Vec::new(),
             }))
         }),
         Err(StageAError::Function(FunctionError::Type(
@@ -2258,6 +2270,7 @@ fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() 
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number)],
+                cells: Vec::new(),
             }))
         }),
         Ok(())
@@ -2289,6 +2302,7 @@ fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() 
                 AxisRole::Measure
             },
             elem_types: vec![Some(ValueType::Number); rows * cols],
+            cells: Vec::new(),
         }))
     };
 
@@ -2301,6 +2315,7 @@ fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() 
                 cols: 2,
                 axis_role: AxisRole::Descriptor,
                 elem_types: vec![Some(ValueType::Number); 8],
+                cells: Vec::new(),
             }))
         }),
         Err(StageAError::Function(
@@ -2394,6 +2409,7 @@ fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() 
                 cols: 2,
                 axis_role: AxisRole::Descriptor,
                 elem_types: vec![Some(ValueType::Number); 8],
+                cells: Vec::new(),
             }))
         }),
         Err(StageAError::Function(
@@ -2448,6 +2464,7 @@ fn test_lazy_lookup_and_branch_measure_only_role_policy_and_single_resolution() 
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(vt)],
+                cells: Vec::new(),
             }))
         }),
         Ok(Some(ValueType::Number))
@@ -2472,12 +2489,14 @@ fn test_equal_all_ranges_partial_shape_resolver_detects_later_mismatch() {
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number); 2],
+                cells: Vec::new(),
             }),
             ColSelector::Key(k) if k.as_str() == "c2" => Some(StaticRef {
                 rows: 3,
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number); 3],
+                cells: Vec::new(),
             }),
             ColSelector::Active
             | ColSelector::Key(_)
@@ -2511,6 +2530,7 @@ fn test_equal_all_ranges_partial_shape_resolver_detects_later_mismatch() {
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number); 2],
+                cells: Vec::new(),
             }),
             ColSelector::Active | ColSelector::Offset(_) | ColSelector::Range(_, _) => None,
         };

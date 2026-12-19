@@ -6,6 +6,12 @@ use crate::expr::ast::{Expr, TableRef};
 use crate::functions::error::FunctionError;
 use crate::value::{CellValue, TypeError, ValueType};
 
+/// Maximum number of arguments accepted by an Excel function call.
+pub const MAX_EXCEL_FUNCTION_ARGS: usize = 255;
+
+/// Maximum nested function-call depth accepted by Excel formulas.
+pub const MAX_EXCEL_FORMULA_NESTING: usize = 64;
+
 /// Functional taxonomy categories for Excel built-in functions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FunctionCategory {
@@ -433,6 +439,8 @@ pub enum ValidationPolicy {
     /// Standard positional `ParameterDef` type and kind validation.
     #[default]
     Standard,
+    /// Positional parameter validation plus unique direct cell-reference enforcement across aggregation arguments.
+    UniqueCellAggregation,
     /// Positional parameter validation plus coupled range-shape invariants.
     ShapeCoupled(ShapePolicy),
     /// Short-circuiting conditional branch unification and selector validation.

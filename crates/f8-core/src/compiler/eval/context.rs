@@ -66,7 +66,8 @@ impl EvalContext for CellEvalContext<'_> {
             | EvalError::TableNotFound(_)
             | EvalError::RowNotFound { .. }
             | EvalError::ConditionalFormatTypeMismatch { .. }
-            | EvalError::ConditionalFormatNullTarget { .. }) => FunctionError::EvaluationFailure {
+            | EvalError::ConditionalFormatNullTarget { .. }
+            | EvalError::EvaluatedStringTooLong { .. }) => FunctionError::EvaluationFailure {
                 function: "eval_expr",
                 message: other.to_string(),
             },

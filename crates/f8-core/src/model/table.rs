@@ -10,6 +10,33 @@ use super::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION, SemanticS
 use super::id::{ColId, RowId, TableId};
 use crate::expr::parser::is_unsigned_sci_word;
 
+/// Maximum UTF-16 code unit length allowed by Excel for emitted cell strings, titles, headers, and section headers.
+pub const MAX_EXCEL_CELL_STRING_UTF16: usize = 32_767;
+
+/// Maximum UTF-16 code unit length allowed for worksheet cell and section-header audit notes
+/// (`32,767 - 54`, reserving `rust_xlsxwriter`'s author-prefix overhead).
+pub const MAX_EXCEL_NOTE_UTF16: usize = MAX_EXCEL_CELL_STRING_UTF16 - 54;
+
+fn validate_utf16_len(
+    table: &TableId,
+    value: &str,
+    max: usize,
+    context: impl FnOnce() -> String,
+) -> Result<(), ModelError> {
+    if value.len() > max {
+        let utf16_len = value.encode_utf16().count();
+        if utf16_len > max {
+            return Err(ModelError::StringTooLong {
+                table: table.clone(),
+                context: context(),
+                utf16_len,
+                max,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn is_valid_table_id(s: &str) -> bool {
     if s.is_empty() || matches!(s, "TRUE" | "FALSE" | "_") {
         return false;
@@ -1430,10 +1457,18 @@ impl TableSpec {
                 table: self.id.clone(),
             });
         }
-        if self.subtitles.iter().any(|s| s.trim().is_empty()) {
-            return Err(ModelError::EmptyTableSubtitle {
-                table: self.id.clone(),
-            });
+        validate_utf16_len(&self.id, &self.title, MAX_EXCEL_CELL_STRING_UTF16, || {
+            "title".to_string()
+        })?;
+        for (idx, subtitle) in self.subtitles.iter().enumerate() {
+            if subtitle.trim().is_empty() {
+                return Err(ModelError::EmptyTableSubtitle {
+                    table: self.id.clone(),
+                });
+            }
+            validate_utf16_len(&self.id, subtitle, MAX_EXCEL_CELL_STRING_UTF16, || {
+                format!("subtitle #{idx}")
+            })?;
         }
 
         self.validate_columns()?;
@@ -1444,7 +1479,11 @@ impl TableSpec {
     }
 
     fn validate_columns(&self) -> Result<(), ModelError> {
-        if self.columns.is_empty() {
+        if !self
+            .columns
+            .iter()
+            .any(|col| matches!(col, ColumnSpec::Data(_)))
+        {
             return Err(ModelError::EmptyColumns {
                 table: self.id.clone(),
             });
@@ -1471,13 +1510,22 @@ impl TableSpec {
                 });
             }
 
-            if let Some(group) = &data_col.group
-                && group.trim().is_empty()
-            {
-                return Err(ModelError::EmptyColumnGroup {
-                    table: self.id.clone(),
-                    column: data_col.id.clone(),
-                });
+            if let Some(group) = &data_col.group {
+                if group.trim().is_empty() {
+                    return Err(ModelError::EmptyColumnGroup {
+                        table: self.id.clone(),
+                        column: data_col.id.clone(),
+                    });
+                }
+                validate_utf16_len(&self.id, group, MAX_EXCEL_CELL_STRING_UTF16, || {
+                    format!("column '{}' group", data_col.id)
+                })?;
+            }
+
+            for (idx, header) in data_col.headers.iter().enumerate() {
+                validate_utf16_len(&self.id, header, MAX_EXCEL_CELL_STRING_UTF16, || {
+                    format!("column '{}' header #{idx}", data_col.id)
+                })?;
             }
 
             if let Some(decimals) = data_col.decimals
@@ -1517,17 +1565,28 @@ impl TableSpec {
     }
 
     fn validate_rows(&self) -> Result<(), ModelError> {
-        if self.rows.is_empty() {
+        if !self.rows.iter().any(|row| matches!(row, RowSpec::Data(_))) {
             return Err(ModelError::EmptyRows {
                 table: self.id.clone(),
             });
         }
 
         let mut seen_rows = IndexSet::new();
-        for row in &self.rows {
+        for (row_idx, row) in self.rows.iter().enumerate() {
             let data_row = match row {
                 RowSpec::Data(d) => d,
-                RowSpec::SectionHeader(_) | RowSpec::Gutter => continue,
+                RowSpec::SectionHeader(sh) => {
+                    validate_utf16_len(&self.id, &sh.title, MAX_EXCEL_CELL_STRING_UTF16, || {
+                        format!("section header #{row_idx} title")
+                    })?;
+                    if let Some(note) = &sh.note {
+                        validate_utf16_len(&self.id, note, MAX_EXCEL_NOTE_UTF16, || {
+                            format!("section header #{row_idx} note")
+                        })?;
+                    }
+                    continue;
+                }
+                RowSpec::Gutter => continue,
             };
 
             if data_row.id.trim().is_empty() {
@@ -1616,15 +1675,24 @@ impl TableSpec {
                     });
                 }
 
-                if let Some(ValueLiteral::Number(n)) = cell_input.as_value()
-                    && !n.is_finite()
-                {
-                    return Err(ModelError::NonFiniteCellNumber {
-                        table: self.id.clone(),
-                        row: data_row.id.clone(),
-                        column: col_id.clone(),
-                        value: *n,
-                    });
+                if let Some(value) = cell_input.as_value() {
+                    match value {
+                        ValueLiteral::Number(n) if !n.is_finite() => {
+                            return Err(ModelError::NonFiniteCellNumber {
+                                table: self.id.clone(),
+                                row: data_row.id.clone(),
+                                column: col_id.clone(),
+                                value: *n,
+                            });
+                        }
+                        ValueLiteral::String(s) => {
+                            validate_utf16_len(&self.id, s, MAX_EXCEL_CELL_STRING_UTF16, || {
+                                format!("row '{}', column '{}' cell", data_row.id, col_id)
+                            })?;
+                        }
+                        ValueLiteral::Number(_) | ValueLiteral::Boolean(_) | ValueLiteral::Null => {
+                        }
+                    }
                 }
 
                 if let CellInput::Detailed(d) = cell_input {
@@ -1643,6 +1711,11 @@ impl TableSpec {
                             row: data_row.id.clone(),
                             column: col_id.clone(),
                         });
+                    }
+                    if let Some(note) = &d.note {
+                        validate_utf16_len(&self.id, note, MAX_EXCEL_NOTE_UTF16, || {
+                            format!("row '{}', column '{}' cell note", data_row.id, col_id)
+                        })?;
                     }
                     if let Some(decimals) = d.decimals
                         && decimals > MAX_DECIMAL_PRECISION

@@ -677,11 +677,7 @@ impl CompiledModel {
                 }
             })
             .collect();
-        if col_entries.is_empty() {
-            lines.push("Columns:".to_string());
-        } else {
-            lines.push(format!("Columns: {}", col_entries.join(", ")));
-        }
+        lines.push(format!("Columns: {}", col_entries.join(", ")));
 
         lines.push("Rows:".to_string());
         let mut in_section = false;

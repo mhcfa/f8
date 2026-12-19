@@ -13,6 +13,7 @@ use crate::compiler::eval::{
 use crate::compiler::ir::cell::CellPayload;
 use crate::compiler::ir::id::CellId;
 use crate::functions::registry::FunctionRegistry;
+use crate::model::MAX_EXCEL_CELL_STRING_UTF16;
 use crate::model::error::ModelError;
 use crate::model::id::{ColId, RowId, TableId};
 use crate::model::table::ValueLiteral;
@@ -39,7 +40,8 @@ impl CompiledModel {
     ///
     /// # Errors
     /// Returns [`CompilerError::Inspection`] if an override coordinate does not exist,
-    /// [`CompilerError::Model`] if a numeric override is non-finite, or [`CompilerError::Eval`]
+    /// [`CompilerError::Model`] if a numeric override is non-finite or a string override exceeds
+    /// `32,767` UTF-16 code units (`ModelError::StringTooLong`), or [`CompilerError::Eval`]
     /// if incremental Stage A static validation or Stage B runtime evaluation fails.
     pub fn recompute(
         self: &Arc<Self>,
@@ -53,7 +55,8 @@ impl CompiledModel {
     ///
     /// # Errors
     /// Returns [`CompilerError::Inspection`] if an override coordinate does not exist,
-    /// [`CompilerError::Model`] if a numeric override is non-finite, or [`CompilerError::Eval`]
+    /// [`CompilerError::Model`] if a numeric override is non-finite or a string override exceeds
+    /// `32,767` UTF-16 code units (`ModelError::StringTooLong`), or [`CompilerError::Eval`]
     /// if incremental Stage A static validation or Stage B runtime evaluation fails.
     pub fn recompute_with_registry(
         self: &Arc<Self>,
@@ -70,7 +73,8 @@ impl RecomputedModel {
     ///
     /// # Errors
     /// Returns [`CompilerError::Inspection`] if an override coordinate does not exist,
-    /// [`CompilerError::Model`] if a numeric override is non-finite, or [`CompilerError::Eval`]
+    /// [`CompilerError::Model`] if a numeric override is non-finite or a string override exceeds
+    /// `32,767` UTF-16 code units (`ModelError::StringTooLong`), or [`CompilerError::Eval`]
     /// if incremental Stage A static validation or Stage B runtime evaluation fails.
     pub fn recompute(
         &self,
@@ -84,7 +88,8 @@ impl RecomputedModel {
     ///
     /// # Errors
     /// Returns [`CompilerError::Inspection`] if an override coordinate does not exist,
-    /// [`CompilerError::Model`] if a numeric override is non-finite, or [`CompilerError::Eval`]
+    /// [`CompilerError::Model`] if a numeric override is non-finite or a string override exceeds
+    /// `32,767` UTF-16 code units (`ModelError::StringTooLong`), or [`CompilerError::Eval`]
     /// if incremental Stage A static validation or Stage B runtime evaluation fails.
     pub fn recompute_with_registry(
         &self,
@@ -254,15 +259,30 @@ fn recompute_from(
             )));
         };
 
-        if let ValueLiteral::Number(n) = literal
-            && !n.is_finite()
-        {
-            return Err(CompilerError::Model(ModelError::NonFiniteCellNumber {
-                table: cell_id.table.clone(),
-                row: cell_id.row.clone(),
-                column: cell_id.col.clone(),
-                value: *n,
-            }));
+        match literal {
+            ValueLiteral::Number(n) if !n.is_finite() => {
+                return Err(CompilerError::Model(ModelError::NonFiniteCellNumber {
+                    table: cell_id.table.clone(),
+                    row: cell_id.row.clone(),
+                    column: cell_id.col.clone(),
+                    value: *n,
+                }));
+            }
+            ValueLiteral::String(s) if s.len() > MAX_EXCEL_CELL_STRING_UTF16 => {
+                let utf16_len = s.encode_utf16().count();
+                if utf16_len > MAX_EXCEL_CELL_STRING_UTF16 {
+                    return Err(CompilerError::Model(ModelError::StringTooLong {
+                        table: cell_id.table.clone(),
+                        context: format!("row '{}', column '{}' cell", cell_id.row, cell_id.col),
+                        utf16_len,
+                        max: MAX_EXCEL_CELL_STRING_UTF16,
+                    }));
+                }
+            }
+            ValueLiteral::Number(_)
+            | ValueLiteral::String(_)
+            | ValueLiteral::Boolean(_)
+            | ValueLiteral::Null => {}
         }
 
         let prev_val = lookup_active_value(&base, prev_values, cell_id);

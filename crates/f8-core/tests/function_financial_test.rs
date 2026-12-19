@@ -257,6 +257,7 @@ fn test_scenario_2_npv_periodic_discounting() {
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number), Some(ValueType::Text)],
+                cells: Vec::new(),
             }))
         };
     assert_eq!(
@@ -282,6 +283,7 @@ fn test_scenario_2_npv_periodic_discounting() {
                 cols: 1,
                 axis_role: AxisRole::Descriptor,
                 elem_types: vec![Some(ValueType::Number); 2],
+                cells: Vec::new(),
             }))
         };
     assert_eq!(
@@ -396,6 +398,7 @@ fn test_scenario_3_xnpv_non_periodic_discounting() {
                 cols: 1,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number); rows],
+                cells: Vec::new(),
             }))
         };
     assert_eq!(
@@ -416,6 +419,7 @@ fn test_scenario_3_xnpv_non_periodic_discounting() {
                 cols: 2,
                 axis_role: AxisRole::Measure,
                 elem_types: vec![Some(ValueType::Number); 4],
+                cells: Vec::new(),
             }))
         };
     assert_eq!(

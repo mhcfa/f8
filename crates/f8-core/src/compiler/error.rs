@@ -290,7 +290,8 @@ impl CompilerError {
                 | EvalError::TableNotFound(_)
                 | EvalError::RowNotFound { .. }
                 | EvalError::ConditionalFormatTypeMismatch { .. }
-                | EvalError::ConditionalFormatNullTarget { .. },
+                | EvalError::ConditionalFormatNullTarget { .. }
+                | EvalError::EvaluatedStringTooLong { .. },
             ) => ErrorDiagnostic::F8Error { message },
             Self::Layout(layout_err) => {
                 let table = match layout_err {
@@ -314,7 +315,8 @@ impl CompilerError {
             Self::Lowering(
                 LoweringError::MissingCellCoordinate { .. }
                 | LoweringError::EmptyRange { .. }
-                | LoweringError::SyntaxError { .. },
+                | LoweringError::SyntaxError { .. }
+                | LoweringError::FormulaTooLong { .. },
             ) => ErrorDiagnostic::F8Error { message },
             Self::Emission(
                 EmissionError::Xlsx(_)
@@ -352,6 +354,7 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::NonFiniteCellNumber { table, .. }
         | ModelError::EmptyColumns { table }
         | ModelError::EmptyRows { table }
+        | ModelError::StringTooLong { table, .. }
         | ModelError::DuplicateSheetTable { table, .. }
         | ModelError::EmptyConditionalFormatRows { table, .. }
         | ModelError::EmptyConditionalFormatCols { table, .. }
@@ -365,7 +368,8 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::InvalidScalePercentile { table, .. }
         | ModelError::ConditionalFormatTextTooLong { table, .. }
         | ModelError::InvalidScaleAnchorSlot { table, .. }
-        | ModelError::InvertedScaleBounds { table, .. } => Some(table.to_string()),
+        | ModelError::InvertedScaleBounds { table, .. }
+        | ModelError::ShadowedConditionalFormatRule { table, .. } => Some(table.to_string()),
         ModelError::EmptySheets
         | ModelError::DuplicateSheetName { .. }
         | ModelError::InvalidSheetName { .. }

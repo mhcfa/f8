@@ -409,12 +409,12 @@ fn test_scenario_2_exact_text_quoting_and_na_formula_tolerance() {
             rows: all_rows.clone(),
             cols: status_col.clone(),
             rule: ConditionalFormatRule::CellCompare {
-                op: CellComparisonOp::NotEqual,
+                op: CellComparisonOp::Equal,
                 value: ThresholdValue::Text {
-                    value: "123".to_string(),
+                    value: "XLOOKUP(1,2,3)".to_string(),
                 },
                 style: DiscreteFormatStyle {
-                    tone: SemanticTone::Positive,
+                    tone: SemanticTone::Neutral,
                     mode: ToneStyleMode::TextOnly,
                 },
                 stop_if_true: false,
@@ -424,12 +424,12 @@ fn test_scenario_2_exact_text_quoting_and_na_formula_tolerance() {
             rows: all_rows.clone(),
             cols: status_col,
             rule: ConditionalFormatRule::CellCompare {
-                op: CellComparisonOp::Equal,
+                op: CellComparisonOp::NotEqual,
                 value: ThresholdValue::Text {
-                    value: "XLOOKUP(1,2,3)".to_string(),
+                    value: "123".to_string(),
                 },
                 style: DiscreteFormatStyle {
-                    tone: SemanticTone::Neutral,
+                    tone: SemanticTone::Positive,
                     mode: ToneStyleMode::TextOnly,
                 },
                 stop_if_true: false,

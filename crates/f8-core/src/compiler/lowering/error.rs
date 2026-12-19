@@ -27,4 +27,14 @@ pub enum LoweringError {
     /// Generic lowering syntax or formatting failure.
     #[error("formula lowering error: {message}")]
     SyntaxError { message: String },
+
+    /// Lowered Excel formula (including leading `=` and Pass 6b `_xlfn.` prefixes) exceeds Excel's maximum UTF-16 length.
+    #[error(
+        "lowered formula in cell '{cell}' length ({utf16_len} UTF-16 code units including '=' and Excel '_xlfn.' prefixes) exceeds Excel's maximum ({max})"
+    )]
+    FormulaTooLong {
+        cell: CellId,
+        utf16_len: usize,
+        max: usize,
+    },
 }

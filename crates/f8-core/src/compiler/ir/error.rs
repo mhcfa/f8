@@ -23,7 +23,7 @@ pub enum IrError {
     #[error("unknown table '{table}' in {context}")]
     UnknownTable { table: TableId, context: String },
 
-    #[error("table '{table}' contains no columns")]
+    #[error("table '{table}' contains no data columns or rows")]
     EmptyTable { table: TableId },
 
     #[error(

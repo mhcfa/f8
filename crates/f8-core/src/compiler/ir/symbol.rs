@@ -39,7 +39,12 @@ pub struct TableMetadata {
 impl TableMetadata {
     /// Constructs metadata by analyzing a table specification and assigning it to a sheet.
     pub fn from_table_spec(sheet_id: SheetId, table: &TableSpec) -> Result<Self, IrError> {
-        if table.columns.is_empty() {
+        let has_data_col = table
+            .columns
+            .iter()
+            .any(|col| matches!(col, ColumnSpec::Data(_)));
+        let has_data_row = table.rows.iter().any(|row| matches!(row, RowSpec::Data(_)));
+        if !has_data_col || !has_data_row {
             return Err(IrError::EmptyTable {
                 table: table.id.clone(),
             });

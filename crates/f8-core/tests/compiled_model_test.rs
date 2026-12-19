@@ -1527,7 +1527,7 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
     assert!(!clean_md.contains("## Runtime Errors"));
     assert!(clean_md.contains("### `Summary`\n"));
 
-    // Degenerate gutter-only-columns table emits "Columns:" without trailing space in Index mode
+    // Degenerate gutter-only-columns table is rejected at Pass 1
     let mut gutter_tbl = TableSpec::new("GutterCols", "Gutter Cols");
     gutter_tbl.columns = vec![ColumnSpec::gutter()];
     gutter_tbl.rows = vec![RowSpec::section_header("Only Section")];
@@ -1544,15 +1544,19 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
             bands: SheetSpec::stacked_bands([TableId::from("GutterCols")]),
         }],
     };
-    let gutter_compiled = Compiler::compile(&gutter_manifest, &[gutter_tbl]).unwrap();
-    let gutter_index_md = gutter_compiled
-        .to_markdown(&ModelMarkdownOptions {
-            detail: ModelMarkdownDetail::Index,
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(gutter_index_md.contains("\nColumns:\nRows:\n- **Only Section**\n"));
-    assert!(!gutter_index_md.contains("Columns: \n"));
+    let gutter_err = Compiler::compile(&gutter_manifest, &[gutter_tbl]).unwrap_err();
+    assert!(matches!(
+        &gutter_err,
+        f8_core::CompilerError::Model(f8_core::model::ModelError::EmptyColumns { table })
+            if table.as_str() == "GutterCols"
+    ));
+    assert!(matches!(
+        gutter_err.diagnostic(),
+        f8_core::compiler::ErrorDiagnostic::SpecificationError {
+            table: Some(ref t),
+            ..
+        } if t == "GutterCols"
+    ));
 
     // Whitespace-only descriptor cells are treated as empty symmetrically across Values and Index
     let mut ws_tbl = TableSpec::new("WhitespaceDesc", "WhitespaceDesc");
@@ -2540,10 +2544,29 @@ fn test_to_markdown_layout_edge_cases() {
     let g_right = make_rect("GRight", 1, 1);
     let g_below = make_rect("GBelow", 2, 1);
 
-    // Edge case 3: Gutter-only grid sheet actual_w fallback to base_w
+    // Edge case 3: Degenerate gutter-only grid table is rejected at Pass 1
     let mut gutter_only = TableSpec::new("GutterOnly", "Gutter Only");
     gutter_only.columns = vec![ColumnSpec::gutter()];
     gutter_only.rows = vec![RowSpec::section_header("Spacer")];
+    let gutter_grid_manifest = ProjectManifest {
+        model_name: "GutterGridReject".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "GutterGrid".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: SheetLayoutSpec::grid_with_col_width(14.5),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("GutterOnly")]),
+        }],
+    };
+    let gutter_grid_err = Compiler::compile(&gutter_grid_manifest, &[gutter_only]).unwrap_err();
+    assert!(matches!(
+        &gutter_grid_err,
+        f8_core::CompilerError::Model(f8_core::model::ModelError::EmptyColumns { table })
+            if table.as_str() == "GutterOnly"
+    ));
 
     let manifest = ProjectManifest {
         model_name: "LayoutEdgeCases".to_string(),
@@ -2574,23 +2597,11 @@ fn test_to_markdown_layout_edge_cases() {
                     BandSpec::single("GBelow").with_gap(0),
                 ],
             },
-            SheetSpec {
-                name: "GutterGrid".to_string(),
-                tab_color: None,
-                freeze_panes: None,
-                show_gridlines: false,
-                layout: SheetLayoutSpec::grid_with_col_width(14.5),
-                print: None,
-                bands: SheetSpec::stacked_bands([TableId::from("GutterOnly")]),
-            },
         ],
     };
 
-    let compiled = Compiler::compile(
-        &manifest,
-        &[r_t1, r_t2, r_t3, g_left, g_right, g_below, gutter_only],
-    )
-    .unwrap();
+    let compiled =
+        Compiler::compile(&manifest, &[r_t1, r_t2, r_t3, g_left, g_right, g_below]).unwrap();
 
     // Check Spec Scenario 5: canonical band -> lane -> table order (T3, T1, T2) across all surfaces
     let expected_order = vec!["T3", "T1", "T2"];
@@ -2665,19 +2676,6 @@ fn test_to_markdown_layout_edge_cases() {
     assert!(md_zero.contains("- Band 2 (R6:R9, 4r x cols B..C, w:24, gap:0r):\n"));
     assert!(!md_zero.contains("right_of"));
     assert!(!md_zero.contains("stack"));
-
-    // Check gutter-only grid sheet actual_w fallback to base_w=14.5
-    let md_gutter = compiled
-        .to_markdown(&ModelMarkdownOptions {
-            detail: ModelMarkdownDetail::Layout,
-            sheets: Some(vec![SheetId::from("GutterGrid")]),
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(md_gutter.contains("Layout: grid (W=14.5) | Bounds: B2:B4 (3r x 1c, w:2)\n"));
-    assert!(!md_gutter.contains("base="));
-    assert!(md_gutter.contains("Columns: A..B:2\n"));
-    assert!(md_gutter.contains("| hdr:none body:R4 | cols: gutter B(1c)\n"));
 }
 
 #[test]
