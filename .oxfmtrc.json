@@ -7,5 +7,12 @@
   "trailingComma": "es5",
   "printWidth": 80,
   "sortPackageJson": false,
-  "ignorePatterns": ["dist", "node_modules", "pnpm-lock.yaml", "ts/wasm"]
+  "ignorePatterns": [
+    "dist",
+    "node_modules",
+    "pnpm-lock.yaml",
+    "ts/wasm",
+    "AGENTS.md",
+    ".agents/**"
+  ]
 }
