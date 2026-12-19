@@ -541,4 +541,144 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       compiled.dispose()
     }
   })
+
+  it("Increment 3 Scenario 7: All 5 targeted static diagnostics, chained recompute, strict emission, and layout parity", () => {
+    const model = new Model({ name: "AllFiveModel" })
+    const sheet = model.addSheet("Main")
+
+    const top = sheet.addTable("TopTbl", "Top Table")
+    top.addColumn("item", { role: "descriptor", header: "Line Item" })
+    top.addColumn("y1", { header: "Y1" })
+    top.addColumn("y2", { header: "Y2" })
+    top.addRow("a", {
+      cells: {
+        item: "Very Long Operating Line Item Description",
+        y1: 10,
+        y2: 20,
+      },
+    })
+    top.addRow("b", {
+      cells: { item: "Second Component", y1: 30, y2: 40 },
+    })
+    top.addRow("sub", {
+      style: "subtotal",
+      cells: { item: "Subtotal" },
+      expr: 'SUM(TopTbl["a".."b", @col])',
+    })
+    top.addRow("bad_total", {
+      cells: { item: "Double Counted Total" },
+      expr: 'SUM(TopTbl["a".."sub", @col])',
+    })
+    top.addRow("ratio", {
+      cells: { item: "Guarded Ratio" },
+      expr: 'IFERROR(TopTbl["a", @col] / TopTbl["b", @col], 0)',
+    })
+    top.addRow("avg_ratio", {
+      cells: { item: "Average Ratio" },
+      expr: 'AVERAGE(TopTbl["ratio", "y1".."y2"])',
+    })
+    top.addRow("dead_row", {
+      expr: "1 + 1",
+      cells: { item: "Dead Row", y1: 1, y2: 2 },
+    })
+
+    const bottom = sheet.addTable("BottomTbl", "Bottom Table")
+    bottom.addColumn("y1", { header: "Y1" })
+    bottom.addColumn("y2", { header: "Y2" })
+    bottom.addRow("r1", { cells: { y1: 5, y2: 6 } })
+
+    const compiled = model.compile()
+    const recomp1 = compiled.recompute({ 'TopTbl["a", "y1"]': 99 })
+    const recomp2 = recomp1.recompute({ 'TopTbl["b", "y2"]': 88 })
+    try {
+      expect(compiled.hasErrors()).toBe(false)
+      const bytes = compiled.emitWorkbook({ strict: true })
+      expect(bytes[0]).toBe(0x50)
+      expect(bytes[1]).toBe(0x4b)
+
+      const expectedCodes: readonly DiagnosticCode[] = [
+        "AUTO_MIXED_COLUMN_ROLES",
+        "STACKED_COLUMN_MISALIGNMENT",
+        "SUBTOTAL_DOUBLE_COUNT",
+        "IFERROR_ZERO_IN_DISTRIBUTION",
+        "DEAD_VECTOR_EXPR",
+      ]
+
+      const report = compiled.check()
+      expect(report.status).toBe("warnings")
+      expect(report.errorCount).toBe(0)
+      expect(report.rootErrorCount).toBe(0)
+      expect(report.warningCount).toBe(7)
+      expect(report.items.map((item) => item.code)).toEqual(expectedCodes)
+      expect(report.items.map((item) => item.severity)).toEqual([
+        "warning",
+        "warning",
+        "warning",
+        "warning",
+        "warning",
+      ])
+      expect(report.items.map((item) => item.count)).toEqual([1, 1, 2, 2, 1])
+      expect(report.items.map((item) => item.affectedTargets)).toEqual([
+        ["Main"],
+        ["BottomTbl"],
+        ['TopTbl["bad_total", "y1"]', 'TopTbl["bad_total", "y2"]'],
+        ['TopTbl["avg_ratio", "y1"]', 'TopTbl["avg_ratio", "y2"]'],
+        ["TopTbl"],
+      ])
+
+      const summary = compiled.summary()
+      expect(summary.errorCount).toBe(0)
+      expect(summary.warningCount).toBe(7)
+      expect(summary.diagnosticsByCode).toEqual({
+        AUTO_MIXED_COLUMN_ROLES: 1,
+        STACKED_COLUMN_MISALIGNMENT: 1,
+        SUBTOTAL_DOUBLE_COUNT: 2,
+        IFERROR_ZERO_IN_DISTRIBUTION: 2,
+        DEAD_VECTOR_EXPR: 1,
+      })
+
+      for (const code of expectedCodes) {
+        const filtered = compiled.diagnostics({ codes: [code] })
+        expect(filtered).toHaveLength(summary.diagnosticsByCode[code] ?? 0)
+        expect(
+          filtered.every((d) => d.code === code && d.severity === "warning")
+        ).toBe(true)
+      }
+
+      // Chained RecomputedModel mirrors all 5 warning codes identically
+      expect(recomp2.hasErrors()).toBe(false)
+      expect(recomp2.check().toJSON()).toEqual(report.toJSON())
+      expect(recomp2.diagnostics()).toEqual(compiled.diagnostics())
+
+      const expectedLayoutMd = [
+        "# AllFiveModel",
+        "Sheets: 1 | Tables: 2 | Cells: 23 (8 inputs, 8 formulas, 7 descriptors, 0 empty) | Errors: 0 | Warnings: 7",
+        "",
+        "## Diagnostics",
+        "",
+        "- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Main`: Column B mixes descriptor (TopTbl.item) and measure (BottomTbl.y1) roles, inflating width to 41.00 (measure-only 12.00)",
+        "- [warning] `DEAD_VECTOR_EXPR` `TopTbl` (sheet `Main`): Row 'dead_row' defines a vector expr overridden in every measure column; it applies to 0 cells",
+        '- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl["bad_total", "y1"]` (`\'Main\'!C8`): Aggregation double-counts subtotal(s): TopTbl["sub", "y1"] (overlaps TopTbl["a", "y1"], TopTbl["b", "y1"])',
+        '- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl["bad_total", "y2"]` (`\'Main\'!D8`): Aggregation double-counts subtotal(s): TopTbl["sub", "y2"] (overlaps TopTbl["a", "y2"], TopTbl["b", "y2"])',
+        '- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl["avg_ratio", "y1"]` (`\'Main\'!C10`): Distribution function (AVERAGE) consumes zero-on-error trap from TopTbl["ratio", "y1"], TopTbl["ratio", "y2"]',
+        '- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl["avg_ratio", "y2"]` (`\'Main\'!D10`): Distribution function (AVERAGE) consumes zero-on-error trap from TopTbl["ratio", "y1"], TopTbl["ratio", "y2"]',
+        "- [warning] `STACKED_COLUMN_MISALIGNMENT` `BottomTbl` (sheet `Main`): Shared measure columns misaligned with stacked table 'TopTbl': y1 (B != C), y2 (C != D)",
+        "",
+        "## Sheet: Main",
+        "Layout: auto | Bounds: B2:D17 (16r x 3c, w:65)",
+        "Columns: A:2, B:41, C..D:12",
+        "",
+        "- Band 1 (R2:R11, 10r x cols B..D, w:65):",
+        "  - `TopTbl` [B2:D11] 10r x 3c (w:65) | hdr:R4 body:R5:R11 | cols: desc B(1c), measure C..D(2c)",
+        "- Band 2 (R14:R17, 4r x cols B..C, w:53, gap:2r, right_empty:D (1c, w:12)):",
+        "  - `BottomTbl` [B14:C17] 4r x 2c (w:53) | title->D (+1 empty) hdr:R16 body:R17 | cols: measure B..C(2c)",
+        "",
+      ].join("\n")
+      expect(compiled.toMarkdown("layout")).toBe(expectedLayoutMd)
+    } finally {
+      recomp2.dispose()
+      recomp1.dispose()
+      compiled.dispose()
+    }
+  })
 })

@@ -1,6 +1,8 @@
-//! Shared Pass 5 geometry, print, subtitle, header-group, and grid-width metrics.
+//! Shared Pass 5 geometry, print, subtitle, header-group, and column-width/alignment metrics.
 //!
-//! Single source of truth consumed by both `diagnostics.rs` and `markdown.rs` (`to_markdown("layout")`).
+//! Single source of truth consumed by both `diagnostics` and `markdown.rs` (`to_markdown("layout")`).
+
+use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
 
@@ -8,13 +10,14 @@ use crate::compiler::compiled::CompiledModel;
 use crate::compiler::ir::id::CellId;
 use crate::compiler::layout::{
     GridCellDemand, HeaderCellContent, PrintArea, SheetLayout, SheetPrintLayout, TablePlacement,
-    grid_base_width, measure_grid_cell_demand, required_header_width, resolve_header_tiers, round2,
+    auto_col_width_from_chars, auto_header_chars, grid_base_width, measure_auto_cell_demand,
+    measure_grid_cell_demand, required_header_width, resolve_header_tiers, round2,
 };
 use crate::model::display_width;
-use crate::model::id::{SheetId, TableId};
+use crate::model::id::{ColId, SheetId, TableId};
 use crate::model::manifest::{SheetLayoutSpec, SheetSpec};
 use crate::model::print::PrintFitMode;
-use crate::model::table::{ColumnSpec, RowSpec, TableSpec};
+use crate::model::table::{AxisRole, ColumnSpec, DataColumnSpec, RowSpec, TableSpec};
 use crate::value::CellValue;
 
 pub(crate) const WIDTH_EPS: f64 = 1e-9;
@@ -142,6 +145,22 @@ pub(crate) struct GridMeasureTextInflationMetric {
     pub(crate) required_width: f64,
     pub(crate) non_text_floor_width: f64,
     pub(crate) uniform_width: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AutoMixedColumnRoleMetric<'a> {
+    pub(crate) phys_col: u32,
+    pub(crate) final_width: f64,
+    pub(crate) measure_only_width: f64,
+    pub(crate) descriptor_cols: Vec<(&'a TableId, &'a ColId)>,
+    pub(crate) measure_cols: Vec<(&'a TableId, &'a ColId)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StackedColumnMisalignmentMetric<'a> {
+    pub(crate) table_id: &'a TableId,
+    pub(crate) reference_table_id: &'a TableId,
+    pub(crate) mismatched_cols: Vec<(&'a ColId, u32, u32)>,
 }
 
 #[must_use]
@@ -720,6 +739,183 @@ pub(crate) fn collect_grid_measure_text_inflations(
             uniform_width: uniform_w,
         })
         .collect()
+}
+
+fn auto_column_max_chars(
+    model: &CompiledModel,
+    table: &TableSpec,
+    data_col: &DataColumnSpec,
+) -> usize {
+    let mut max_chars = auto_header_chars(data_col);
+    for row_spec in &table.rows {
+        let RowSpec::Data(data_row) = row_spec else {
+            continue;
+        };
+        let cell_id = CellId::new(table.id.clone(), data_row.id.clone(), data_col.id.clone());
+        let Some(cell_node) = model.grid.get(&cell_id) else {
+            continue;
+        };
+        let (char_len, _) = measure_auto_cell_demand(
+            &cell_id,
+            cell_node,
+            data_col.role,
+            Some(&model.evaluated),
+            &model.theme,
+        );
+        max_chars = max_chars.max(char_len);
+    }
+    max_chars
+}
+
+#[must_use]
+pub(crate) fn collect_auto_mixed_column_roles<'a>(
+    model: &'a CompiledModel,
+    geom: &'a SheetGeometry<'a>,
+) -> Vec<AutoMixedColumnRoleMetric<'a>> {
+    match geom.sheet_spec.layout {
+        SheetLayoutSpec::Auto => {}
+        SheetLayoutSpec::Grid { .. } => return Vec::new(),
+    }
+
+    if geom.placed_tables.is_empty() {
+        return Vec::new();
+    }
+
+    struct PhysColRoles<'a> {
+        descriptors: Vec<(&'a TableSpec, &'a DataColumnSpec)>,
+        measures: Vec<(&'a TableSpec, &'a DataColumnSpec)>,
+    }
+
+    let mut cols_by_phys: BTreeMap<u32, PhysColRoles<'a>> = BTreeMap::new();
+    for pt in &geom.placed_tables {
+        for (col_spec, &(phys_start, _)) in pt.table.columns.iter().zip(&pt.placement.col_spans) {
+            let ColumnSpec::Data(data_col) = col_spec else {
+                continue;
+            };
+            let bucket = cols_by_phys
+                .entry(phys_start)
+                .or_insert_with(|| PhysColRoles {
+                    descriptors: Vec::new(),
+                    measures: Vec::new(),
+                });
+            match data_col.role {
+                AxisRole::Descriptor => bucket.descriptors.push((pt.table, data_col)),
+                AxisRole::Measure => bucket.measures.push((pt.table, data_col)),
+            }
+        }
+    }
+
+    let mut metrics = Vec::new();
+    for (phys_col, bucket) in cols_by_phys {
+        if bucket.descriptors.is_empty() || bucket.measures.is_empty() {
+            continue;
+        }
+        let max_desc_chars = bucket
+            .descriptors
+            .iter()
+            .map(|&(table, col)| auto_column_max_chars(model, table, col))
+            .max()
+            .unwrap_or(0);
+        let max_measure_chars = bucket
+            .measures
+            .iter()
+            .map(|&(table, col)| auto_column_max_chars(model, table, col))
+            .max()
+            .unwrap_or(0);
+
+        let measure_only_width = auto_col_width_from_chars(max_measure_chars, &model.theme.metrics);
+        let final_width =
+            auto_col_width_from_chars(max_desc_chars.max(max_measure_chars), &model.theme.metrics);
+        if final_width > measure_only_width + WIDTH_EPS {
+            metrics.push(AutoMixedColumnRoleMetric {
+                phys_col,
+                final_width,
+                measure_only_width,
+                descriptor_cols: bucket
+                    .descriptors
+                    .into_iter()
+                    .map(|(t, c)| (&t.id, &c.id))
+                    .collect(),
+                measure_cols: bucket
+                    .measures
+                    .into_iter()
+                    .map(|(t, c)| (&t.id, &c.id))
+                    .collect(),
+            });
+        }
+    }
+
+    metrics
+}
+
+#[must_use]
+pub(crate) fn collect_stacked_column_misalignments<'a>(
+    geom: &'a SheetGeometry<'a>,
+) -> Vec<StackedColumnMisalignmentMetric<'a>> {
+    if geom.placed_tables.len() < 2 {
+        return Vec::new();
+    }
+
+    struct TableMeasurePositions<'a> {
+        table_id: &'a TableId,
+        measure_cols: IndexMap<&'a ColId, u32>,
+    }
+
+    let mut groups_by_start_col: IndexMap<u32, Vec<TableMeasurePositions<'a>>> = IndexMap::new();
+    let mut metrics = Vec::new();
+
+    for pt in &geom.placed_tables {
+        let mut measure_cols: IndexMap<&'a ColId, u32> = IndexMap::new();
+        for (col_spec, &(phys_start, _)) in pt.table.columns.iter().zip(&pt.placement.col_spans) {
+            match col_spec {
+                ColumnSpec::Data(data_col) => match data_col.role {
+                    AxisRole::Measure => {
+                        measure_cols.insert(&data_col.id, phys_start);
+                    }
+                    AxisRole::Descriptor => {}
+                },
+                ColumnSpec::Gutter => {}
+            }
+        }
+
+        let earlier_tables = groups_by_start_col
+            .entry(pt.placement.start_col)
+            .or_default();
+
+        if measure_cols.len() >= 2 {
+            for prev in earlier_tables.iter() {
+                let mut shared_count = 0usize;
+                let mut mismatched_cols: Vec<(&'a ColId, u32, u32)> = Vec::new();
+
+                for (&col_id, &col_j) in &measure_cols {
+                    if let Some(&col_i) = prev.measure_cols.get(col_id) {
+                        shared_count += 1;
+                        if col_j != col_i {
+                            mismatched_cols.push((col_id, col_j, col_i));
+                        }
+                    }
+                }
+
+                if shared_count >= 2 {
+                    if !mismatched_cols.is_empty() {
+                        metrics.push(StackedColumnMisalignmentMetric {
+                            table_id: &pt.table.id,
+                            reference_table_id: prev.table_id,
+                            mismatched_cols,
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+
+        earlier_tables.push(TableMeasurePositions {
+            table_id: &pt.table.id,
+            measure_cols,
+        });
+    }
+
+    metrics
 }
 
 #[cfg(test)]

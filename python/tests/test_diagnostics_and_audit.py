@@ -442,3 +442,145 @@ def test_scenario_9_and_10_dependency_tree_and_strict_python_validation() -> Non
         auditor.value("missing_row", "v")
     with pytest.raises(ValueError):
         auditor.to_markdown(cast(TableViewMode, "bad_view"))
+
+
+def test_inc3_scenario_7_targeted_static_diagnostics_recompute_and_parity() -> None:
+    model = Model("AllFiveModel")
+    sheet = model.add_sheet("Main")
+
+    top = sheet.add_table("TopTbl", "Top Table")
+    top.add_column("item", role="descriptor", header="Line Item")
+    top.add_column("y1", header="Y1")
+    top.add_column("y2", header="Y2")
+    top.add_row(
+        "a",
+        cells={
+            "item": "Very Long Operating Line Item Description",
+            "y1": 10.0,
+            "y2": 20.0,
+        },
+    )
+    top.add_row("b", cells={"item": "Second Component", "y1": 30.0, "y2": 40.0})
+    top.add_row(
+        "sub",
+        style="subtotal",
+        cells={"item": "Subtotal"},
+        expr='SUM(TopTbl["a".."b", @col])',
+    )
+    top.add_row(
+        "bad_total",
+        cells={"item": "Double Counted Total"},
+        expr='SUM(TopTbl["a".."sub", @col])',
+    )
+    top.add_row(
+        "ratio",
+        cells={"item": "Guarded Ratio"},
+        expr='IFERROR(TopTbl["a", @col] / TopTbl["b", @col], 0)',
+    )
+    top.add_row(
+        "avg_ratio",
+        cells={"item": "Average Ratio"},
+        expr='AVERAGE(TopTbl["ratio", "y1".."y2"])',
+    )
+    top.add_row(
+        "dead_row",
+        expr="1 + 1",
+        cells={"item": "Dead Row", "y1": 1.0, "y2": 2.0},
+    )
+
+    bottom = sheet.add_table("BottomTbl", "Bottom Table")
+    bottom.add_column("y1", header="Y1")
+    bottom.add_column("y2", header="Y2")
+    bottom.add_row("r1", cells={"y1": 5.0, "y2": 6.0})
+
+    compiled = model.compile()
+    assert not compiled.has_errors()
+    assert compiled.emit_workbook({"strict": True})[:2] == b"PK"
+
+    expected_codes: list[DiagnosticCode] = [
+        "AUTO_MIXED_COLUMN_ROLES",
+        "STACKED_COLUMN_MISALIGNMENT",
+        "SUBTOTAL_DOUBLE_COUNT",
+        "IFERROR_ZERO_IN_DISTRIBUTION",
+        "DEAD_VECTOR_EXPR",
+    ]
+    report = compiled.check()
+    assert report.status == "warnings"
+    assert report.error_count == 0
+    assert report.root_error_count == 0
+    assert report.warning_count == 7
+    assert [item["code"] for item in report.items] == expected_codes
+    assert [item["severity"] for item in report.items] == ["warning"] * 5
+    assert [item["count"] for item in report.items] == [1, 1, 2, 2, 1]
+    assert [item["affected_targets"] for item in report.items] == [
+        ["Main"],
+        ["BottomTbl"],
+        ['TopTbl["bad_total", "y1"]', 'TopTbl["bad_total", "y2"]'],
+        ['TopTbl["avg_ratio", "y1"]', 'TopTbl["avg_ratio", "y2"]'],
+        ["TopTbl"],
+    ]
+
+    summary = compiled.summary()
+    assert summary["error_count"] == 0
+    assert summary["warning_count"] == 7
+    assert summary["diagnostics_by_code"] == {
+        "AUTO_MIXED_COLUMN_ROLES": 1,
+        "STACKED_COLUMN_MISALIGNMENT": 1,
+        "SUBTOTAL_DOUBLE_COUNT": 2,
+        "IFERROR_ZERO_IN_DISTRIBUTION": 2,
+        "DEAD_VECTOR_EXPR": 1,
+    }
+
+    for code in expected_codes:
+        filtered = compiled.diagnostics(codes=[code])
+        assert len(filtered) == summary["diagnostics_by_code"][code]
+        assert all(d["code"] == code and d["severity"] == "warning" for d in filtered)
+
+    # Chained RecomputedModel mirrors all 5 warning codes identically
+    recomp1 = compiled.recompute({("TopTbl", "a", "y1"): 99.0})
+    recomp2 = recomp1.recompute({("TopTbl", "b", "y2"): 88.0})
+    assert not recomp2.has_errors()
+    assert recomp2.check() == report
+    assert recomp2.diagnostics() == compiled.diagnostics()
+
+    expected_layout_md = (
+        "# AllFiveModel\n"
+        "Sheets: 1 | Tables: 2 | Cells: 23 (8 inputs, 8 formulas, 7 descriptors, 0 empty)"
+        " | Errors: 0 | Warnings: 7\n"
+        "\n"
+        "## Diagnostics\n"
+        "\n"
+        "- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Main`:"
+        " Column B mixes descriptor (TopTbl.item) and measure (BottomTbl.y1) roles,"
+        " inflating width to 41.00 (measure-only 12.00)\n"
+        "- [warning] `DEAD_VECTOR_EXPR` `TopTbl` (sheet `Main`):"
+        " Row 'dead_row' defines a vector expr overridden in every measure column;"
+        " it applies to 0 cells\n"
+        '- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl["bad_total", "y1"]` (`\'Main\'!C8`):'
+        ' Aggregation double-counts subtotal(s): TopTbl["sub", "y1"]'
+        ' (overlaps TopTbl["a", "y1"], TopTbl["b", "y1"])\n'
+        '- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl["bad_total", "y2"]` (`\'Main\'!D8`):'
+        ' Aggregation double-counts subtotal(s): TopTbl["sub", "y2"]'
+        ' (overlaps TopTbl["a", "y2"], TopTbl["b", "y2"])\n'
+        '- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl["avg_ratio", "y1"]` (`\'Main\'!C10`):'
+        " Distribution function (AVERAGE) consumes zero-on-error trap from"
+        ' TopTbl["ratio", "y1"], TopTbl["ratio", "y2"]\n'
+        '- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl["avg_ratio", "y2"]` (`\'Main\'!D10`):'
+        " Distribution function (AVERAGE) consumes zero-on-error trap from"
+        ' TopTbl["ratio", "y1"], TopTbl["ratio", "y2"]\n'
+        "- [warning] `STACKED_COLUMN_MISALIGNMENT` `BottomTbl` (sheet `Main`):"
+        " Shared measure columns misaligned with stacked table 'TopTbl':"
+        " y1 (B != C), y2 (C != D)\n"
+        "\n"
+        "## Sheet: Main\n"
+        "Layout: auto | Bounds: B2:D17 (16r x 3c, w:65)\n"
+        "Columns: A:2, B:41, C..D:12\n"
+        "\n"
+        "- Band 1 (R2:R11, 10r x cols B..D, w:65):\n"
+        "  - `TopTbl` [B2:D11] 10r x 3c (w:65) | hdr:R4 body:R5:R11"
+        " | cols: desc B(1c), measure C..D(2c)\n"
+        "- Band 2 (R14:R17, 4r x cols B..C, w:53, gap:2r, right_empty:D (1c, w:12)):\n"
+        "  - `BottomTbl` [B14:C17] 4r x 2c (w:53) | title->D (+1 empty) hdr:R16 body:R17"
+        " | cols: measure B..C(2c)\n"
+    )
+    assert compiled.to_markdown("layout") == expected_layout_md

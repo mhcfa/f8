@@ -663,7 +663,7 @@ def _build_parity_model() -> CompiledModel:
 EXPECTED_PARITY_VALUES_MD = (
     "# ParityModel\n"
     "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty)"
-    " | Errors: 2 | Warnings: 1\n"
+    " | Errors: 2 | Warnings: 2\n"
     "\n"
     "## Runtime Errors\n"
     "\n"
@@ -713,7 +713,7 @@ EXPECTED_PARITY_VALUES_MD = (
 EXPECTED_PARITY_INDEX_MD = (
     "# ParityModel\n"
     "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty)"
-    " | Errors: 2 | Warnings: 1\n"
+    " | Errors: 2 | Warnings: 2\n"
     "\n"
     "## Runtime Errors\n"
     "\n"
@@ -761,7 +761,7 @@ EXPECTED_PARITY_INDEX_MD = (
 EXPECTED_PARITY_LAYOUT_MD = (
     "# ParityModel\n"
     "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty)"
-    " | Errors: 2 | Warnings: 1\n"
+    " | Errors: 2 | Warnings: 2\n"
     "\n"
     "## Diagnostics\n"
     "\n"
@@ -769,6 +769,9 @@ EXPECTED_PARITY_LAYOUT_MD = (
     " (`'Financials'!E15`): Root runtime error #DIV/0!\n"
     '- [error] `RUNTIME_ERROR` `Comps["msft_row", "ev"]`'
     " (`'Valuation'!D6`): Root runtime error #NUM!\n"
+    "- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Financials`:"
+    " Column B mixes descriptor (IncomeStatement.line_item) and measure"
+    " (PureMeasures.c1) roles, inflating width to 14.00 (measure-only 12.00)\n"
     '- [warning] `RUNTIME_ERROR` `PureMeasures["r1", "c2"]`'
     " (`'Financials'!C21`): Explicit NA() guard evaluated to #N/A (unpropagated)\n"
     "\n"
@@ -873,13 +876,13 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
 
     # Scenarios 6 & 7: Filtering, union, deduplication, empty allowlists, empty sheet, strict errors
     md_val_only = compiled.to_markdown(sheets=("Valuation",))
-    assert "| Errors: 2 | Warnings: 1\n" in md_val_only
+    assert "| Errors: 2 | Warnings: 2\n" in md_val_only
     assert "## Runtime Errors" in md_val_only
     assert 'Comps["msft_row", "ev"]' in md_val_only
     assert "IncomeStatement" not in md_val_only
 
     md_notes_only = compiled.to_markdown(sheets=["Notes"])
-    assert "| Errors: 2 | Warnings: 1\n" in md_notes_only
+    assert "| Errors: 2 | Warnings: 2\n" in md_notes_only
     assert "## Runtime Errors" not in md_notes_only
     assert "## Sheet: Notes\n\n_(no tables)_\n" in md_notes_only
 
@@ -895,7 +898,7 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
     expected_header_only = (
         "# ParityModel\n"
         "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty)"
-        " | Errors: 2 | Warnings: 1\n"
+        " | Errors: 2 | Warnings: 2\n"
     )
     assert compiled.to_markdown(sheets=[]) == expected_header_only
     assert compiled.to_markdown(tables=[]) == expected_header_only

@@ -22,10 +22,12 @@ use f8_core::model::table::{
 };
 use f8_core::model::{
     BandSpec, FormatPreset, LaneSpec, PageOrientation, PaperSize, PrintFitMode, ProjectManifest,
-    SheetId, SheetLayoutSpec, SheetPrintSpec, SheetSpec, TableId, ThemeSpec,
+    SemanticStyle, SheetId, SheetLayoutSpec, SheetPrintSpec, SheetSpec, TableId, ThemeSpec,
 };
 use f8_core::value::{CellValue, ExcelError, ValueType};
 use indexmap::IndexMap;
+
+mod fixtures;
 
 fn simple_manifest(name: &str, sheet_name: &str, tables: &[&str]) -> ProjectManifest {
     ProjectManifest {
@@ -1654,4 +1656,1264 @@ fn test_vector_literal_override_formula_anchors() {
             CellId::new("VOColAnchor", "r2", "c_finh_l_f0d"),
         ]
     );
+}
+
+#[test]
+fn test_inc3_scenario_4_auto_mixed_column_roles_width_inflation_gating() {
+    // Sheet 1 ("AutoInflated"):
+    // - Band 1: Lane 1 occupies B..D with stacked WideDescTop + MeasureBelow (same-lane overlap at Col B);
+    //   Lane 2 starts at Col F (lane_gap=1 skips Col E) with RightWideDesc at Col F.
+    // - Band 2: WideMeasures spans B..G so Col F overlaps RightWideDesc (cross-band multi-lane overlap).
+    let mut wide_desc_top = TableSpec::new("WideDescTop", "Wide Desc Top");
+    wide_desc_top.columns = vec![
+        ColumnSpec::descriptor("item", "Line Item"),
+        ColumnSpec::new("m1").with_header("M1"),
+        ColumnSpec::new("m2").with_header("M2"),
+    ];
+    wide_desc_top.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "Very Long Operating Expense Description")
+            .with_cell("m1", 10.0)
+            .with_cell("m2", 20.0),
+    ];
+
+    let mut measure_below = TableSpec::new("MeasureBelow", "Measure Below");
+    measure_below.columns = vec![
+        ColumnSpec::new("a1").with_header("A1"),
+        ColumnSpec::new("a2").with_header("A2"),
+    ];
+    measure_below.rows = vec![RowSpec::new("r1").with_cell("a1", 1.0).with_cell("a2", 2.0)];
+
+    let mut right_wide_desc = TableSpec::new("RightWideDesc", "Right Wide Desc");
+    right_wide_desc.columns = vec![
+        ColumnSpec::descriptor("label", "Descriptor Label"),
+        ColumnSpec::new("val").with_header("Val"),
+    ];
+    right_wide_desc.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("label", "Cross Band Wide Descriptor Label Text")
+            .with_cell("val", 5.0),
+    ];
+
+    let mut wide_measures = TableSpec::new("WideMeasures", "Wide Measures");
+    wide_measures.columns = vec![
+        ColumnSpec::descriptor("d", "D"),
+        ColumnSpec::new("x1").with_header("X1"),
+        ColumnSpec::new("x2").with_header("X2"),
+        ColumnSpec::new("x3").with_header("X3"),
+        ColumnSpec::new("x4").with_header("X4"),
+        ColumnSpec::new("x5").with_header("X5"),
+    ];
+    wide_measures.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("d", "Short")
+            .with_cell("x1", 1.0)
+            .with_cell("x2", 2.0)
+            .with_cell("x3", 3.0)
+            .with_cell("x4", 4.0)
+            .with_cell("x5", 5.0),
+    ];
+
+    // Sheet 2 ("AutoNarrow"): narrow descriptor ("Short", final_w == measure_only_w == 12.0) -> 0 warnings
+    let mut narrow_desc = TableSpec::new("NarrowDesc", "Narrow Desc");
+    narrow_desc.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::new("m1").with_header("M1"),
+    ];
+    narrow_desc.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "Short")
+            .with_cell("m1", 10.0),
+    ];
+
+    let mut narrow_measure = TableSpec::new("NarrowMeasure", "Narrow Measure");
+    narrow_measure.columns = vec![ColumnSpec::new("v").with_header("V")];
+    narrow_measure.rows = vec![RowSpec::new("r1").with_cell("v", 1.0)];
+
+    // Sheet 3 ("GridSheet"): grid sheet with cross-band descriptor/measure overlap -> 0 warnings
+    let mut grid_desc = TableSpec::new("GridDesc", "Grid Desc");
+    grid_desc.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::new("m1").with_header("M1"),
+    ];
+    grid_desc.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "Long Grid Descriptor Spanning Multiple Cols")
+            .with_cell("m1", 10.0),
+    ];
+
+    let mut grid_measure = TableSpec::new("GridMeasure", "Grid Measure");
+    grid_measure.columns = vec![ColumnSpec::new("v").with_header("V")];
+    grid_measure.rows = vec![RowSpec::new("r1").with_cell("v", 1.0)];
+
+    let manifest = ProjectManifest {
+        model_name: "MixedRoleModel".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "AutoInflated".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: vec![
+                    BandSpec {
+                        gap: None,
+                        lane_gap: Some(1),
+                        page_break_before: false,
+                        lanes: vec![
+                            LaneSpec {
+                                table_gap: None,
+                                tables: vec![
+                                    TableId::from("WideDescTop"),
+                                    TableId::from("MeasureBelow"),
+                                ],
+                            },
+                            LaneSpec {
+                                table_gap: None,
+                                tables: vec![TableId::from("RightWideDesc")],
+                            },
+                        ],
+                    },
+                    BandSpec {
+                        gap: None,
+                        lane_gap: None,
+                        page_break_before: false,
+                        lanes: vec![LaneSpec {
+                            table_gap: None,
+                            tables: vec![TableId::from("WideMeasures")],
+                        }],
+                    },
+                ],
+            },
+            SheetSpec {
+                name: "AutoNarrow".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: SheetSpec::stacked_bands([
+                    TableId::from("NarrowDesc"),
+                    TableId::from("NarrowMeasure"),
+                ]),
+            },
+            SheetSpec {
+                name: "GridSheet".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Grid {
+                    col_width: Some(12.0),
+                },
+                print: None,
+                bands: SheetSpec::stacked_bands([
+                    TableId::from("GridDesc"),
+                    TableId::from("GridMeasure"),
+                ]),
+            },
+        ],
+    };
+
+    let compiled = Compiler::compile(
+        &manifest,
+        &[
+            wide_desc_top,
+            measure_below,
+            right_wide_desc,
+            wide_measures,
+            narrow_desc,
+            narrow_measure,
+            grid_desc,
+            grid_measure,
+        ],
+    )
+    .unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::AutoMixedColumnRoles]),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Expect exactly 2 inflated columns on AutoInflated: Col B (same-lane) and Col F (cross-band multi-lane:
+    // Band 1 Lane 1 occupies B..D, lane_gap=1 skips E, so Lane 2 starts at F and overlaps WideMeasures.x4 across B..G).
+    assert_eq!(diags.len(), 2);
+    for d in &diags {
+        assert_eq!(d.code, DiagnosticCode::AutoMixedColumnRoles);
+        assert_eq!(d.severity, DiagnosticSeverity::Warning);
+        assert_eq!(d.sheet, Some(SheetId::from("AutoInflated")));
+        assert_eq!(d.table, None);
+        assert_eq!(d.coordinate, None);
+    }
+    assert!(diags[0].message.contains("Column B"));
+    assert!(diags[0].message.contains("WideDescTop.item"));
+    assert!(diags[0].message.contains("MeasureBelow.a1"));
+    assert!(diags[1].message.contains("Column F"));
+    assert!(diags[1].message.contains("RightWideDesc.label"));
+    assert!(diags[1].message.contains("WideMeasures.x4"));
+
+    // Verify check() item uses sheet target and NextAction::Layout
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    let item = report
+        .items
+        .iter()
+        .find(|i| i.code == DiagnosticCode::AutoMixedColumnRoles)
+        .unwrap();
+    assert_eq!(item.count, 2);
+    assert_eq!(item.severity, DiagnosticSeverity::Warning);
+    assert_eq!(item.affected_targets, vec!["AutoInflated"]);
+    assert_eq!(
+        item.next_action,
+        NextAction::Layout {
+            sheets: vec![SheetId::from("AutoInflated")],
+        }
+    );
+
+    // Rendered in to_markdown("layout") under ## Diagnostics
+    let layout_md = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Layout,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(layout_md.contains("## Diagnostics"));
+    assert!(layout_md.contains("`AUTO_MIXED_COLUMN_ROLES` sheet `AutoInflated`"));
+
+    // AutoNarrow and GridSheet emit 0 diagnostics
+    assert!(
+        compiled
+            .diagnostics(&DiagnosticFilter {
+                codes: Some(vec![DiagnosticCode::AutoMixedColumnRoles]),
+                sheets: Some(vec![
+                    SheetId::from("AutoNarrow"),
+                    SheetId::from("GridSheet"),
+                ]),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn test_inc3_scenario_5_stacked_column_misalignment_auto_and_grid() {
+    let make_ref_table = |id: &str| {
+        let mut t = TableSpec::new(id, id);
+        t.columns = vec![
+            ColumnSpec::descriptor("item", "Item"),
+            ColumnSpec::new("y1").with_header("Y1"),
+            ColumnSpec::new("y2").with_header("Y2"),
+            ColumnSpec::new("y3").with_header("Y3"),
+        ];
+        t.rows = vec![
+            RowSpec::new("r1")
+                .with_cell("item", "Rev")
+                .with_cell("y1", 10.0)
+                .with_cell("y2", 20.0)
+                .with_cell("y3", 30.0),
+        ];
+        t
+    };
+
+    // (a) Auto sheet:
+    // - Band 1 Lane 1: AutoRef [desc, y1, y2, y3], AutoSameLaneMis [desc, y2, y3] (omitted y1 spacer -> misaligned!)
+    // - Band 1 Lane 2: AutoSideLane [desc, extra, y1, y2, y3] (different start_col -> 0 warnings!)
+    // - Band 2 Lane 1: AutoCrossBandMis [desc, extra_desc, y1, y2, y3] (extra desc -> misaligned!),
+    //                  AutoAligned [desc, y1, y2, y3] (matches AutoRef -> 0 warnings!),
+    //                  AutoOneShared [desc, extra, y1] (only 1 shared measure ColId -> 0 warnings!)
+    let auto_ref = make_ref_table("AutoRef");
+
+    let mut auto_same_lane_mis = TableSpec::new("AutoSameLaneMis", "Same Lane Mis");
+    auto_same_lane_mis.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+    ];
+    auto_same_lane_mis.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "Cost")
+            .with_cell("y2", 5.0)
+            .with_cell("y3", 6.0),
+    ];
+
+    let mut auto_side_lane = TableSpec::new("AutoSideLane", "Side Lane");
+    auto_side_lane.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::descriptor("extra", "Extra"),
+        ColumnSpec::new("y1").with_header("Y1"),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+    ];
+    auto_side_lane.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "Side")
+            .with_cell("extra", "X")
+            .with_cell("y1", 1.0)
+            .with_cell("y2", 2.0)
+            .with_cell("y3", 3.0),
+    ];
+
+    let mut auto_cross_band_mis = TableSpec::new("AutoCrossBandMis", "Cross Band Mis");
+    auto_cross_band_mis.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::descriptor("unit", "Unit"),
+        ColumnSpec::new("y1").with_header("Y1"),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+    ];
+    auto_cross_band_mis.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "CapEx")
+            .with_cell("unit", "$M")
+            .with_cell("y1", 1.0)
+            .with_cell("y2", 2.0)
+            .with_cell("y3", 3.0),
+    ];
+
+    let auto_aligned = make_ref_table("AutoAligned");
+
+    let mut auto_one_shared = TableSpec::new("AutoOneShared", "One Shared");
+    auto_one_shared.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::descriptor("extra", "Extra"),
+        ColumnSpec::new("y1").with_header("Y1"),
+    ];
+    auto_one_shared.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "Single")
+            .with_cell("extra", "X")
+            .with_cell("y1", 1.0),
+    ];
+
+    // Grid sheet:
+    // - Band 1 Lane 1: GridRef [desc, y1, y2, y3], GridSameLaneMis [desc, y2, y3] (omitted spacer -> misaligned!)
+    // - Band 2 Lane 1: GridCrossBandMis [desc, gutter, y1, y2, y3] (extra gutter -> misaligned!),
+    //                  GridAlignedWithSpacer [desc, gutter, y2, y3] (spacer aligns y2/y3 with GridRef -> 0 warnings!)
+    let grid_ref = make_ref_table("GridRef");
+
+    let mut grid_same_lane_mis = TableSpec::new("GridSameLaneMis", "Grid Same Lane Mis");
+    grid_same_lane_mis.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+    ];
+    grid_same_lane_mis.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "Cost")
+            .with_cell("y2", 5.0)
+            .with_cell("y3", 6.0),
+    ];
+
+    let mut grid_cross_band_mis = TableSpec::new("GridCrossBandMis", "Grid Cross Band Mis");
+    grid_cross_band_mis.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::gutter(),
+        ColumnSpec::new("y1").with_header("Y1"),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+    ];
+    grid_cross_band_mis.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "DA")
+            .with_cell("y1", 1.0)
+            .with_cell("y2", 2.0)
+            .with_cell("y3", 3.0),
+    ];
+
+    let mut grid_aligned_spacer = TableSpec::new("GridAlignedSpacer", "Grid Aligned Spacer");
+    grid_aligned_spacer.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::gutter(),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+    ];
+    grid_aligned_spacer.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("item", "Forecast")
+            .with_cell("y2", 2.0)
+            .with_cell("y3", 3.0),
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "MisalignModel".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "AutoSheet".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: vec![
+                    BandSpec {
+                        gap: None,
+                        lane_gap: Some(1),
+                        page_break_before: false,
+                        lanes: vec![
+                            LaneSpec {
+                                table_gap: None,
+                                tables: vec![
+                                    TableId::from("AutoRef"),
+                                    TableId::from("AutoSameLaneMis"),
+                                ],
+                            },
+                            LaneSpec {
+                                table_gap: None,
+                                tables: vec![TableId::from("AutoSideLane")],
+                            },
+                        ],
+                    },
+                    BandSpec {
+                        gap: None,
+                        lane_gap: None,
+                        page_break_before: false,
+                        lanes: vec![LaneSpec {
+                            table_gap: None,
+                            tables: vec![
+                                TableId::from("AutoCrossBandMis"),
+                                TableId::from("AutoAligned"),
+                                TableId::from("AutoOneShared"),
+                            ],
+                        }],
+                    },
+                ],
+            },
+            SheetSpec {
+                name: "GridSheet".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Grid {
+                    col_width: Some(12.0),
+                },
+                print: None,
+                bands: vec![
+                    BandSpec {
+                        gap: None,
+                        lane_gap: None,
+                        page_break_before: false,
+                        lanes: vec![LaneSpec {
+                            table_gap: None,
+                            tables: vec![
+                                TableId::from("GridRef"),
+                                TableId::from("GridSameLaneMis"),
+                            ],
+                        }],
+                    },
+                    BandSpec {
+                        gap: None,
+                        lane_gap: None,
+                        page_break_before: false,
+                        lanes: vec![LaneSpec {
+                            table_gap: None,
+                            tables: vec![
+                                TableId::from("GridCrossBandMis"),
+                                TableId::from("GridAlignedSpacer"),
+                            ],
+                        }],
+                    },
+                ],
+            },
+        ],
+    };
+
+    let compiled = Compiler::compile(
+        &manifest,
+        &[
+            auto_ref,
+            auto_same_lane_mis,
+            auto_side_lane,
+            auto_cross_band_mis,
+            auto_aligned,
+            auto_one_shared,
+            grid_ref,
+            grid_same_lane_mis,
+            grid_cross_band_mis,
+            grid_aligned_spacer,
+        ],
+    )
+    .unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::StackedColumnMisalignment]),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let flagged_tables: Vec<String> = diags
+        .iter()
+        .map(|d| d.table.as_ref().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        flagged_tables,
+        vec![
+            "AutoSameLaneMis",
+            "AutoCrossBandMis",
+            "GridSameLaneMis",
+            "GridCrossBandMis",
+        ]
+    );
+    for d in &diags {
+        assert_eq!(d.severity, DiagnosticSeverity::Warning);
+        assert_eq!(d.coordinate, None);
+    }
+    assert!(diags[0].message.contains("AutoRef"));
+    assert!(diags[0].message.contains("y2 (C != D)"));
+    assert!(diags[0].message.contains("y3 (D != E)"));
+    assert!(diags[2].message.contains("GridRef"));
+    assert!(diags[2].message.contains("y2 (C != D)"));
+
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    let item = report
+        .items
+        .iter()
+        .find(|i| i.code == DiagnosticCode::StackedColumnMisalignment)
+        .unwrap();
+    assert_eq!(item.count, 4);
+    assert_eq!(
+        item.affected_targets,
+        vec![
+            "AutoSameLaneMis",
+            "AutoCrossBandMis",
+            "GridSameLaneMis",
+            "GridCrossBandMis",
+        ]
+    );
+    assert_eq!(
+        item.next_action,
+        NextAction::Layout {
+            sheets: vec![SheetId::from("AutoSheet"), SheetId::from("GridSheet")],
+        }
+    );
+}
+
+#[test]
+fn test_inc3_scenario_1_subtotal_double_count_positive_detection() {
+    // Vertical cases on table "V":
+    // r1 = 10, r2 = 20, r3 = 30, other = 5
+    // sub_sum = SUM(V["r1".."r2", @col])
+    // sub_add (Subtotal styled) = V["r1", @col] + V["r2", @col]
+    // sub_nested = V["sub_sum", @col] + V["r3", @col]
+    // bad_a (direct slice): SUM(V["r1".."sub_sum", @col]) -> includes r1, r2, sub_sum
+    // bad_b (partial styled): SUM(V["r2", @col], V["sub_add", @col])
+    // bad_c (transitive): SUM(V["r1".."r2", @col], V["sub_nested", @col])
+    // bad_e1 (explicit + chain): V["r1", @col] + V["r2", @col] + V["sub_sum", @col]
+    // bad_e2 (mixed +- chain): V["r1", @col] + V["r2", @col] - V["other", @col] + V["sub_sum", @col]
+    // bad_e3 (RHS of Sub): V["other", @col] - (V["r1", @col] + V["r2", @col] + V["sub_sum", @col])
+    let mut v_tbl = TableSpec::new("V", "Vertical Double Count");
+    v_tbl.columns = vec![ColumnSpec::new("c1").with_header("C1")];
+    v_tbl.rows = vec![
+        RowSpec::new("r1").with_cell("c1", 10.0),
+        RowSpec::new("r2").with_cell("c1", 20.0),
+        RowSpec::new("sub_sum").with_expr(r#"SUM(V["r1".."r2", @col])"#),
+        RowSpec::new("r3").with_cell("c1", 30.0),
+        RowSpec::new("other").with_cell("c1", 5.0),
+        RowSpec::new("sub_add")
+            .with_style(Some(SemanticStyle::Subtotal))
+            .with_expr(r#"V["r1", @col] + V["r2", @col]"#),
+        RowSpec::new("sub_nested").with_expr(r#"V["sub_sum", @col] + V["r3", @col]"#),
+        RowSpec::new("bad_a").with_expr(r#"SUM(V["r1".."sub_sum", @col])"#),
+        RowSpec::new("bad_b").with_expr(r#"SUM(V["r2", @col], V["sub_add", @col])"#),
+        RowSpec::new("bad_c").with_expr(r#"SUM(V["r1".."r2", @col], V["sub_nested", @col])"#),
+        RowSpec::new("bad_e1").with_expr(r#"V["r1", @col] + V["r2", @col] + V["sub_sum", @col]"#),
+        RowSpec::new("bad_e2")
+            .with_expr(r#"V["r1", @col] + V["r2", @col] - V["other", @col] + V["sub_sum", @col]"#),
+        RowSpec::new("bad_e3")
+            .with_expr(r#"V["r1", @col] - V["other", @col] + V["r2", @col] + V["sub_sum", @col]"#),
+        RowSpec::new("bad_e4").with_expr(
+            r#"V["other", @col] - (V["r1", @col] + V["r2", @col] + V["sub_sum", @col])"#,
+        ),
+        RowSpec::new("bad_e5")
+            .with_expr(r#"(V["r1", @col] + V["r2", @col] + V["sub_sum", @col]) / 2"#),
+        RowSpec::new("bad_e6")
+            .with_expr(r#"0.5 * (V["r1", @col] + V["r2", @col] + V["sub_sum", @col])"#),
+    ];
+
+    // Horizontal case (d) on table "H":
+    // y1, y2, y3, fy_sum = SUM(H[@row, "y1".."y3"]), grand = SUM(H[@row, "y1".."fy_sum"])
+    let mut h_tbl = TableSpec::new("H", "Horizontal Double Count");
+    h_tbl.columns = vec![
+        ColumnSpec::new("y1").with_header("Y1"),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+        ColumnSpec::new("fy_sum")
+            .with_header("FY")
+            .with_expr(r#"SUM(H[@row, "y1".."y3"])"#),
+        ColumnSpec::new("grand")
+            .with_header("Grand")
+            .with_expr(r#"SUM(H[@row, "y1".."fy_sum"])"#),
+    ];
+    h_tbl.rows = vec![
+        RowSpec::new("rev")
+            .with_cell("y1", 10.0)
+            .with_cell("y2", 20.0)
+            .with_cell("y3", 30.0),
+    ];
+
+    let manifest = simple_manifest("DoubleCountPos", "Main", &["V", "H"]);
+    let compiled = Compiler::compile(&manifest, &[v_tbl, h_tbl]).unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::SubtotalDoubleCount]),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let coords: Vec<CellId> = diags
+        .iter()
+        .map(|d| d.coordinate.clone().unwrap())
+        .collect();
+    assert_eq!(
+        coords,
+        vec![
+            CellId::new("V", "bad_a", "c1"),
+            CellId::new("V", "bad_b", "c1"),
+            CellId::new("V", "bad_c", "c1"),
+            CellId::new("V", "bad_e1", "c1"),
+            CellId::new("V", "bad_e2", "c1"),
+            CellId::new("V", "bad_e3", "c1"),
+            CellId::new("V", "bad_e4", "c1"),
+            CellId::new("V", "bad_e5", "c1"),
+            CellId::new("V", "bad_e6", "c1"),
+            CellId::new("H", "rev", "grand"),
+        ]
+    );
+    for d in &diags {
+        assert_eq!(d.code, DiagnosticCode::SubtotalDoubleCount);
+        assert_eq!(d.severity, DiagnosticSeverity::Warning);
+        assert!(d.physical_address.as_deref().is_some_and(|a| !a.is_empty()));
+    }
+
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    let item = report
+        .items
+        .iter()
+        .find(|i| i.code == DiagnosticCode::SubtotalDoubleCount)
+        .unwrap();
+    assert_eq!(item.count, 10);
+    assert_eq!(item.severity, DiagnosticSeverity::Warning);
+    assert_eq!(
+        item.next_action,
+        NextAction::Diagnostics {
+            codes: vec![DiagnosticCode::SubtotalDoubleCount],
+            severity: None,
+            roots_only: false,
+            sheets: Vec::new(),
+            tables: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn test_inc3_scenario_2_subtotal_double_count_zero_false_positives_and_dag_scalability() {
+    // (a) Cash Flow / EBITDA accounting addbacks (SUM and +)
+    let mut addback = TableSpec::new("Addback", "Accounting Addbacks");
+    addback.columns = vec![ColumnSpec::new("v").with_header("V")];
+    addback.rows = vec![
+        RowSpec::new("ebitda").with_cell("v", 100.0),
+        RowSpec::new("da").with_cell("v", 10.0),
+        RowSpec::new("interest").with_cell("v", 5.0),
+        RowSpec::new("tax").with_cell("v", 20.0),
+        RowSpec::new("net_income")
+            .with_style(Some(SemanticStyle::Subtotal))
+            .with_expr(r#"(Addback["ebitda", @col] - Addback["da", @col] - Addback["interest", @col]) - Addback["tax", @col]"#),
+        RowSpec::new("cf_sum").with_expr(r#"SUM(Addback["net_income", @col], Addback["tax", @col], Addback["interest", @col], Addback["da", @col])"#),
+        RowSpec::new("cf_plus").with_expr(r#"Addback["net_income", @col] + Addback["tax", @col] + Addback["interest", @col] + Addback["da", @col]"#),
+    ];
+
+    // (b-i & b-ii) Direct horizontal roll-forward (Total styled) & 1-hop corkscrew roll-forward
+    let mut roll_h = TableSpec::new("RollH", "Horizontal Roll-Forwards");
+    roll_h.columns = vec![
+        ColumnSpec::new("y1").with_header("Y1"),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+        ColumnSpec::new("y4").with_header("Y4"),
+        ColumnSpec::new("y5").with_header("Y5"),
+        ColumnSpec::new("total").with_header("Total"),
+    ];
+    let sum_y1_y5 = r#"SUM(RollH[@row, "y1".."y5"])"#;
+    roll_h.rows = vec![
+        RowSpec::new("esc")
+            .with_cell("y1", 0.0)
+            .with_cell("y2", 2.0)
+            .with_cell("y3", 2.0)
+            .with_cell("y4", 2.0)
+            .with_cell("y5", 2.0)
+            .with_cell("total", CellInput::formula(sum_y1_y5)),
+        RowSpec::new("rent")
+            .with_style(Some(SemanticStyle::Total))
+            .with_cell("y1", 100.0)
+            .with_cell("total", CellInput::formula(sum_y1_y5))
+            .with_expr(r#"RollH["rent", col.prev] + RollH["esc", @col]"#),
+        RowSpec::new("new_add")
+            .with_cell("y1", 10.0)
+            .with_cell("y2", 12.0)
+            .with_cell("y3", 14.0)
+            .with_cell("y4", 16.0)
+            .with_cell("y5", 18.0)
+            .with_cell("total", CellInput::formula(sum_y1_y5)),
+        RowSpec::new("begin")
+            .with_cell("y1", 50.0)
+            .with_cell("total", CellInput::formula(sum_y1_y5))
+            .with_expr(r#"RollH["end", col.prev]"#),
+        RowSpec::new("end")
+            .with_style(Some(SemanticStyle::Total))
+            .with_cell("total", CellInput::formula(sum_y1_y5))
+            .with_expr(r#"SUM(RollH["begin", @col], RollH["new_add", @col])"#),
+        // Mid-period corkscrew average balances: (begin + end) / 2, 0.5 * (begin + end) * rate, (begin + end) * 0.5
+        RowSpec::new("avg_div2")
+            .with_cell("total", 0.0)
+            .with_expr(r#"(RollH["begin", @col] + RollH["end", @col]) / 2"#),
+        RowSpec::new("interest_half_left")
+            .with_cell("total", 0.0)
+            .with_expr(r#"0.5 * (RollH["begin", @col] + RollH["end", @col]) * 0.05"#),
+        RowSpec::new("avg_half_right")
+            .with_cell("total", 0.0)
+            .with_expr(r#"(RollH["begin", @col] + RollH["end", @col]) * 0.5"#),
+        // (c) Carry-forward inside SUM: both explicit-key `flat[y2] = flat[y1]` and `col.prev`
+        RowSpec::new("flat")
+            .with_cell("y1", 42.0)
+            .with_cell("y2", CellInput::formula(r#"RollH["flat", "y1"]"#))
+            .with_cell("total", CellInput::formula(sum_y1_y5))
+            .with_expr(r#"RollH["flat", col.prev]"#),
+    ];
+
+    // (b-iv) Cross-table 3-statement cash corkscrew (CF["begin_cash", @col] = BS["cash", col.prev])
+    let mut cf_x = TableSpec::new("CFX", "Cross-Table Cash Flow");
+    cf_x.columns = vec![
+        ColumnSpec::new("y1").with_header("Y1"),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+        ColumnSpec::new("total").with_header("Total"),
+    ];
+    cf_x.rows = vec![
+        RowSpec::new("net_cf")
+            .with_cell("y1", 10.0)
+            .with_cell("y2", 15.0)
+            .with_cell("y3", 20.0)
+            .with_cell("total", CellInput::formula(r#"SUM(CFX[@row, "y1".."y3"])"#)),
+        RowSpec::new("begin_cash")
+            .with_cell("y1", 50.0)
+            .with_cell("total", 0.0)
+            .with_expr(r#"BSX["cash", col.prev]"#),
+        RowSpec::new("end_cash")
+            .with_style(Some(SemanticStyle::Total))
+            .with_cell("total", CellInput::formula(r#"SUM(CFX[@row, "y1".."y3"])"#))
+            .with_expr(r#"SUM(CFX["begin_cash", @col], CFX["net_cf", @col])"#),
+    ];
+
+    let mut bs_x = TableSpec::new("BSX", "Cross-Table Balance Sheet");
+    bs_x.columns = vec![
+        ColumnSpec::new("y1").with_header("Y1"),
+        ColumnSpec::new("y2").with_header("Y2"),
+        ColumnSpec::new("y3").with_header("Y3"),
+    ];
+    bs_x.rows = vec![
+        RowSpec::new("cash")
+            .with_style(Some(SemanticStyle::Total))
+            .with_expr(r#"CFX["end_cash", @col]"#),
+        RowSpec::new("avg_cash")
+            .with_cell("y1", 50.0)
+            .with_expr(r#"(BSX["cash", col.prev] + BSX["cash", @col]) / 2"#),
+    ];
+
+    // (b-iii) Vertical period roll-forward with Total column style
+    let mut roll_v = TableSpec::new("RollV", "Vertical Roll-Forward");
+    roll_v.columns = vec![
+        ColumnSpec::new("esc").with_header("Esc"),
+        ColumnSpec::new("rent")
+            .with_header("Rent")
+            .with_style(Some(SemanticStyle::Total))
+            .with_expr(r#"RollV[row.prev, "rent"] + RollV[@row, "esc"]"#),
+    ];
+    roll_v.rows = vec![
+        RowSpec::new("m1")
+            .with_cell("esc", 0.0)
+            .with_cell("rent", 100.0),
+        RowSpec::new("m2").with_cell("esc", 5.0),
+        RowSpec::new("m3").with_cell("esc", 5.0),
+        RowSpec::new("m4").with_cell("esc", 5.0),
+        RowSpec::new("m5").with_cell("esc", 5.0),
+        RowSpec::new("tot")
+            .with_style(Some(SemanticStyle::Total))
+            .with_cell(
+                "esc",
+                CellInput::formula(r#"SUM(RollV["m1".."m5", "esc"])"#),
+            )
+            .with_cell(
+                "rent",
+                CellInput::formula(r#"SUM(RollV["m1".."m5", "rent"])"#),
+            ),
+    ];
+
+    // (c) Single-cell copy, (d) multiplicative derivation, (e) negated adjustment
+    let mut guards = TableSpec::new("Guards", "Guards");
+    guards.columns = vec![ColumnSpec::new("v").with_header("V")];
+    guards.rows = vec![
+        RowSpec::new("r1").with_cell("v", 100.0),
+        RowSpec::new("r2").with_cell("v", 50.0),
+        RowSpec::new("copy").with_expr(r#"Guards["r1", @col]"#),
+        RowSpec::new("sum_copy").with_expr(r#"SUM(Guards["r1", @col], Guards["copy", @col])"#),
+        RowSpec::new("salary").with_cell("v", 200.0),
+        RowSpec::new("bonus").with_expr(r#"Guards["salary", @col] * 0.2"#),
+        RowSpec::new("total_comp")
+            .with_expr(r#"SUM(Guards["salary", @col], Guards["bonus", @col])"#),
+        RowSpec::new("sub_sum").with_expr(r#"SUM(Guards["r1".."r2", @col])"#),
+        RowSpec::new("neg_sum")
+            .with_expr(r#"SUM(Guards["r1".."r2", @col], -Guards["sub_sum", @col])"#),
+        RowSpec::new("neg_chain")
+            .with_expr(r#"Guards["r1", @col] + Guards["r2", @col] - Guards["sub_sum", @col]"#),
+    ];
+
+    // (f) 40-row Fibonacci-style pure-linear diamond DAG evaluated via SUM(f[1], f[40])
+    // Uses explicit row keys (non-temporal!) to exercise full 38-layer memoized expansion.
+    let mut fib = TableSpec::new("Fib", "Fibonacci Diamond DAG");
+    fib.columns = vec![ColumnSpec::new("v").with_header("V")];
+    let mut fib_rows = vec![
+        RowSpec::new("f1").with_cell("v", 1.0),
+        RowSpec::new("f2").with_cell("v", 1.0),
+    ];
+    for i in 3..=40 {
+        fib_rows.push(RowSpec::new(format!("f{i}")).with_expr(format!(
+            r#"Fib["f{}", @col] + Fib["f{}", @col]"#,
+            i - 1,
+            i - 2
+        )));
+    }
+    fib_rows.push(RowSpec::new("check_fib").with_expr(r#"SUM(Fib["f1", @col], Fib["f40", @col])"#));
+    fib.rows = fib_rows;
+
+    // Also stress i64 coefficient overflow saturation (96-layer Fibonacci overflows i64) without panicking.
+    let mut fib_ovf = TableSpec::new("FibOvf", "Fibonacci Overflow DAG");
+    fib_ovf.columns = vec![ColumnSpec::new("v").with_header("V")];
+    let mut ovf_rows = vec![
+        RowSpec::new("f1").with_cell("v", 1.0),
+        RowSpec::new("f2").with_cell("v", 1.0),
+    ];
+    for i in 3..=96 {
+        ovf_rows.push(RowSpec::new(format!("f{i}")).with_expr(format!(
+            r#"FibOvf["f{}", @col] + FibOvf["f{}", @col]"#,
+            i - 1,
+            i - 2
+        )));
+    }
+    ovf_rows.push(
+        RowSpec::new("check_ovf").with_expr(r#"SUM(FibOvf["f1", @col], FibOvf["f96", @col])"#),
+    );
+    fib_ovf.rows = ovf_rows;
+
+    let manifest = simple_manifest(
+        "DoubleCountNeg",
+        "Main",
+        &[
+            "Addback", "RollH", "CFX", "BSX", "RollV", "Guards", "Fib", "FibOvf",
+        ],
+    );
+    let compiled = Compiler::compile(
+        &manifest,
+        &[addback, roll_h, cf_x, bs_x, roll_v, guards, fib, fib_ovf],
+    )
+    .unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::SubtotalDoubleCount]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        diags.is_empty(),
+        "Expected 0 SUBTOTAL_DOUBLE_COUNT diagnostics, got: {diags:?}"
+    );
+}
+
+#[test]
+fn test_inc3_scenario_3_iferror_zero_in_distribution_and_guards() {
+    let mut tbl = TableSpec::new("Dist", "Distribution Traps");
+    tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+    tbl.rows = vec![
+        RowSpec::new("a").with_cell("v", 10.0),
+        RowSpec::new("b").with_cell("v", 2.0),
+        RowSpec::new("c").with_cell("v", 5.0),
+        RowSpec::new("clean1").with_cell("v", 1.0),
+        RowSpec::new("clean2").with_cell("v", 3.0),
+        RowSpec::new("k").with_cell("v", 0.5),
+        RowSpec::new("ebt").with_cell("v", 100.0),
+        RowSpec::new("tax_rate").with_cell("v", 0.25),
+        // Zero-on-error trap source cells:
+        RowSpec::new("trap_iferror")
+            .with_expr(r#"IFERROR(Dist["a", @col] / Dist["b", @col], 0)"#),
+        RowSpec::new("trap_round")
+            .with_expr(r#"ROUND(IFERROR(Dist["a", @col] / Dist["b", @col], 0), 1)"#),
+        RowSpec::new("trap_neg_rounddown")
+            .with_expr(r#"-ROUNDDOWN(IFERROR(Dist["a", @col] / Dist["b", @col], -0.0), 0)"#),
+        RowSpec::new("trap_nested_iferror")
+            .with_expr(r#"IFERROR(Dist["a", @col] / Dist["b", @col], IFERROR(Dist["c", @col] / Dist["b", @col], 0))"#),
+        RowSpec::new("trap_iserror")
+            .with_expr(r#"IF(ISERROR(Dist["a", @col] / Dist["b", @col]), 0, Dist["a", @col] / Dist["b", @col])"#),
+        RowSpec::new("trap_not_iserror")
+            .with_expr(r#"IF(NOT(ISERROR(Dist["a", @col] / Dist["b", @col])), Dist["a", @col] / Dist["b", @col], 0)"#),
+        RowSpec::new("trap_alias_1").with_expr(r#"Dist["trap_iferror", @col]"#),
+        RowSpec::new("trap_alias_2").with_expr(r#"Dist["trap_alias_1", @col]"#),
+        // Non-trap formula cells (negative controls):
+        RowSpec::new("tax_if").with_expr(r#"IF(Dist["ebt", @col] > 0, Dist["ebt", @col] * Dist["tax_rate", @col], 0)"#),
+        RowSpec::new("shifted_trap").with_expr(r#"IFERROR(Dist["a", @col] / Dist["b", @col], 0) + Dist["c", @col]"#),
+        // (a) Positive cases (must each emit 1 IFERROR_ZERO_IN_DISTRIBUTION warning):
+        RowSpec::new("pos_avg_iferror").with_expr(r#"AVERAGE(Dist["clean1", @col], Dist["trap_iferror", @col])"#),
+        RowSpec::new("pos_med_round").with_expr(r#"MEDIAN(Dist["clean1", @col], Dist["trap_round", @col])"#),
+        RowSpec::new("pos_stdev_iserror").with_expr(r#"STDEV.S(Dist["clean1", @col], Dist["trap_iserror", @col])"#),
+        RowSpec::new("pos_pct_not_iserror").with_expr(r#"PERCENTILE.INC(Dist["trap_iferror".."trap_not_iserror", @col], 0.5)"#),
+        RowSpec::new("pos_min_slice").with_expr(r#"MIN(Dist["trap_iferror".."trap_round", @col])"#),
+        RowSpec::new("pos_min_3arg").with_expr(r#"MIN(Dist["clean1", @col], Dist["clean2", @col], Dist["trap_iferror", @col])"#),
+        RowSpec::new("pos_avg_alias").with_expr(r#"AVERAGE(Dist["clean1", @col], Dist["trap_alias_2", @col])"#),
+        RowSpec::new("pos_avg_inline").with_expr(r#"AVERAGE(Dist["clean1", @col], IFERROR(Dist["a", @col] / Dist["b", @col], 0))"#),
+        RowSpec::new("pos_avg_neg_rounddown").with_expr(r#"AVERAGE(Dist["clean1", @col], Dist["trap_neg_rounddown", @col])"#),
+        RowSpec::new("pos_avg_nested").with_expr(r#"AVERAGE(Dist["clean1", @col], Dist["trap_nested_iferror", @col])"#),
+        // (b) Negative controls (must each emit 0 diagnostics):
+        RowSpec::new("neg_min_clamp").with_expr(r#"MIN(1.0, Dist["trap_iferror", @col])"#),
+        RowSpec::new("neg_sum_slice").with_expr(r#"SUM(Dist["trap_iferror".."trap_not_iserror", @col])"#),
+        RowSpec::new("neg_pct_k").with_expr(r#"PERCENTILE.INC(Dist["clean1".."clean2", @col], IFERROR(Dist["k", @col], 0))"#),
+        RowSpec::new("neg_avg_if").with_expr(r#"AVERAGE(Dist["clean1", @col], Dist["tax_if", @col])"#),
+        RowSpec::new("neg_avg_inline_if").with_expr(r#"AVERAGE(Dist["clean1", @col], IF(Dist["ebt", @col] > 0, Dist["ebt", @col] * Dist["tax_rate", @col], 0))"#),
+        RowSpec::new("neg_avg_shifted").with_expr(r#"AVERAGE(Dist["clean1", @col], Dist["shifted_trap", @col])"#),
+        RowSpec::new("neg_avg_inline_shifted").with_expr(r#"AVERAGE(Dist["clean1", @col], IFERROR(Dist["a", @col] / Dist["b", @col], 0) + Dist["c", @col])"#),
+    ];
+
+    let compiled =
+        Compiler::compile(&simple_manifest("DistModel", "Main", &["Dist"]), &[tbl]).unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::IferrorZeroInDistribution]),
+            ..Default::default()
+        })
+        .unwrap();
+    let coords: Vec<CellId> = diags
+        .iter()
+        .map(|d| d.coordinate.clone().unwrap())
+        .collect();
+    assert_eq!(
+        coords,
+        vec![
+            CellId::new("Dist", "pos_avg_iferror", "v"),
+            CellId::new("Dist", "pos_med_round", "v"),
+            CellId::new("Dist", "pos_stdev_iserror", "v"),
+            CellId::new("Dist", "pos_pct_not_iserror", "v"),
+            CellId::new("Dist", "pos_min_slice", "v"),
+            CellId::new("Dist", "pos_min_3arg", "v"),
+            CellId::new("Dist", "pos_avg_alias", "v"),
+            CellId::new("Dist", "pos_avg_inline", "v"),
+            CellId::new("Dist", "pos_avg_neg_rounddown", "v"),
+            CellId::new("Dist", "pos_avg_nested", "v"),
+        ]
+    );
+    for d in &diags {
+        assert_eq!(d.code, DiagnosticCode::IferrorZeroInDistribution);
+        assert_eq!(d.severity, DiagnosticSeverity::Warning);
+        assert!(d.physical_address.as_deref().is_some_and(|a| !a.is_empty()));
+    }
+
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    let item = report
+        .items
+        .iter()
+        .find(|i| i.code == DiagnosticCode::IferrorZeroInDistribution)
+        .unwrap();
+    assert_eq!(item.count, 10);
+    assert_eq!(item.affected_targets.len(), 5);
+    assert_eq!(item.truncated_count, 5);
+    assert_eq!(
+        item.next_action,
+        NextAction::Diagnostics {
+            codes: vec![DiagnosticCode::IferrorZeroInDistribution],
+            severity: None,
+            roots_only: false,
+            sheets: Vec::new(),
+            tables: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn test_inc3_scenario_6_dead_vector_expr_detection() {
+    // Table 1 ("MainDead"):
+    // (a) dead_row: row.expr overridden in every Measure col (m1, m2)
+    // (c) dead_col: Measure col.expr overridden in every DataRowSpec (dead_row, live_row)
+    // (d) dead_desc_col: Descriptor col.expr (never broadcasts into descriptor column)
+    // (e) live_row & live_col: partially overridden, still apply to >= 1 cell -> 0 warnings
+    let mut main_dead = TableSpec::new("MainDead", "Main Dead Vector");
+    main_dead.columns = vec![
+        ColumnSpec::descriptor("item", "Item").with_expr("1 + 1"),
+        ColumnSpec::new("m1").with_header("M1"),
+        ColumnSpec::new("m2").with_header("M2").with_expr("99"),
+        ColumnSpec::new("m3").with_header("M3").with_expr("10"),
+    ];
+    // `live_row` inherits `m1` from `row.expr`; `live_col_row` inherits `m3` from `col.expr`;
+    // `dead_row` overrides all measure columns and `m2` is overridden in every row.
+    main_dead.rows = vec![
+        RowSpec::new("dead_row")
+            .with_expr("1 + 2")
+            .with_cell("item", "Dead Row")
+            .with_cell("m1", 1.0)
+            .with_cell("m2", 2.0)
+            .with_cell("m3", 3.0),
+        RowSpec::new("live_row")
+            .with_expr("5 + 5")
+            .with_cell("item", "Live Row")
+            .with_cell("m2", 20.0)
+            .with_cell("m3", 30.0),
+        RowSpec::new("live_col_row")
+            .with_cell("item", "Uses M3 Col Expr")
+            .with_cell("m1", 7.0)
+            .with_cell("m2", 8.0),
+    ];
+
+    // Table 2 ("DescOnly"):
+    // (b) row.expr on a descriptor-only table (0 Measure columns)
+    let mut desc_only = TableSpec::new("DescOnly", "Descriptor Only");
+    desc_only.columns = vec![ColumnSpec::descriptor("note", "Note")];
+    desc_only.rows = vec![
+        RowSpec::new("r1")
+            .with_expr("1 + 1")
+            .with_cell("note", "Text only"),
+    ];
+
+    let manifest = simple_manifest("DeadVecModel", "Main", &["MainDead", "DescOnly"]);
+    let compiled = Compiler::compile(&manifest, &[main_dead, desc_only]).unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::DeadVectorExpr]),
+            ..Default::default()
+        })
+        .unwrap();
+
+    assert_eq!(diags.len(), 4);
+    for d in &diags {
+        assert_eq!(d.code, DiagnosticCode::DeadVectorExpr);
+        assert_eq!(d.severity, DiagnosticSeverity::Warning);
+        assert_eq!(d.coordinate, None);
+    }
+    // Deterministic declaration order: MainDead rows -> MainDead cols -> DescOnly rows
+    assert_eq!(diags[0].table, Some(TableId::from("MainDead")));
+    assert!(diags[0].message.contains("dead_row"));
+    assert_eq!(diags[1].table, Some(TableId::from("MainDead")));
+    assert!(diags[1].message.contains("item"));
+    assert_eq!(diags[2].table, Some(TableId::from("MainDead")));
+    assert!(diags[2].message.contains("m2"));
+    assert_eq!(diags[3].table, Some(TableId::from("DescOnly")));
+    assert!(diags[3].message.contains("r1"));
+
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    let item = report
+        .items
+        .iter()
+        .find(|i| i.code == DiagnosticCode::DeadVectorExpr)
+        .unwrap();
+    assert_eq!(item.count, 4);
+    assert_eq!(item.affected_targets, vec!["MainDead", "DescOnly"]);
+    assert_eq!(
+        item.next_action,
+        NextAction::Diagnostics {
+            codes: vec![DiagnosticCode::DeadVectorExpr],
+            severity: None,
+            roots_only: false,
+            sheets: Vec::new(),
+            tables: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn test_inc3_scenario_7_all_five_codes_recompute_strict_and_institutional_zero_hits() {
+    // 1. Model triggering all 5 new diagnostic codes and zero runtime errors
+    // Table 1 ("TopTbl"): wide descriptor at Col B, measures y1 (Col C), y2 (Col D);
+    //   also has SUBTOTAL_DOUBLE_COUNT, IFERROR_ZERO_IN_DISTRIBUTION, DEAD_VECTOR_EXPR.
+    let mut top = TableSpec::new("TopTbl", "Top Table");
+    top.columns = vec![
+        ColumnSpec::descriptor("item", "Line Item"),
+        ColumnSpec::new("y1").with_header("Y1"),
+        ColumnSpec::new("y2").with_header("Y2"),
+    ];
+    top.rows = vec![
+        RowSpec::new("a")
+            .with_cell("item", "Very Long Operating Line Item Description")
+            .with_cell("y1", 10.0)
+            .with_cell("y2", 20.0),
+        RowSpec::new("b")
+            .with_cell("item", "Second Component")
+            .with_cell("y1", 30.0)
+            .with_cell("y2", 40.0),
+        RowSpec::new("sub")
+            .with_style(Some(SemanticStyle::Subtotal))
+            .with_cell("item", "Subtotal")
+            .with_expr(r#"SUM(TopTbl["a".."b", @col])"#),
+        RowSpec::new("bad_total")
+            .with_cell("item", "Double Counted Total")
+            .with_expr(r#"SUM(TopTbl["a".."sub", @col])"#),
+        RowSpec::new("ratio")
+            .with_cell("item", "Guarded Ratio")
+            .with_expr(r#"IFERROR(TopTbl["a", @col] / TopTbl["b", @col], 0)"#),
+        RowSpec::new("avg_ratio")
+            .with_cell("item", "Average Ratio")
+            .with_expr(r#"AVERAGE(TopTbl["ratio", "y1".."y2"])"#),
+        RowSpec::new("dead_row")
+            .with_expr("1 + 1")
+            .with_cell("item", "Dead Row")
+            .with_cell("y1", 1.0)
+            .with_cell("y2", 2.0),
+    ];
+
+    // Table 2 ("BottomTbl"): stacked below TopTbl at Col B with measures y1 (Col B), y2 (Col C)
+    // -> triggers BOTH AUTO_MIXED_COLUMN_ROLES (Col B: TopTbl.item desc + BottomTbl.y1 measure)
+    //    AND STACKED_COLUMN_MISALIGNMENT (y1: B != C, y2: C != D)!
+    let mut bottom = TableSpec::new("BottomTbl", "Bottom Table");
+    bottom.columns = vec![
+        ColumnSpec::new("y1").with_header("Y1"),
+        ColumnSpec::new("y2").with_header("Y2"),
+    ];
+    bottom.rows = vec![RowSpec::new("r1").with_cell("y1", 5.0).with_cell("y2", 6.0)];
+
+    let mut manifest = simple_manifest("AllFiveModel", "Main", &["TopTbl", "BottomTbl"]);
+    manifest.sheets[0].show_gridlines = false;
+    let compiled = Arc::new(Compiler::compile(&manifest, &[top, bottom]).unwrap());
+
+    assert!(!compiled.has_errors());
+    assert!(
+        compiled
+            .emit_workbook(&EmissionOptions {
+                strict: true,
+                ..Default::default()
+            })
+            .is_ok()
+    );
+
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    assert_eq!(report.status, CheckStatus::Warnings);
+    assert_eq!(report.error_count, 0);
+    assert_eq!(report.root_error_count, 0);
+    let item_codes: Vec<DiagnosticCode> = report.items.iter().map(|i| i.code).collect();
+    assert_eq!(
+        item_codes,
+        vec![
+            DiagnosticCode::AutoMixedColumnRoles,
+            DiagnosticCode::StackedColumnMisalignment,
+            DiagnosticCode::SubtotalDoubleCount,
+            DiagnosticCode::IferrorZeroInDistribution,
+            DiagnosticCode::DeadVectorExpr,
+        ]
+    );
+
+    let summary = compiled.summary();
+    assert_eq!(summary.error_count, 0);
+    assert_eq!(summary.warning_count, report.warning_count);
+    assert_eq!(summary.diagnostics_by_code.len(), 5);
+    assert_eq!(
+        summary.diagnostics_by_code[&DiagnosticCode::AutoMixedColumnRoles],
+        1
+    );
+    assert_eq!(
+        summary.diagnostics_by_code[&DiagnosticCode::StackedColumnMisalignment],
+        1
+    );
+    assert_eq!(
+        summary.diagnostics_by_code[&DiagnosticCode::SubtotalDoubleCount],
+        2
+    );
+    assert_eq!(
+        summary.diagnostics_by_code[&DiagnosticCode::IferrorZeroInDistribution],
+        2
+    );
+    assert_eq!(
+        summary.diagnostics_by_code[&DiagnosticCode::DeadVectorExpr],
+        1
+    );
+
+    // Chained RecomputedModel mirrors all 5 warning codes identically
+    let mut ov1 = IndexMap::new();
+    ov1.insert(CellId::new("TopTbl", "a", "y1"), ValueLiteral::Number(99.0));
+    let recomputed1 = compiled.recompute(&ov1).unwrap();
+    let mut ov2 = IndexMap::new();
+    ov2.insert(CellId::new("TopTbl", "b", "y2"), ValueLiteral::Number(88.0));
+    let recomputed2 = recomputed1.recompute(&ov2).unwrap();
+
+    assert!(!recomputed2.has_errors());
+    assert_eq!(recomputed2.check(&CheckOptions::default()).unwrap(), report);
+    assert_eq!(
+        recomputed2
+            .diagnostics(&DiagnosticFilter::default())
+            .unwrap(),
+        compiled.diagnostics(&DiagnosticFilter::default()).unwrap()
+    );
+
+    // Layout markdown lists all 5 codes under ## Diagnostics (exact cross-stack parity string)
+    let layout_md = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Layout,
+            ..Default::default()
+        })
+        .unwrap();
+    let expected_layout_md = "\
+# AllFiveModel
+Sheets: 1 | Tables: 2 | Cells: 23 (8 inputs, 8 formulas, 7 descriptors, 0 empty) | Errors: 0 | Warnings: 7
+
+## Diagnostics
+
+- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Main`: Column B mixes descriptor (TopTbl.item) and measure (BottomTbl.y1) roles, inflating width to 41.00 (measure-only 12.00)
+- [warning] `DEAD_VECTOR_EXPR` `TopTbl` (sheet `Main`): Row 'dead_row' defines a vector expr overridden in every measure column; it applies to 0 cells
+- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl[\"bad_total\", \"y1\"]` (`'Main'!C8`): Aggregation double-counts subtotal(s): TopTbl[\"sub\", \"y1\"] (overlaps TopTbl[\"a\", \"y1\"], TopTbl[\"b\", \"y1\"])
+- [warning] `SUBTOTAL_DOUBLE_COUNT` `TopTbl[\"bad_total\", \"y2\"]` (`'Main'!D8`): Aggregation double-counts subtotal(s): TopTbl[\"sub\", \"y2\"] (overlaps TopTbl[\"a\", \"y2\"], TopTbl[\"b\", \"y2\"])
+- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl[\"avg_ratio\", \"y1\"]` (`'Main'!C10`): Distribution function (AVERAGE) consumes zero-on-error trap from TopTbl[\"ratio\", \"y1\"], TopTbl[\"ratio\", \"y2\"]
+- [warning] `IFERROR_ZERO_IN_DISTRIBUTION` `TopTbl[\"avg_ratio\", \"y2\"]` (`'Main'!D10`): Distribution function (AVERAGE) consumes zero-on-error trap from TopTbl[\"ratio\", \"y1\"], TopTbl[\"ratio\", \"y2\"]
+- [warning] `STACKED_COLUMN_MISALIGNMENT` `BottomTbl` (sheet `Main`): Shared measure columns misaligned with stacked table 'TopTbl': y1 (B != C), y2 (C != D)
+
+## Sheet: Main
+Layout: auto | Bounds: B2:D17 (16r x 3c, w:65)
+Columns: A:2, B:41, C..D:12
+
+- Band 1 (R2:R11, 10r x cols B..D, w:65):
+  - `TopTbl` [B2:D11] 10r x 3c (w:65) | hdr:R4 body:R5:R11 | cols: desc B(1c), measure C..D(2c)
+- Band 2 (R14:R17, 4r x cols B..C, w:53, gap:2r, right_empty:D (1c, w:12)):
+  - `BottomTbl` [B14:C17] 4r x 2c (w:53) | title->D (+1 empty) hdr:R16 body:R17 | cols: measure B..C(2c)
+";
+    assert_eq!(layout_md, expected_layout_md);
+
+    // 2. Institutional fixture 0-hit regression checks (three_statement, lbo, trading_comps)
+    let new_codes = vec![
+        DiagnosticCode::AutoMixedColumnRoles,
+        DiagnosticCode::StackedColumnMisalignment,
+        DiagnosticCode::SubtotalDoubleCount,
+        DiagnosticCode::IferrorZeroInDistribution,
+        DiagnosticCode::DeadVectorExpr,
+    ];
+    let fixture_models = [
+        (
+            "three_statement",
+            fixtures::three_statement::build_three_statement_model(),
+        ),
+        ("lbo", fixtures::lbo::build_lbo_model("base")),
+        (
+            "trading_comps",
+            fixtures::trading_comps::build_trading_comps_model(),
+        ),
+    ];
+    for (name, (fx_manifest, fx_tables)) in fixture_models {
+        let fx_compiled = Compiler::compile(&fx_manifest, &fx_tables).unwrap();
+        let hits = fx_compiled
+            .diagnostics(&DiagnosticFilter {
+                codes: Some(new_codes.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            hits.is_empty(),
+            "Institutional fixture '{name}' had unexpected hits: {hits:?}"
+        );
+    }
 }

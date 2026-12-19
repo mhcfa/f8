@@ -25,7 +25,7 @@ use crate::model::manifest::{
 };
 use crate::model::print::SheetPrintSpec;
 use crate::model::table::{
-    AxisRole, ColumnSpec, RowSpec, TableSpec, ValueLiteral, validate_tables,
+    AxisRole, ColumnSpec, DataColumnSpec, RowSpec, TableSpec, ValueLiteral, validate_tables,
 };
 use crate::model::theme::{MetricsConfig, Theme};
 use crate::value::CellValue;
@@ -36,6 +36,63 @@ const GRID_WIDTH_EPS: f64 = 1e-9;
 pub(crate) fn round2(v: f64) -> f64 {
     let r = (v * 100.0).round() / 100.0;
     if r == 0.0 { 0.0 } else { r }
+}
+
+/// Computes the Pass 5 `auto` column width from maximum character demand, clamped and rounded.
+#[must_use]
+pub(crate) fn auto_col_width_from_chars(max_chars: usize, metrics: &MetricsConfig) -> f64 {
+    let computed_width = (max_chars as f64 * metrics.char_width_multiplier + metrics.col_padding)
+        .clamp(metrics.min_col_width, metrics.max_col_width);
+    round2(computed_width)
+}
+
+/// Computes Pass 5's `auto`-mode column header character demand (excluding spanning group banners).
+#[must_use]
+pub(crate) fn auto_header_chars(data_col: &DataColumnSpec) -> usize {
+    let header_len = data_col.max_header_chars();
+    let header_trailing_pad = match data_col.role {
+        AxisRole::Measure if header_len > 0 => 1,
+        AxisRole::Measure | AxisRole::Descriptor => 0,
+    };
+    header_len + header_trailing_pad
+}
+
+/// Computes a single cell's Pass 5 `auto`-mode `(char_len, wrapped_lines)` demand using the exact
+/// same measurement logic as [`ColumnArbitrationContext::arbitrate`].
+#[must_use]
+pub(crate) fn measure_auto_cell_demand(
+    cell_id: &CellId,
+    cell_node: &CellNode,
+    role: AxisRole,
+    evaluated: Option<&EvaluatedModel>,
+    theme: &Theme,
+) -> (usize, usize) {
+    let fmt = resolve_cell_format_meta(cell_node, theme);
+    let indent = cell_node.indent;
+
+    match evaluated.and_then(|e| e.get_cell(cell_id)) {
+        Some(val) => measure_cell_value(
+            val,
+            role,
+            fmt.format,
+            fmt.decimals,
+            fmt.currency,
+            indent,
+            &theme.metrics,
+        ),
+        None => match &cell_node.payload {
+            CellPayload::Literal(lit) => measure_literal_value(
+                lit,
+                role,
+                fmt.format,
+                fmt.decimals,
+                fmt.currency,
+                indent,
+                &theme.metrics,
+            ),
+            CellPayload::Formula(_) => (usize::from(indent) * 2, 1),
+        },
+    }
 }
 
 /// Computes the Pass 5 base uniform column width `base_w` for a `grid` sheet.
@@ -1586,12 +1643,7 @@ impl ColumnArbitrationContext<'_> {
                 let mut table_max_chars: usize = 0;
 
                 // 1. Column header text length (max across all stacked per-column header lines; excludes spanning group)
-                let header_len = data_col.max_header_chars();
-                let header_trailing_pad = match data_col.role {
-                    AxisRole::Measure if header_len > 0 => 1,
-                    AxisRole::Measure | AxisRole::Descriptor => 0,
-                };
-                table_max_chars = table_max_chars.max(header_len + header_trailing_pad);
+                table_max_chars = table_max_chars.max(auto_header_chars(data_col));
 
                 // 2. Row cells text length and multi-line wrapping
                 for row in &table.rows {
@@ -1601,33 +1653,13 @@ impl ColumnArbitrationContext<'_> {
                     let cell_id =
                         CellId::new(table.id.clone(), data_row.id.clone(), data_col.id.clone());
                     let cell_node = require_cell_node(self.grid, &cell_id)?;
-                    let fmt = resolve_cell_format_meta(cell_node, self.theme);
-                    let indent = cell_node.indent;
-
-                    let (char_len, lines) = match self.evaluated.and_then(|e| e.get_cell(&cell_id))
-                    {
-                        Some(val) => measure_cell_value(
-                            val,
-                            data_col.role,
-                            fmt.format,
-                            fmt.decimals,
-                            fmt.currency,
-                            indent,
-                            &self.theme.metrics,
-                        ),
-                        None => match &cell_node.payload {
-                            CellPayload::Literal(lit) => measure_literal_value(
-                                lit,
-                                data_col.role,
-                                fmt.format,
-                                fmt.decimals,
-                                fmt.currency,
-                                indent,
-                                &self.theme.metrics,
-                            ),
-                            CellPayload::Formula(_) => (usize::from(indent) * 2, 1),
-                        },
-                    };
+                    let (char_len, lines) = measure_auto_cell_demand(
+                        &cell_id,
+                        cell_node,
+                        data_col.role,
+                        self.evaluated,
+                        self.theme,
+                    );
 
                     if lines > 1
                         && let Some(coord) = self.layout_cells.get_mut(&cell_id)
@@ -1642,15 +1674,8 @@ impl ColumnArbitrationContext<'_> {
             }
 
             // Apply theme font multiplier and padding, clamping to [min_col_width, max_col_width]
-            let computed_width = (max_chars_across_tables as f64
-                * self.theme.metrics.char_width_multiplier
-                + self.theme.metrics.col_padding)
-                .clamp(
-                    self.theme.metrics.min_col_width,
-                    self.theme.metrics.max_col_width,
-                );
-
-            let final_width = round2(computed_width);
+            let final_width =
+                auto_col_width_from_chars(max_chars_across_tables, &self.theme.metrics);
             let existing = col_widths.get(&physical_col).copied().unwrap_or(0.0);
             col_widths.insert(physical_col, existing.max(final_width));
         }

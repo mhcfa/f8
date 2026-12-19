@@ -58,8 +58,27 @@ Cell methods (`value`, `num`, `formatted`, `inspectCell`, `precedentsOf`, `depen
 
 ### Diagnostic Codes & `EmissionOptions`
 
-- Diagnostic codes (`DiagnosticCode`): `RUNTIME_ERROR` (exact AST origin tracing; unpropagated explicit `NA()` emits `"warning"`, escalating to `"error"` if propagated downstream; `XLOOKUP`/`XMATCH` not-found `#N/A` is always `"error"`), `PRINT_LOW_SCALE` (`<60%`), `PRINT_PAGE_OVERFLOW` (divisible `fit_width` page group `>0.95pg` or `0.95..=1.25pg` orphan tail), `SUBTITLE_OVERFLOW` (exceeding lane/sheet runway), `HEADER_CLIP` (`group` banner wider than spanned columns), `GRID_MEASURE_TEXT_INFLATION` (measure text inflating `grid` width above non-text floor), `FORMULA_COMPLEXITY` (`>20` syntactic AST refs or `>500` lowered UTF-16 units), `VECTOR_LITERAL_OVERRIDE` (non-null 0D literal bracketed by formula cells on an active `row.expr`/`col.expr` axis), and opt-in `UNREFERENCED_INPUT` (when `inputTables` is provided).
-- `VECTOR_LITERAL_OVERRIDE` caveats: Anchoring includes 0D formula overrides on active `row.expr`/`col.expr` axes, so an intentional literal adjacent to a 0D summary or `total` formula can occasionally warn.
+`DiagnosticCode` values in canonical order (all non-`RUNTIME_ERROR` codes emit `"warning"`):
+
+- Runtime:
+  - `RUNTIME_ERROR`: Exact AST error-origin tracing; unpropagated explicit `NA()` emits `"warning"` and escalates to `"error"` if propagated downstream (`XLOOKUP`/`XMATCH` not-found `#N/A` is always `"error"`).
+- Layout & print:
+  - `PRINT_LOW_SCALE`: Estimated worksheet print scale below `60%`.
+  - `PRINT_PAGE_OVERFLOW`: Divisible `fit_width` page group exceeding `0.95` pages, or a single-table `0.95..=1.25` page orphan tail.
+  - `SUBTITLE_OVERFLOW`: Table subtitle wider than its lane or sheet runway.
+  - `HEADER_CLIP`: Column `group` banner wider than its spanned columns.
+  - `GRID_MEASURE_TEXT_INFLATION`: Measure text cell inflating uniform `grid` width above the non-text floor.
+  - `AUTO_MIXED_COLUMN_ROLES`: On `auto` sheets, a `descriptor` column shares a physical column with a `measure` column and strictly widens it.
+  - `STACKED_COLUMN_MISALIGNMENT`: Vertically stacked tables sharing `start_col` and `>= 2` identical `measure` column IDs place them at different physical columns (`auto` and `grid`).
+- Formula & spec:
+  - `SUBTOTAL_DOUBLE_COUNT`: `SUM` or additive chain double-counts a pure-linear subtotal and its positive component(s); excludes accounting addbacks (negative coefficients) and temporal roll-forwards or corkscrews.
+  - `IFERROR_ZERO_IN_DISTRIBUTION`: Zero-on-error fallback (`IFERROR(..., 0)`, `IF(ISERROR(...), 0, ...)`, `IF(NOT(ISERROR(...)), ..., 0)`, plus `ROUND*`/`-` wrappers and single-ref aliases) feeds `AVERAGE`, `MEDIAN`, `STDEV.S`, `PERCENTILE.INC` arg 0, or slice / `>= 3`-arg `MIN` (excludes 2-arg `MIN` clamps).
+  - `DEAD_VECTOR_EXPR`: A 100%-overridden `row.expr` or `col.expr`, a `row.expr` on a 0-measure table, or a `descriptor`-column `col.expr` discarded in Pass 2.
+  - `FORMULA_COMPLEXITY`: Formula exceeds `20` syntactic AST references or `500` lowered UTF-16 code units.
+  - `VECTOR_LITERAL_OVERRIDE`: Non-null 0D literal bracketed by formula cells (including 0D formula overrides) on an active `row.expr` or `col.expr` axis; intentional literals adjacent to a 0D summary can occasionally warn.
+- Opt-in:
+  - `UNREFERENCED_INPUT`: Non-null `measure` literal with zero downstream dependents; emitted only when `inputTables` is provided.
+
 - `EmissionOptions`: Optional object passed to `save` / `emitWorkbook`: `valuesOnly?: boolean` (default `false`, literals instead of formulas), `omitFormulaCache?: boolean` (default `false`, omit `<v>` tags), `strict?: boolean` (default `false`, throw `EmissionError` before workbook assembly if `hasErrors()` is `true`), `title?: string`, `author?: string` (default `"f8 Compiler"`).
 
 ## 2. `TableAuditor` API and Exports

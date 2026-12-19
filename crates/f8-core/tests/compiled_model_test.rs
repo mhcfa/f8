@@ -1199,7 +1199,7 @@ fn test_to_markdown_default_values_index_and_parity() {
         .unwrap();
     let expected_values = "\
 # ParityModel
-Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 1
+Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2
 
 ## Runtime Errors
 
@@ -1276,7 +1276,7 @@ _(no tables)_
         .unwrap();
     let expected_index = "\
 # ParityModel
-Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 1
+Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2
 
 ## Runtime Errors
 
@@ -1341,12 +1341,13 @@ _(no tables)_
         .unwrap();
     let expected_layout = "\
 # ParityModel
-Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 1
+Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2
 
 ## Diagnostics
 
 - [error] `RUNTIME_ERROR` `IncomeStatement[\"div_err\", \"2024E\"]` (`'Financials'!E15`): Root runtime error #DIV/0!
 - [error] `RUNTIME_ERROR` `Comps[\"msft_row\", \"ev\"]` (`'Valuation'!D6`): Root runtime error #NUM!
+- [warning] `AUTO_MIXED_COLUMN_ROLES` sheet `Financials`: Column B mixes descriptor (IncomeStatement.line_item) and measure (PureMeasures.c1) roles, inflating width to 14.00 (measure-only 12.00)
 - [warning] `RUNTIME_ERROR` `PureMeasures[\"r1\", \"c2\"]` (`'Financials'!C21`): Explicit NA() guard evaluated to #N/A (unpropagated)
 
 ## Sheet: Financials
@@ -1395,7 +1396,7 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
             ..Default::default()
         })
         .unwrap();
-    assert!(md_val.contains("| Errors: 2 | Warnings: 1\n"));
+    assert!(md_val.contains("| Errors: 2 | Warnings: 2\n"));
     assert!(md_val.contains("## Runtime Errors"));
     assert!(md_val.contains(r#"Comps["msft_row", "ev"]"#));
     assert!(!md_val.contains("IncomeStatement"));
@@ -1408,7 +1409,7 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
             ..Default::default()
         })
         .unwrap();
-    assert!(md_notes.contains("| Errors: 2 | Warnings: 1\n"));
+    assert!(md_notes.contains("| Errors: 2 | Warnings: 2\n"));
     assert!(!md_notes.contains("## Runtime Errors"));
     assert!(md_notes.contains("## Sheet: Notes\n\n_(no tables)_\n"));
 
@@ -1421,7 +1422,7 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
             ..Default::default()
         })
         .unwrap();
-    assert!(md_tables_only.contains("| Errors: 2 | Warnings: 1\n"));
+    assert!(md_tables_only.contains("| Errors: 2 | Warnings: 2\n"));
     assert!(!md_tables_only.contains("## Runtime Errors"));
     assert!(!md_tables_only.contains("IncomeStatement"));
     assert!(!md_tables_only.contains("Comps"));
@@ -1450,7 +1451,7 @@ fn test_to_markdown_filtering_errors_clean_and_blank_model_name() {
     assert!(pos_fin < pos_val);
 
     // Explicit empty allowlists emit only the model header
-    let expected_header_only = "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 1\n";
+    let expected_header_only = "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2\n";
     assert_eq!(
         compiled
             .to_markdown(&ModelMarkdownOptions {
@@ -2425,7 +2426,7 @@ fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
             show_ids: true,
         })
         .unwrap();
-    assert!(md_partial.contains("| Errors: 2 | Warnings: 1\n"));
+    assert!(md_partial.contains("| Errors: 2 | Warnings: 2\n"));
     assert!(md_partial.contains("## Diagnostics"));
     assert!(md_partial.contains(r#"PureMeasures["r1", "c2"]"#));
     assert!(!md_partial.contains(r#"IncomeStatement["div_err", "2024E"]"#));
@@ -2463,7 +2464,7 @@ fn test_to_markdown_layout_scenario_4_filters_context_empty_and_errors() {
     assert!(md_empty_sheet.contains("## Sheet: Notes\n\n_(no tables)_\n"));
 
     // Explicit empty allowlists emit only the 2-line model header
-    let expected_header_only = "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 1\n";
+    let expected_header_only = "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2\n";
     for (sheets, tables) in [
         (Some(vec![]), None),
         (None, Some(vec![])),
