@@ -116,7 +116,7 @@ pub(crate) fn format_accounting_number_detailed(
     let (scale_exp10, suffix) = match format {
         Some(FormatPreset::Percentage) => (2, "%"),
         Some(FormatPreset::Multiple) => (0, "x"),
-        Some(FormatPreset::BasisPoints) => (4, " bps"),
+        Some(FormatPreset::BasisPoints) => (0, " bps"),
         Some(FormatPreset::Currency)
         | Some(FormatPreset::Number)
         | Some(FormatPreset::Integer)
@@ -314,10 +314,30 @@ mod tests {
             "12.5x"
         );
 
-        // Basis Points
+        // Basis Points (unscaled, matching Excel #,##0" bps" mask)
         assert_eq!(
-            format_accounting_number(0.0075, Some(FormatPreset::BasisPoints), Some(0), None),
+            format_accounting_number(75.0, Some(FormatPreset::BasisPoints), Some(0), None),
             "75 bps"
+        );
+        assert_eq!(
+            format_accounting_number(-25.0, Some(FormatPreset::BasisPoints), Some(0), None),
+            "(25 bps)"
+        );
+        assert_eq!(
+            format_accounting_number(187.5, Some(FormatPreset::BasisPoints), Some(1), None),
+            "187.5 bps"
+        );
+        assert_eq!(
+            format_accounting_number(1250.0, Some(FormatPreset::BasisPoints), Some(0), None),
+            "1,250 bps"
+        );
+        assert_eq!(
+            format_accounting_number(0.0, Some(FormatPreset::BasisPoints), Some(0), None),
+            "0 bps"
+        );
+        assert_eq!(
+            format_accounting_number(0.0085, Some(FormatPreset::BasisPoints), Some(0), None),
+            "0 bps"
         );
 
         // Default number
