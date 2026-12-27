@@ -682,4 +682,98 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       compiled.dispose()
     }
   })
+
+  it("emits BASIS_POINTS_ROUNDED_ZERO warnings across CompiledModel and RecomputedModel", () => {
+    const model = new Model({ name: "BpsWarningModel" })
+    const sheet = model.addSheet("Curve")
+    const tbl = sheet.addTable("Spreads", "Credit Spreads")
+    tbl.addColumn("item", { role: "descriptor", header: "Metric" })
+    tbl.addColumn("val", { header: "Spread", format: "basis_points" })
+    tbl.addRow("ok_bps", { cells: { item: "Scaled", val: 55 } })
+    tbl.addRow("decimal_input", {
+      cells: { item: "Unscaled decimal", val: 0.005506 },
+    })
+    tbl.addRow("decimal_formula", {
+      cells: { item: "Unscaled diff", val: { expr: "0.055 - 0.0495" } },
+    })
+    tbl.addRow("dec1_clean", {
+      decimals: 1,
+      cells: { item: "Quarter bp", val: 0.25 },
+    })
+    tbl.addRow("dec1_warn", {
+      decimals: 1,
+      cells: { item: "Sub-tenth bp", val: 0.005506 },
+    })
+    tbl.addRow("fp_noise", {
+      cells: {
+        item: "Float dust",
+        val: { expr: "(0.1 + 0.2 - 0.3) * 10000" },
+      },
+    })
+    tbl.addRow("exact_zero", { cells: { item: "Zero", val: 0 } })
+
+    const compiled = model.compile()
+    const recomp = compiled.recompute({
+      'Spreads["decimal_input", "val"]': 55.06,
+      'Spreads["decimal_formula", "val"]': 55,
+      'Spreads["dec1_warn", "val"]': 55.1,
+      'Spreads["ok_bps", "val"]': 0.018,
+    })
+    const recompClean = recomp.recompute({
+      'Spreads["ok_bps", "val"]': 180,
+    })
+    try {
+      expect(compiled.hasErrors()).toBe(false)
+      expect(compiled.emitWorkbook({ strict: true })[0]).toBe(0x50)
+
+      const report = compiled.check()
+      expect(report.status).toBe("warnings")
+      expect(report.errorCount).toBe(0)
+      expect(report.warningCount).toBe(3)
+      expect(report.items).toHaveLength(1)
+      expect(report.items[0]?.code).toBe("BASIS_POINTS_ROUNDED_ZERO")
+      expect(report.items[0]?.severity).toBe("warning")
+      expect(report.items[0]?.count).toBe(3)
+      expect(report.items[0]?.affectedTargets).toEqual([
+        'Spreads["decimal_input", "val"]',
+        'Spreads["decimal_formula", "val"]',
+        'Spreads["dec1_warn", "val"]',
+      ])
+      expect(report.toMarkdown()).toContain(
+        'model.diagnostics({ codes: ["BASIS_POINTS_ROUNDED_ZERO"] })'
+      )
+
+      const summary = compiled.summary()
+      expect(summary.warningCount).toBe(3)
+      expect(summary.diagnosticsByCode).toEqual({
+        BASIS_POINTS_ROUNDED_ZERO: 3,
+      })
+
+      const diags = compiled.diagnostics({
+        codes: ["BASIS_POINTS_ROUNDED_ZERO"],
+      })
+      expect(diags).toHaveLength(3)
+      expect(diags[0]?.message).toContain('rounds to "0 bps"')
+      expect(diags[0]?.message).toContain("increase decimals")
+      expect(diags[2]?.message).toContain('rounds to "0.0 bps"')
+
+      expect(recomp.hasErrors()).toBe(false)
+      const recompReport = recomp.check()
+      expect(recompReport.status).toBe("warnings")
+      expect(recompReport.warningCount).toBe(1)
+      expect(recompReport.items[0]?.code).toBe("BASIS_POINTS_ROUNDED_ZERO")
+      expect(recompReport.items[0]?.affectedTargets).toEqual([
+        'Spreads["ok_bps", "val"]',
+      ])
+
+      const cleanReport = recompClean.check()
+      expect(cleanReport.status).toBe("clean")
+      expect(cleanReport.warningCount).toBe(0)
+      expect(compiled.check().warningCount).toBe(3)
+    } finally {
+      recompClean.dispose()
+      recomp.dispose()
+      compiled.dispose()
+    }
+  })
 })

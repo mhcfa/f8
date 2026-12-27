@@ -33,6 +33,7 @@ export type DiagnosticCode =
   | "DEAD_VECTOR_EXPR"
   | "FORMULA_COMPLEXITY"
   | "VECTOR_LITERAL_OVERRIDE"
+  | "BASIS_POINTS_ROUNDED_ZERO"
   | "UNREFERENCED_INPUT"
 
 export type DiagnosticSeverity = "error" | "warning"

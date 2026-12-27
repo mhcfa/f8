@@ -64,6 +64,7 @@ type DiagnosticCode = Literal[
     "DEAD_VECTOR_EXPR",
     "FORMULA_COMPLEXITY",
     "VECTOR_LITERAL_OVERRIDE",
+    "BASIS_POINTS_ROUNDED_ZERO",
     "UNREFERENCED_INPUT",
 ]
 type DiagnosticSeverity = Literal["error", "warning"]

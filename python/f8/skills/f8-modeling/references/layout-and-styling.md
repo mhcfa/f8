@@ -105,7 +105,7 @@ sheet.set_bands(
 | :--------------- | :----------------- | :------------------ | :------------------ | :----------------------------------------------- | :------------------------------------------------------------ |
 | `"currency"`     | `0`                | `0..=14`            | Yes (default `usd`) | `"$1,250"` / `"($1,250)"` / `"$0"`               | Excel: zero displays `-`                                      |
 | `"number"`       | `0`                | `0..=14`            | No                  | `"1,250"` / `"(1,250)"` / `"0"`                  | Excel: zero displays `-`                                      |
-| `"percentage"`   | `1`                | `0..=14`            | No                  | `"15.0%"` / `"(15.0%)"` / `"0.0%"`               | Excel: zero displays `-`                                      |
+| `"percentage"`   | `1`                | `0..=14`            | No                  | `0.15` -> `"15.0%"` / `"(15.0%)"` / `"0.0%"`     | Scaled `100x` (store decimals); Excel: zero displays `-`      |
 | `"multiple"`     | `1`                | `0..=14`            | No                  | `"12.5x"` / `"(12.5x)"` / `"0.0x"`               | Excel: zero displays `-`                                      |
 | `"basis_points"` | `0`                | `0..=14`            | No                  | `150` -> `"150 bps"` / `"(150 bps)"` / `"0 bps"` | Unscaled (store bps directly); Excel: zero displays `-`       |
 | `"integer"`      | `None`             | No                  | No                  | `"2024"` / `"(2024)"` / `"0"`                    | Excel: zero displays `-`                                      |
