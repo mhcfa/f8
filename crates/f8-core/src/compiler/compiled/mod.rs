@@ -103,7 +103,7 @@ impl CompiledModel {
     }
 
     /// Runs a bounded health-check triage across runtime errors, layout/print checks,
-    /// AST formula checks, and optional unreferenced input checks.
+    /// AST/value-format checks, and optional unreferenced input checks.
     ///
     /// # Errors
     /// Returns [`InspectionError::TableNotFound`] if any table in `options.input_tables` does not exist.

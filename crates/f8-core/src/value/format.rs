@@ -72,6 +72,50 @@ pub fn format_accounting_number(
     format_accounting_number_detailed(val, format, decimals, currency, None).text
 }
 
+const fn preset_scale_and_suffix(format: Option<FormatPreset>) -> (i32, &'static str) {
+    match format {
+        Some(FormatPreset::Percentage) => (2, "%"),
+        Some(FormatPreset::Multiple) => (0, "x"),
+        Some(FormatPreset::BasisPoints) => (0, " bps"),
+        Some(FormatPreset::Currency)
+        | Some(FormatPreset::Number)
+        | Some(FormatPreset::Integer)
+        | Some(FormatPreset::Text)
+        | Some(FormatPreset::Date)
+        | None => (0, ""),
+    }
+}
+
+/// Returns `true` iff a finite numeric value formats to zero under `preset` and `decimals`
+/// using Excel's 15-significant-digit half-away-from-zero rounding model.
+#[must_use]
+pub(crate) fn rounds_to_zero_under_preset(val: f64, preset: FormatPreset, decimals: u32) -> bool {
+    if !val.is_finite() {
+        return false;
+    }
+    let effective_decimals = match preset {
+        FormatPreset::Date | FormatPreset::Text => return false,
+        FormatPreset::Integer => 0,
+        FormatPreset::Currency
+        | FormatPreset::Number
+        | FormatPreset::Percentage
+        | FormatPreset::Multiple
+        | FormatPreset::BasisPoints => decimals,
+    };
+    let (scale_exp10, _) = preset_scale_and_suffix(Some(preset));
+    if scale_exp10 == 0 && val.abs() >= 0.5 {
+        return false;
+    }
+    Decimal15::from_f64(val).is_none_or(|dec| {
+        dec.round_scaled(
+            scale_exp10,
+            i64::from(effective_decimals),
+            DecimalRoundingMode::HalfAway,
+        )
+        .is_none()
+    })
+}
+
 pub(crate) fn format_accounting_number_detailed(
     val: f64,
     format: Option<FormatPreset>,
@@ -113,17 +157,7 @@ pub(crate) fn format_accounting_number_detailed(
         },
     };
 
-    let (scale_exp10, suffix) = match format {
-        Some(FormatPreset::Percentage) => (2, "%"),
-        Some(FormatPreset::Multiple) => (0, "x"),
-        Some(FormatPreset::BasisPoints) => (0, " bps"),
-        Some(FormatPreset::Currency)
-        | Some(FormatPreset::Number)
-        | Some(FormatPreset::Integer)
-        | Some(FormatPreset::Text)
-        | Some(FormatPreset::Date)
-        | None => (0, ""),
-    };
+    let (scale_exp10, suffix) = preset_scale_and_suffix(format);
 
     let (int_digits, mut frac_digits) = round_scaled_decimal(val, scale_exp10, dec_u32);
     if auto_trim_zero_tenths && frac_digits == "0" {
@@ -521,5 +555,78 @@ mod tests {
             format_cell_value_with_unit(&CellValue::Empty, None, None, None, Some("M")),
             ""
         );
+    }
+
+    #[test]
+    fn test_rounds_to_zero_under_preset_boundaries() {
+        assert!(rounds_to_zero_under_preset(
+            0.0,
+            FormatPreset::BasisPoints,
+            0
+        ));
+        assert!(rounds_to_zero_under_preset(
+            -0.0,
+            FormatPreset::BasisPoints,
+            0
+        ));
+        assert!(rounds_to_zero_under_preset(
+            0.005506,
+            FormatPreset::BasisPoints,
+            0
+        ));
+        assert!(rounds_to_zero_under_preset(
+            -0.4999,
+            FormatPreset::BasisPoints,
+            0
+        ));
+        assert!(!rounds_to_zero_under_preset(
+            0.499_999_999_999_999_94,
+            FormatPreset::BasisPoints,
+            0
+        ));
+        assert!(!rounds_to_zero_under_preset(
+            0.5,
+            FormatPreset::BasisPoints,
+            0
+        ));
+        assert!(!rounds_to_zero_under_preset(
+            -0.5,
+            FormatPreset::BasisPoints,
+            0
+        ));
+        assert!(rounds_to_zero_under_preset(
+            0.0499,
+            FormatPreset::BasisPoints,
+            1
+        ));
+        assert!(!rounds_to_zero_under_preset(
+            0.05,
+            FormatPreset::BasisPoints,
+            1
+        ));
+        assert!(rounds_to_zero_under_preset(
+            0.0004,
+            FormatPreset::Percentage,
+            1
+        ));
+        assert!(!rounds_to_zero_under_preset(
+            0.0005,
+            FormatPreset::Percentage,
+            1
+        ));
+        assert!(rounds_to_zero_under_preset(0.49, FormatPreset::Integer, 2));
+        assert!(!rounds_to_zero_under_preset(0.5, FormatPreset::Integer, 2));
+        assert!(!rounds_to_zero_under_preset(0.0, FormatPreset::Date, 0));
+        assert!(!rounds_to_zero_under_preset(0.0, FormatPreset::Text, 0));
+        assert!(!rounds_to_zero_under_preset(
+            f64::NAN,
+            FormatPreset::BasisPoints,
+            0
+        ));
+        assert!(!rounds_to_zero_under_preset(
+            f64::INFINITY,
+            FormatPreset::BasisPoints,
+            0
+        ));
     }
 }

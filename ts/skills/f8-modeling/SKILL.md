@@ -45,6 +45,7 @@ CLI (`f8` or `npx f8`):
 - Monomorphic branches & omitted functions: 3-arg `IF(cond, t, f)` with `Boolean` condition; branch arms (`IF`, `CHOOSE`, `IFERROR`, `XLOOKUP`) must share one scalar type (`NA()` unifies with any type). Volatile/spill functions and `ISBLANK`, `COUNTA`, `IFS`, `SWITCH`, `IFNA`, `ISNA`, `DAYS`, `*IFS` (`SUMIFS`..`MAXIFS`), `IPMT`, `PPMT`, `CUMIPMT`, `CUMPRINC`, `EFFECT`, `NOMINAL` are omitted (`references/functions.md` has composition patterns).
 - Dates & lookups: `DATE(yyyy, m, d)` requires 4-digit years (`1900..=9999`) with no rollover (use `EDATE`/`EOMONTH`); `XLOOKUP`/`XMATCH` omit wildcard `match_mode = 2`.
 - Reference lowering: Dynamic selectors (`@col`, `@row`, `prev`, `next`) work in 0D overrides as well as 1D rules and emit relative Excel references; static `Table["r", "c"]` emits `$B$5` (`references/syntax-and-grid.md`).
+- Format scaling: `"percentage"` scales stored decimals by `100x` (`0.05` -> `"5.0%"`), whereas `"basis_points"` is unscaled to match Excel (`55` -> `"55 bps"`; storing `0.0055` renders `"0 bps"` and triggers `BASIS_POINTS_ROUNDED_ZERO` in `compiled.check()`).
 
 ## Reference Index
 

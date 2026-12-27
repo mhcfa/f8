@@ -149,7 +149,7 @@ impl RecomputedModel {
     }
 
     /// Runs a bounded health-check triage combining immutable base layout/AST diagnostics with
-    /// overlay runtime error evaluation.
+    /// overlay runtime error and value-format diagnostics.
     ///
     /// # Errors
     /// Returns [`InspectionError::TableNotFound`] if any table in `options.input_tables` does not exist.
@@ -158,7 +158,7 @@ impl RecomputedModel {
     }
 
     /// Queries structured diagnostic records combining immutable base layout/AST diagnostics with
-    /// overlay runtime error evaluation.
+    /// overlay runtime error and value-format diagnostics.
     ///
     /// # Errors
     /// Returns [`InspectionError::SheetNotFound`] if any sheet in `filter.sheets` does not exist,

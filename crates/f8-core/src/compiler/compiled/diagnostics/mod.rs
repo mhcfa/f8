@@ -14,9 +14,13 @@ use crate::compiler::compiled::CompiledModel;
 use crate::compiler::compiled::error::InspectionError;
 use crate::compiler::eval::ValueLookup;
 use crate::compiler::ir::id::CellId;
+use crate::compiler::lowering::address::format_sheet_address;
+use crate::expr::ast::format_number_literal;
+use crate::model::format::FormatPreset;
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 use crate::model::table::{ColumnSpec, RowSpec};
-use crate::value::ExcelError;
+use crate::value::format::rounds_to_zero_under_preset;
+use crate::value::{CellValue, ExcelError};
 
 pub(crate) use error_trace::{errors_with, has_errors_with, strict_check_failure_summary};
 pub(crate) use formula::unreferenced_inputs;
@@ -24,6 +28,10 @@ pub use formula::{FORMULA_COMPLEXITY_MAX_REFS, FORMULA_COMPLEXITY_MAX_UTF16};
 
 /// Maximum number of affected target strings included per [`CheckItem`].
 pub const MAX_CHECK_TARGETS: usize = 5;
+
+/// Minimum absolute magnitude required before `BASIS_POINTS_ROUNDED_ZERO` fires,
+/// ignoring exact zero and IEEE-754 floating-point cancellation noise.
+const BASIS_POINTS_ZERO_NOISE_EPS: f64 = 1e-9;
 
 /// Canonical diagnostic rule codes emitted by `CompiledModel::diagnostics` and `check`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -42,12 +50,13 @@ pub enum DiagnosticCode {
     DeadVectorExpr,
     FormulaComplexity,
     VectorLiteralOverride,
+    BasisPointsRoundedZero,
     UnreferencedInput,
 }
 
 impl DiagnosticCode {
     /// All diagnostic codes in canonical discriminant order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::RuntimeError,
         Self::PrintLowScale,
         Self::PrintPageOverflow,
@@ -61,6 +70,7 @@ impl DiagnosticCode {
         Self::DeadVectorExpr,
         Self::FormulaComplexity,
         Self::VectorLiteralOverride,
+        Self::BasisPointsRoundedZero,
         Self::UnreferencedInput,
     ];
 
@@ -81,6 +91,7 @@ impl DiagnosticCode {
             Self::DeadVectorExpr => "DEAD_VECTOR_EXPR",
             Self::FormulaComplexity => "FORMULA_COMPLEXITY",
             Self::VectorLiteralOverride => "VECTOR_LITERAL_OVERRIDE",
+            Self::BasisPointsRoundedZero => "BASIS_POINTS_ROUNDED_ZERO",
             Self::UnreferencedInput => "UNREFERENCED_INPUT",
         }
     }
@@ -102,6 +113,7 @@ impl DiagnosticCode {
             | Self::DeadVectorExpr
             | Self::FormulaComplexity
             | Self::VectorLiteralOverride
+            | Self::BasisPointsRoundedZero
             | Self::UnreferencedInput => false,
         }
     }
@@ -121,6 +133,7 @@ impl DiagnosticCode {
             Self::DeadVectorExpr => "DiagnosticCode::DeadVectorExpr",
             Self::FormulaComplexity => "DiagnosticCode::FormulaComplexity",
             Self::VectorLiteralOverride => "DiagnosticCode::VectorLiteralOverride",
+            Self::BasisPointsRoundedZero => "DiagnosticCode::BasisPointsRoundedZero",
             Self::UnreferencedInput => "DiagnosticCode::UnreferencedInput",
         }
     }
@@ -772,6 +785,94 @@ pub(super) fn validate_table_allowlist<'a>(
     Ok(Some(allowed))
 }
 
+fn collect_basis_points_rounded_zero_diagnostics(
+    model: &CompiledModel,
+    values: ValueLookup<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let default_bps_decimals = model
+        .theme
+        .number_formats
+        .default_decimals(FormatPreset::BasisPoints)
+        .unwrap_or(0);
+
+    for sheet_spec in &model.manifest.sheets {
+        let sheet_id = SheetId::from(sheet_spec.name.as_str());
+        for table_id in sheet_spec.table_ids() {
+            let Some(table_spec) = model.tables.get(table_id) else {
+                continue;
+            };
+            for row in &table_spec.rows {
+                let RowSpec::Data(data_row) = row else {
+                    continue;
+                };
+                for col in &table_spec.columns {
+                    let ColumnSpec::Data(data_col) = col else {
+                        continue;
+                    };
+                    let cell_id = CellId::new(
+                        table_spec.id.clone(),
+                        data_row.id.clone(),
+                        data_col.id.clone(),
+                    );
+                    let Some(cell_node) = model.grid.get(&cell_id) else {
+                        continue;
+                    };
+                    if cell_node.format != Some(FormatPreset::BasisPoints) {
+                        continue;
+                    }
+                    let Some(val) = values.get(&cell_id) else {
+                        continue;
+                    };
+                    let CellValue::Number(n) = *val else {
+                        continue;
+                    };
+                    if !n.is_finite() || n.abs() <= BASIS_POINTS_ZERO_NOISE_EPS {
+                        continue;
+                    }
+                    let effective_decimals = cell_node.decimals.unwrap_or(default_bps_decimals);
+                    if !rounds_to_zero_under_preset(
+                        n,
+                        FormatPreset::BasisPoints,
+                        effective_decimals,
+                    ) {
+                        continue;
+                    }
+
+                    let raw_val = format_number_literal(n);
+                    let formatted = model.format_value(
+                        val,
+                        Some(FormatPreset::BasisPoints),
+                        Some(effective_decimals),
+                        None,
+                    );
+                    let physical_address = model
+                        .layout_map
+                        .get_cell(&cell_id)
+                        .map(|coord| format_sheet_address(&coord.sheet, &coord.a1))
+                        .unwrap_or_default();
+
+                    out.push(Diagnostic {
+                        code: DiagnosticCode::BasisPointsRoundedZero,
+                        severity: DiagnosticSeverity::Warning,
+                        origin: None,
+                        excel_error: None,
+                        is_explicit_na: None,
+                        sheet: Some(sheet_id.clone()),
+                        table: Some(table_spec.id.clone()),
+                        coordinate: Some(cell_id),
+                        physical_address: Some(physical_address),
+                        root_causes: Vec::new(),
+                        message: format!(
+                            "Value {raw_val} rounds to \"{formatted}\" under unscaled basis_points format (decimals={effective_decimals}); store basis points directly, increase decimals, or use format=\"percentage\""
+                        ),
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn collect_all_diagnostics(
     model: &CompiledModel,
     values: ValueLookup<'_>,
@@ -791,7 +892,10 @@ fn collect_all_diagnostics(
     // 3. Formula, DAG, and table-spec diagnostics (immutable base AST/table specs)
     formula::collect_formula_diagnostics(model, &order, &mut diagnostics);
 
-    // 4. Opt-in unreferenced inputs
+    // 4. Value-format diagnostics (active runtime values vs. resolved FormatPreset/decimals)
+    collect_basis_points_rounded_zero_diagnostics(model, values, &mut diagnostics);
+
+    // 5. Opt-in unreferenced inputs
     if let Some(input_table_set) = input_tables
         && !input_table_set.is_empty()
     {
@@ -1108,6 +1212,7 @@ fn collect_group_targets(
             | DiagnosticCode::IferrorZeroInDistribution
             | DiagnosticCode::FormulaComplexity
             | DiagnosticCode::VectorLiteralOverride
+            | DiagnosticCode::BasisPointsRoundedZero
             | DiagnosticCode::UnreferencedInput,
             DiagnosticSeverity::Error | DiagnosticSeverity::Warning,
         ) => {
@@ -1151,7 +1256,8 @@ fn build_next_action(
         | DiagnosticCode::IferrorZeroInDistribution
         | DiagnosticCode::DeadVectorExpr
         | DiagnosticCode::FormulaComplexity
-        | DiagnosticCode::VectorLiteralOverride => NextAction::Diagnostics {
+        | DiagnosticCode::VectorLiteralOverride
+        | DiagnosticCode::BasisPointsRoundedZero => NextAction::Diagnostics {
             codes: vec![code],
             severity: None,
             roots_only: false,

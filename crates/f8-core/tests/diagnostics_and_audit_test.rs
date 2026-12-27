@@ -3477,3 +3477,371 @@ fn test_formula_complexity_includes_leading_equals_and_syntactic_refs_wording() 
         diags[2].message
     );
 }
+
+#[test]
+fn test_basis_points_rounded_zero_boundaries_decimals_and_noise() {
+    let mut tbl = TableSpec::new("BpsAudit", "Basis Points Audit");
+    tbl.columns = vec![
+        ColumnSpec::descriptor("item", "Metric"),
+        ColumnSpec::new("bps")
+            .with_header("Spread")
+            .with_format(Some(FormatPreset::BasisPoints)),
+        ColumnSpec::new("pct")
+            .with_header("Rate")
+            .with_format(Some(FormatPreset::Percentage)),
+    ];
+    tbl.rows = vec![
+        // Should warn at default decimals=0
+        RowSpec::new("pos_dec")
+            .with_cell("item", "Credit spread decimal")
+            .with_cell("bps", 0.005506)
+            .with_cell("pct", 0.005506),
+        RowSpec::new("neg_dec")
+            .with_cell("item", "Negative decimal")
+            .with_cell("bps", -0.018)
+            .with_cell("pct", -0.018),
+        RowSpec::new("below_half_pos")
+            .with_cell("item", "Below half +")
+            .with_cell("bps", 0.4999)
+            .with_cell("pct", 0.01),
+        RowSpec::new("below_half_neg")
+            .with_cell("item", "Below half -")
+            .with_cell("bps", -0.4999)
+            .with_cell("pct", 0.01),
+        RowSpec::new("unscaled_formula")
+            .with_cell("item", "Unscaled diff")
+            .with_cell("bps", CellInput::formula("0.055 - 0.0495"))
+            .with_cell("pct", 0.0055),
+        // Should NOT warn at decimals=0
+        RowSpec::new("exact_half_pos")
+            .with_cell("item", "Exact half +")
+            .with_cell("bps", 0.5)
+            .with_cell("pct", 0.01),
+        RowSpec::new("exact_half_neg")
+            .with_cell("item", "Exact half -")
+            .with_cell("bps", -0.5)
+            .with_cell("pct", 0.01),
+        RowSpec::new("sig15_half")
+            .with_cell("item", "15-sig-digit half")
+            .with_cell("bps", 0.499_999_999_999_999_94)
+            .with_cell("pct", 0.01),
+        RowSpec::new("exact_zero")
+            .with_cell("item", "Exact zero")
+            .with_cell("bps", 0.0)
+            .with_cell("pct", 0.0),
+        RowSpec::new("fp_noise")
+            .with_cell("item", "Float cancellation dust")
+            .with_cell("bps", CellInput::formula("(0.1 + 0.2 - 0.3) * 10000"))
+            .with_cell("pct", 0.0),
+        RowSpec::new("eps_floor")
+            .with_cell("item", "At eps floor")
+            .with_cell("bps", 1e-9)
+            .with_cell("pct", 0.0),
+        RowSpec::new("scaled_formula")
+            .with_cell("item", "Properly scaled")
+            .with_cell("bps", CellInput::formula("(0.055 - 0.0495) * 10000"))
+            .with_cell("pct", 0.0055),
+        RowSpec::new("empty_cell")
+            .with_cell("item", "Empty")
+            .with_cell("bps", CellInput::Literal(ValueLiteral::Null))
+            .with_cell("pct", CellInput::Literal(ValueLiteral::Null)),
+        // Explicit decimals=1
+        RowSpec::new("dec1_warn_small")
+            .with_decimals(Some(1))
+            .with_cell("item", "Dec1 warn 0.005506")
+            .with_cell("bps", 0.005506)
+            .with_cell("pct", 0.005506),
+        RowSpec::new("dec1_warn_edge")
+            .with_decimals(Some(1))
+            .with_cell("item", "Dec1 warn 0.0499")
+            .with_cell("bps", 0.0499)
+            .with_cell("pct", 0.01),
+        RowSpec::new("dec1_clean_edge")
+            .with_decimals(Some(1))
+            .with_cell("item", "Dec1 clean 0.05")
+            .with_cell("bps", 0.05)
+            .with_cell("pct", 0.01),
+        RowSpec::new("dec1_clean_quarter")
+            .with_decimals(Some(1))
+            .with_cell("item", "Dec1 clean 0.25")
+            .with_cell("bps", 0.25)
+            .with_cell("pct", 0.01),
+        // Explicit decimals=2
+        RowSpec::new("dec2_warn")
+            .with_decimals(Some(2))
+            .with_cell("item", "Dec2 warn 0.004")
+            .with_cell("bps", 0.004)
+            .with_cell("pct", 0.004),
+        RowSpec::new("dec2_clean")
+            .with_decimals(Some(2))
+            .with_cell("item", "Dec2 clean 0.005506")
+            .with_cell("bps", 0.005506)
+            .with_cell("pct", 0.005506),
+    ];
+
+    let manifest = simple_manifest("BpsAuditModel", "Main", &["BpsAudit"]);
+    let compiled = Compiler::compile(&manifest, &[tbl]).unwrap();
+
+    // Never an error: has_errors() is false and strict emission succeeds
+    assert!(!compiled.has_errors());
+    assert!(
+        compiled
+            .emit_workbook(&EmissionOptions {
+                strict: true,
+                ..Default::default()
+            })
+            .is_ok()
+    );
+
+    // 15-sig-digit boundary formats as "1 bps", matching diagnostic exclusion
+    assert_eq!(
+        compiled
+            .cell_formatted(
+                &TableId::from("BpsAudit"),
+                &RowId::from("sig15_half"),
+                &ColId::from("bps"),
+            )
+            .unwrap(),
+        "1 bps"
+    );
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::BasisPointsRoundedZero]),
+            ..Default::default()
+        })
+        .unwrap();
+    let coords: Vec<CellId> = diags
+        .iter()
+        .map(|d| d.coordinate.clone().unwrap())
+        .collect();
+    assert_eq!(
+        coords,
+        vec![
+            CellId::new("BpsAudit", "pos_dec", "bps"),
+            CellId::new("BpsAudit", "neg_dec", "bps"),
+            CellId::new("BpsAudit", "below_half_pos", "bps"),
+            CellId::new("BpsAudit", "below_half_neg", "bps"),
+            CellId::new("BpsAudit", "unscaled_formula", "bps"),
+            CellId::new("BpsAudit", "dec1_warn_small", "bps"),
+            CellId::new("BpsAudit", "dec1_warn_edge", "bps"),
+            CellId::new("BpsAudit", "dec2_warn", "bps"),
+        ]
+    );
+    assert!(diags.iter().all(|d| {
+        d.severity == DiagnosticSeverity::Warning
+            && d.origin.is_none()
+            && d.sheet == Some(SheetId::from("Main"))
+            && d.table == Some(TableId::from("BpsAudit"))
+            && d.physical_address.as_deref().is_some_and(|a| !a.is_empty())
+    }));
+    assert_eq!(
+        diags[0].message,
+        "Value 0.005506 rounds to \"0 bps\" under unscaled basis_points format (decimals=0); store basis points directly, increase decimals, or use format=\"percentage\""
+    );
+    assert_eq!(
+        diags[5].message,
+        "Value 0.005506 rounds to \"0.0 bps\" under unscaled basis_points format (decimals=1); store basis points directly, increase decimals, or use format=\"percentage\""
+    );
+    assert_eq!(
+        diags[7].message,
+        "Value 0.004 rounds to \"0.00 bps\" under unscaled basis_points format (decimals=2); store basis points directly, increase decimals, or use format=\"percentage\""
+    );
+
+    // CheckReport bounds targets at 5 with truncated_count = 3 and NextAction::Diagnostics
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    assert_eq!(report.status, CheckStatus::Warnings);
+    assert_eq!(report.error_count, 0);
+    assert_eq!(report.warning_count, 8);
+    assert_eq!(report.items.len(), 1);
+    let item = &report.items[0];
+    assert_eq!(item.code, DiagnosticCode::BasisPointsRoundedZero);
+    assert_eq!(item.severity, DiagnosticSeverity::Warning);
+    assert_eq!(item.count, 8);
+    assert_eq!(item.root_count, None);
+    assert_eq!(item.affected_targets.len(), 5);
+    assert_eq!(item.truncated_count, 3);
+    assert_eq!(
+        item.next_action,
+        NextAction::Diagnostics {
+            codes: vec![DiagnosticCode::BasisPointsRoundedZero],
+            severity: None,
+            roots_only: false,
+            sheets: Vec::new(),
+            tables: Vec::new(),
+        }
+    );
+
+    let md_py = report.to_markdown(ActionSyntax::Python);
+    assert!(md_py.contains("`BASIS_POINTS_ROUNDED_ZERO` x8:"));
+    assert!(md_py.contains("(+3 more)"));
+    assert!(md_py.contains(r#"model.diagnostics(codes=["BASIS_POINTS_ROUNDED_ZERO"])"#));
+
+    let summary = compiled.summary();
+    assert_eq!(summary.warning_count, 8);
+    assert_eq!(
+        summary
+            .diagnostics_by_code
+            .get(&DiagnosticCode::BasisPointsRoundedZero),
+        Some(&8)
+    );
+
+    // Non-layout diagnostic: excluded from to_markdown("layout") ## Diagnostics
+    assert!(!DiagnosticCode::BasisPointsRoundedZero.is_layout());
+    let layout_md = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Layout,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(layout_md.contains("Warnings: 8"));
+    assert!(!layout_md.contains("BASIS_POINTS_ROUNDED_ZERO"));
+
+    // Custom theme basis_points_decimals=1 is honored when cell decimals is None
+    let mut theme = f8_core::model::Theme::corporate_navy();
+    theme.number_formats.defaults.basis_points_decimals = 1;
+    let mut theme_tbl = TableSpec::new("ThemeBps", "Theme Bps");
+    theme_tbl.columns = vec![
+        ColumnSpec::new("v")
+            .with_header("Spread")
+            .with_format(Some(FormatPreset::BasisPoints)),
+    ];
+    theme_tbl.rows = vec![
+        RowSpec::new("ok").with_cell("v", 0.25),
+        RowSpec::new("warn").with_cell("v", 0.01),
+    ];
+    let theme_manifest = ProjectManifest {
+        model_name: "ThemeBpsModel".to_string(),
+        theme: ThemeSpec::Custom(Box::new(theme)),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: SheetLayoutSpec::Auto,
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("ThemeBps")]),
+        }],
+    };
+    let theme_compiled = Compiler::compile(&theme_manifest, &[theme_tbl]).unwrap();
+    let theme_diags = theme_compiled
+        .diagnostics(&DiagnosticFilter::default())
+        .unwrap();
+    assert_eq!(theme_diags.len(), 1);
+    assert_eq!(
+        theme_diags[0].coordinate,
+        Some(CellId::new("ThemeBps", "warn", "v"))
+    );
+    assert!(theme_diags[0].message.contains("decimals=1"));
+    assert!(theme_diags[0].message.contains("\"0.0 bps\""));
+}
+
+#[test]
+fn test_basis_points_rounded_zero_recompute_overlay_and_error_cells() {
+    let mut tbl = TableSpec::new("Spreads", "Spreads");
+    tbl.columns = vec![
+        ColumnSpec::new("rate_a")
+            .with_header("Rate A")
+            .with_format(Some(FormatPreset::Percentage)),
+        ColumnSpec::new("rate_b")
+            .with_header("Rate B")
+            .with_format(Some(FormatPreset::Percentage)),
+        ColumnSpec::new("bps_diff")
+            .with_header("Diff (bps)")
+            .with_format(Some(FormatPreset::BasisPoints)),
+    ];
+    tbl.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("rate_a", 0.055)
+            .with_cell("rate_b", 0.0495)
+            .with_cell(
+                "bps_diff",
+                CellInput::formula(r#"Spreads["r1", "rate_a"] - Spreads["r1", "rate_b"]"#),
+            ),
+        RowSpec::new("r2")
+            .with_cell("rate_a", 0.0)
+            .with_cell("rate_b", 0.0)
+            .with_cell("bps_diff", 55.0),
+        RowSpec::new("r_err")
+            .with_cell("rate_a", 0.0)
+            .with_cell("rate_b", 0.0)
+            .with_cell("bps_diff", CellInput::formula("1 / 0")),
+    ];
+
+    let manifest = simple_manifest("RecomputeBps", "Main", &["Spreads"]);
+    let compiled = Arc::new(Compiler::compile(&manifest, &[tbl]).unwrap());
+
+    // Base model: r1.bps_diff = 0.0055 warns; r2.bps_diff = 55.0 is clean; r_err is RUNTIME_ERROR only
+    let base_bps = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::BasisPointsRoundedZero]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(base_bps.len(), 1);
+    assert_eq!(
+        base_bps[0].coordinate,
+        Some(CellId::new("Spreads", "r1", "bps_diff"))
+    );
+
+    // Recompute: make r1 diff exact 0.0 (clears warning) and pin r2.bps_diff to 0.018 (adds warning)
+    let mut overrides = IndexMap::new();
+    overrides.insert(
+        CellId::new("Spreads", "r1", "rate_a"),
+        ValueLiteral::Number(0.0495),
+    );
+    overrides.insert(
+        CellId::new("Spreads", "r2", "bps_diff"),
+        ValueLiteral::Number(0.018),
+    );
+    let recomp = compiled.recompute(&overrides).unwrap();
+
+    let recomp_bps = recomp
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::BasisPointsRoundedZero]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(recomp_bps.len(), 1);
+    assert_eq!(
+        recomp_bps[0].coordinate,
+        Some(CellId::new("Spreads", "r2", "bps_diff"))
+    );
+
+    // Pin r_err to 0.01 and r2 back to 55.0: runtime error clears, only r_err warns as bps-rounded-zero
+    let mut overrides2 = IndexMap::new();
+    overrides2.insert(
+        CellId::new("Spreads", "r2", "bps_diff"),
+        ValueLiteral::Number(55.0),
+    );
+    overrides2.insert(
+        CellId::new("Spreads", "r_err", "bps_diff"),
+        ValueLiteral::Number(0.01),
+    );
+    let recomp2 = recomp.recompute(&overrides2).unwrap();
+    assert!(!recomp2.has_errors());
+    let report2 = recomp2.check(&CheckOptions::default()).unwrap();
+    assert_eq!(report2.status, CheckStatus::Warnings);
+    assert_eq!(report2.error_count, 0);
+    assert_eq!(report2.warning_count, 1);
+    assert_eq!(
+        report2.items[0].code,
+        DiagnosticCode::BasisPointsRoundedZero
+    );
+    assert_eq!(
+        report2.items[0].affected_targets,
+        vec![r#"Spreads["r_err", "bps_diff"]"#.to_string()]
+    );
+
+    // Base CompiledModel remains immutable
+    assert_eq!(
+        compiled
+            .diagnostics(&DiagnosticFilter {
+                codes: Some(vec![DiagnosticCode::BasisPointsRoundedZero]),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+        1
+    );
+}

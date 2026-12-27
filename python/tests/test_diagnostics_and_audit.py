@@ -576,3 +576,74 @@ def test_inc3_scenario_7_targeted_static_diagnostics_recompute_and_parity() -> N
         " | cols: measure B..C(2c)\n"
     )
     assert compiled.to_markdown("layout") == expected_layout_md
+
+
+def test_basis_points_rounded_zero_diagnostic_and_recompute() -> None:
+    model = Model("BpsWarningModel")
+    sheet = model.add_sheet("Curve")
+    tbl = sheet.add_table("Spreads", "Credit Spreads")
+    tbl.add_column("item", role="descriptor", header="Metric")
+    tbl.add_column("val", header="Spread", format="basis_points")
+    tbl.add_row("ok_bps", cells={"item": "Scaled", "val": 55.0})
+    tbl.add_row("decimal_input", cells={"item": "Unscaled decimal", "val": 0.005506})
+    tbl.add_row(
+        "decimal_formula",
+        cells={"item": "Unscaled diff", "val": {"expr": "0.055 - 0.0495"}},
+    )
+    tbl.add_row("dec1_clean", decimals=1, cells={"item": "Quarter bp", "val": 0.25})
+    tbl.add_row("dec1_warn", decimals=1, cells={"item": "Sub-tenth bp", "val": 0.005506})
+    tbl.add_row(
+        "fp_noise",
+        cells={"item": "Float dust", "val": {"expr": "(0.1 + 0.2 - 0.3) * 10000"}},
+    )
+    tbl.add_row("exact_zero", cells={"item": "Zero", "val": 0.0})
+
+    compiled = model.compile()
+    assert not compiled.has_errors()
+    assert compiled.emit_workbook({"strict": True})[:2] == b"PK"
+
+    report = compiled.check()
+    assert report.status == "warnings"
+    assert report.error_count == 0
+    assert report.warning_count == 3
+    assert len(report.items) == 1
+    assert report.items[0]["code"] == "BASIS_POINTS_ROUNDED_ZERO"
+    assert report.items[0]["severity"] == "warning"
+    assert report.items[0]["count"] == 3
+    assert report.items[0]["affected_targets"] == [
+        'Spreads["decimal_input", "val"]',
+        'Spreads["decimal_formula", "val"]',
+        'Spreads["dec1_warn", "val"]',
+    ]
+    assert 'model.diagnostics(codes=["BASIS_POINTS_ROUNDED_ZERO"])' in report.to_markdown()
+
+    summary = compiled.summary()
+    assert summary["warning_count"] == 3
+    assert summary["diagnostics_by_code"] == {"BASIS_POINTS_ROUNDED_ZERO": 3}
+
+    diags = compiled.diagnostics(codes=["BASIS_POINTS_ROUNDED_ZERO"])
+    assert len(diags) == 3
+    assert 'rounds to "0 bps"' in diags[0]["message"]
+    assert "increase decimals" in diags[0]["message"]
+    assert 'rounds to "0.0 bps"' in diags[2]["message"]
+
+    # Recompute clears warnings when fixed to bps scale and flags newly unscaled overrides
+    recomp = compiled.recompute(
+        {
+            ("Spreads", "decimal_input", "val"): 55.06,
+            ("Spreads", "decimal_formula", "val"): 55.0,
+            ("Spreads", "dec1_warn", "val"): 55.1,
+            ("Spreads", "ok_bps", "val"): 0.018,
+        }
+    )
+    assert not recomp.has_errors()
+    recomp_report = recomp.check()
+    assert recomp_report.status == "warnings"
+    assert recomp_report.warning_count == 1
+    assert recomp_report.items[0]["code"] == "BASIS_POINTS_ROUNDED_ZERO"
+    assert recomp_report.items[0]["affected_targets"] == ['Spreads["ok_bps", "val"]']
+
+    recomp_clean = recomp.recompute({("Spreads", "ok_bps", "val"): 180.0})
+    assert recomp_clean.check().status == "clean"
+    assert recomp_clean.check().warning_count == 0
+    assert compiled.check().warning_count == 3
