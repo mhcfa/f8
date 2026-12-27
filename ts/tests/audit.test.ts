@@ -1709,4 +1709,40 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
       badDefaultsAuditor.formatted("r1", "c1", { unit: "M" })
     ).toThrow(SpecificationError)
   })
+
+  it("formats basis_points unscaled to match Excel number masks", () => {
+    const model = new Model({ name: "BpsUnscaled" })
+    const sheet = model.addSheet("Curve")
+    const tbl = sheet.addTable("SpreadTable", "Spreads")
+    tbl.addColumn("item", { role: "descriptor", header: "Metric" })
+    tbl.addColumn("val", { header: "Spread", format: "basis_points" })
+    tbl.addRow("pos", { cells: { item: "2s10s", val: 85 } })
+    tbl.addRow("neg", { cells: { item: "5s30s", val: -25 } })
+    tbl.addRow("dec", { decimals: 1, cells: { item: "OAS", val: 187.5 } })
+    tbl.addRow("small", { cells: { item: "Tiny", val: 0.0085 } })
+
+    const compiled = model.compile()
+    try {
+      const auditor = compiled.table("SpreadTable")
+      const recomputed = compiled.recompute({
+        'SpreadTable["pos", "val"]': 1250,
+      })
+      try {
+        expect(compiled.formatted("SpreadTable", "pos", "val")).toBe("85 bps")
+        expect(auditor.formatted("pos", "val")).toBe("85 bps")
+        expect(recomputed.formatted("SpreadTable", "pos", "val")).toBe(
+          "1,250 bps"
+        )
+        expect(compiled.formatted("SpreadTable", "neg", "val")).toBe("(25 bps)")
+        expect(compiled.formatted("SpreadTable", "dec", "val")).toBe(
+          "187.5 bps"
+        )
+        expect(compiled.formatted("SpreadTable", "small", "val")).toBe("0 bps")
+      } finally {
+        recomputed.dispose()
+      }
+    } finally {
+      compiled.dispose()
+    }
+  })
 })

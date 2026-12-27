@@ -108,17 +108,17 @@ sheet.setBands([
 
 ### Format Presets (`FormatPreset`)
 
-| Preset           | Default `decimals` | Supports `decimals` | Supports `currency` | In-memory sample (`+` / `-` / `0`)                 | Notes                                                         |
-| :--------------- | :----------------- | :------------------ | :------------------ | :------------------------------------------------- | :------------------------------------------------------------ |
-| `"currency"`     | `0`                | `0..=14`            | Yes (default `usd`) | `"$1,250"` / `"($1,250)"` / `"$0"`                 | Excel: zero displays `-`                                      |
-| `"number"`       | `0`                | `0..=14`            | No                  | `"1,250"` / `"(1,250)"` / `"0"`                    | Excel: zero displays `-`                                      |
-| `"percentage"`   | `1`                | `0..=14`            | No                  | `"15.0%"` / `"(15.0%)"` / `"0.0%"`                 | Excel: zero displays `-`                                      |
-| `"multiple"`     | `1`                | `0..=14`            | No                  | `"12.5x"` / `"(12.5x)"` / `"0.0x"`                 | Excel: zero displays `-`                                      |
-| `"basis_points"` | `0`                | `0..=14`            | No                  | `0.015` -> `"150 bps"` / `"(150 bps)"` / `"0 bps"` | In-memory scales `10,000x`; Excel: unscaled, zero `-`         |
-| `"integer"`      | `null`             | No                  | No                  | `"2024"` / `"(2024)"` / `"0"`                      | Excel: zero displays `-`                                      |
-| `"date"`         | `null`             | No                  | No                  | `45657` -> `"2024-12-31"`                          | Expects Excel serial (Excel: `yyyy-mm-dd`)                    |
-| `"text"`         | `null`             | No                  | No                  | `"Sample"`                                         | Excel: text mask                                              |
-| `null` (default) | `null`             | In-memory only      | No                  | `"1,250"` / `"(12.5)"` / `"0"`                     | In-memory: 1 dec (trims `.0`) or `decimals`; Excel: `General` |
+| Preset           | Default `decimals` | Supports `decimals` | Supports `currency` | In-memory sample (`+` / `-` / `0`)               | Notes                                                         |
+| :--------------- | :----------------- | :------------------ | :------------------ | :----------------------------------------------- | :------------------------------------------------------------ |
+| `"currency"`     | `0`                | `0..=14`            | Yes (default `usd`) | `"$1,250"` / `"($1,250)"` / `"$0"`               | Excel: zero displays `-`                                      |
+| `"number"`       | `0`                | `0..=14`            | No                  | `"1,250"` / `"(1,250)"` / `"0"`                  | Excel: zero displays `-`                                      |
+| `"percentage"`   | `1`                | `0..=14`            | No                  | `"15.0%"` / `"(15.0%)"` / `"0.0%"`               | Excel: zero displays `-`                                      |
+| `"multiple"`     | `1`                | `0..=14`            | No                  | `"12.5x"` / `"(12.5x)"` / `"0.0x"`               | Excel: zero displays `-`                                      |
+| `"basis_points"` | `0`                | `0..=14`            | No                  | `150` -> `"150 bps"` / `"(150 bps)"` / `"0 bps"` | Unscaled (store bps directly); Excel: zero displays `-`       |
+| `"integer"`      | `null`             | No                  | No                  | `"2024"` / `"(2024)"` / `"0"`                    | Excel: zero displays `-`                                      |
+| `"date"`         | `null`             | No                  | No                  | `45657` -> `"2024-12-31"`                        | Expects Excel serial (Excel: `yyyy-mm-dd`)                    |
+| `"text"`         | `null`             | No                  | No                  | `"Sample"`                                       | Excel: text mask                                              |
+| `null` (default) | `null`             | In-memory only      | No                  | `"1,250"` / `"(12.5)"` / `"0"`                   | In-memory: 1 dec (trims `.0`) or `decimals`; Excel: `General` |
 
 ### Semantic Styles (`SemanticStyle`)
 

@@ -106,15 +106,36 @@ fn test_format_multiple_and_bps_presets() {
         "(1.2x)"
     );
 
-    let bps = CellValue::Number(0.0075);
+    let bps = CellValue::Number(75.0);
     assert_eq!(
         format_cell_value(&bps, Some(FormatPreset::BasisPoints), Some(0), None),
         "75 bps"
     );
-    let bps_neg = CellValue::Number(-0.0025);
+    let bps_neg = CellValue::Number(-25.0);
     assert_eq!(
         format_cell_value(&bps_neg, Some(FormatPreset::BasisPoints), Some(0), None),
         "(25 bps)"
+    );
+    let bps_large = CellValue::Number(1250.5);
+    assert_eq!(
+        format_cell_value(&bps_large, Some(FormatPreset::BasisPoints), Some(1), None),
+        "1,250.5 bps"
+    );
+    let bps_zero = CellValue::Number(0.0);
+    assert_eq!(
+        format_cell_value(&bps_zero, Some(FormatPreset::BasisPoints), Some(0), None),
+        "0 bps"
+    );
+    // Unscaled semantics: decimal rate 0.0085 rounds to 0 bps rather than scaling 10,000x
+    let bps_unscaled_dec = CellValue::Number(0.0085);
+    assert_eq!(
+        format_cell_value(
+            &bps_unscaled_dec,
+            Some(FormatPreset::BasisPoints),
+            Some(0),
+            None
+        ),
+        "0 bps"
     );
 }
 
@@ -158,8 +179,16 @@ fn test_format_accounting_number_half_away_from_zero_and_auto_decimals() {
         "0.29%"
     );
     assert_eq!(
-        format_accounting_number(0.00015, Some(FormatPreset::BasisPoints), Some(0), None),
+        format_accounting_number(1.5, Some(FormatPreset::BasisPoints), Some(0), None),
         "2 bps"
+    );
+    assert_eq!(
+        format_accounting_number(-1.5, Some(FormatPreset::BasisPoints), Some(0), None),
+        "(2 bps)"
+    );
+    assert_eq!(
+        format_accounting_number(1.25, Some(FormatPreset::BasisPoints), Some(1), None),
+        "1.3 bps"
     );
     assert_eq!(
         format_accounting_number(9.95, Some(FormatPreset::Number), Some(1), None),

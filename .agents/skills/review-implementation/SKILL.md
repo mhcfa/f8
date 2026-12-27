@@ -17,7 +17,7 @@ description: >-
 - Severity & verdicts:
   - `Blocker` (blocks approval): Soundness defect, hard-rule breach (`AGENTS.md`), contract/phase invariant breach, unmet or untested acceptance criterion, scope creep, or verification gate failure.
   - `Minor` (non-blocking): Hygiene, memory, or style issue with no correctness impact.
-  - `Flag` (non-blocking): Architectural trade-off, ambiguity, or docs impact requiring Lead Orchestrator or user decision.
+  - `Flag` (non-blocking): Architectural trade-off or ambiguity requiring Lead Orchestrator or user decision.
   - Verdicts: `Changes required` (any `Blocker`), `Approve with flags` (no `Blocker`, 1+ `Flag`), or `Approve` (no `Blocker`, no `Flag`).
 
 ## Review steps
@@ -37,18 +37,11 @@ description: >-
 
 Audit every changed file against `AGENTS.md` (single source of truth for rules) and classify findings as follows:
 
-- [ ] `AGENTS.md` `Hard rules` (`Blocker`): Suppressions, shims, origin-only fixes, error/panic hygiene, placeholders/debug macros/glob imports, exhaustive enum matching, draft-spec custody.
-- [ ] `AGENTS.md` `Core principles` (`Blocker` unless split below): Single source of truth, clean boundaries, canonical contracts & IR, behavioral symmetry, pure data flow, deterministic output, typed semantics.
-  - Bool toggles (`Blocker` in public or IR signatures, `Minor` in private helpers).
-  - Consistent conventions (`Blocker` in public API/CLI signatures, `Minor` internally).
-  - Minimal surface (`Minor`).
-- [ ] `AGENTS.md` `Code standards` for touched languages:
-  - Rust: Panic-free paths & `thiserror` propagation (`Blocker`); concrete internal signatures, borrowed slices/`Cow`, import order (`Minor`).
-  - Python / PyO3: Strict typing, exception hygiene, `_core.pyi`/`py.typed` parity, GIL release & buffer protocols (`Blocker`); immutability & no mutable defaults (`Minor`).
-  - TypeScript & React: Type & lint hygiene, `zod` boundary validation, regenerated artifacts (`Blocker`); React 19 `ref`, `cva`/`cn`, semantic tokens (`Minor`).
+- [ ] `AGENTS.md` `Hard rules` (`Blocker`): Suppressions, shims, origin-only fixes, error/panic hygiene, placeholders/debug macros/glob imports, exhaustive enum matching.
+- [ ] `AGENTS.md` `Core principles` (`Blocker` or `Minor`): `Blocker` for soundness, boundary, source-of-truth, contract/IR, or public-API violations; `Minor` for internal naming, private helpers, or minimal-surface hygiene.
+- [ ] `AGENTS.md` `Code standards` for touched languages (`Blocker` or `Minor`): `Blocker` for safety, typing, boundary-validation, determinism, or FFI/stub parity defects; `Minor` for internal signatures or style conventions.
 - [ ] Repository invariants (`Blocker`): Domain invariants in `docs/architecture.md` and `references/repo-checks.md` (when present).
 - [ ] Structural fit (`Flag`): Change conforms to the request or spec but relies on awkward adapters, parallel state, or cross-layer seams; name the deeper structural mismatch for Lead Orchestrator or user consideration.
-- [ ] Reference docs impact (`Flag`): Change alters architecture, schemas, DSL, or public behavior; name the section of `docs/architecture.md` or packaged skills/templates to update in the fold step.
 
 ## Report template
 

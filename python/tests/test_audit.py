@@ -1389,3 +1389,30 @@ def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals()
             "currency",
             format_defaults=bad_defaults,
         )
+
+
+def test_basis_points_formats_unscaled() -> None:
+    import f8._core as core
+
+    model = Model("BpsUnscaled")
+    sheet = model.add_sheet("Curve")
+    tbl = sheet.add_table("SpreadTable", "Spreads")
+    tbl.add_column("item", role="descriptor", header="Metric")
+    tbl.add_column("val", header="Spread", format="basis_points")
+    tbl.add_row("pos", cells={"item": "2s10s", "val": 85.0})
+    tbl.add_row("neg", cells={"item": "5s30s", "val": -25.0})
+    tbl.add_row("dec", decimals=1, cells={"item": "OAS", "val": 187.5})
+    tbl.add_row("small", cells={"item": "Tiny", "val": 0.0085})
+
+    compiled = model.compile()
+    auditor = compiled.table("SpreadTable")
+    recomputed = compiled.recompute({("SpreadTable", "pos", "val"): 1250.0})
+
+    assert compiled.formatted("SpreadTable", "pos", "val") == "85 bps"
+    assert auditor.formatted("pos", "val") == "85 bps"
+    assert recomputed.formatted("SpreadTable", "pos", "val") == "1,250 bps"
+    assert compiled.formatted("SpreadTable", "neg", "val") == "(25 bps)"
+    assert compiled.formatted("SpreadTable", "dec", "val") == "187.5 bps"
+    assert compiled.formatted("SpreadTable", "small", "val") == "0 bps"
+    assert core.format_cell_value({"Number": 85.0}, "basis_points", decimals=0) == "85 bps"
+    assert core.format_cell_value({"Number": 0.0085}, "basis_points", decimals=0) == "0 bps"

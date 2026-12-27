@@ -2152,7 +2152,7 @@ fn test_scenario_20_uniform_trailing_alignment_space_openxml_emission() {
                 .with_cell("num", 500.0)
                 .with_cell("pct", 0.25)
                 .with_cell("mult", 8.5)
-                .with_cell("bps", 0.005)
+                .with_cell("bps", 50.0)
                 .with_cell("int_col", 2025.0)
                 .with_cell("dt", 45657.0)
                 .with_cell("txt", "Audited")
@@ -3935,4 +3935,131 @@ fn test_tvm_quintet_native_unprefixed_openxml_emission() {
             "expected native formula tag `{expected}` in worksheet XML: {xml}"
         );
     }
+}
+
+#[test]
+fn test_basis_points_unscaled_parity_across_memory_layout_and_xlsx() {
+    use f8_core::model::format::FormatPreset;
+    use f8_core::model::id::{ColId, RowId};
+    use f8_core::model::theme::ThemeSpec;
+
+    let mut table = TableSpec::new("TreasuryCurve", "Treasury Curve");
+    table.columns.push(ColumnSpec::descriptor("item", "Metric"));
+    table.columns.push(
+        ColumnSpec::new("spread")
+            .with_header("Spread")
+            .with_format(Some(FormatPreset::BasisPoints)),
+    );
+    table.rows.push(
+        RowSpec::new("r_pos")
+            .with_cell("item", "2s10s")
+            .with_cell("spread", 250.0),
+    );
+    table.rows.push(
+        RowSpec::new("r_neg")
+            .with_cell("item", "5s30s")
+            .with_cell("spread", -25.0),
+    );
+    table.rows.push(
+        RowSpec::new("r_dec")
+            .with_decimals(Some(1))
+            .with_cell("item", "OAS")
+            .with_cell("spread", 187.5),
+    );
+    table.rows.push(
+        RowSpec::new("r_formula")
+            .with_cell("item", "Derived")
+            .with_cell("spread", CellInput::formula("(0.0535 - 0.045) * 10000")),
+    );
+    table.rows.push(
+        RowSpec::new("r_zero")
+            .with_cell("item", "Flat")
+            .with_cell("spread", 0.0),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "BpsParityModel".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "Curve".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("TreasuryCurve")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    let tid = TableId::from("TreasuryCurve");
+    let spread = ColId::from("spread");
+
+    // 1. In-memory formatting matches unscaled Excel display values
+    assert_eq!(
+        compiled
+            .cell_formatted(&tid, &RowId::from("r_pos"), &spread)
+            .unwrap(),
+        "250 bps"
+    );
+    assert_eq!(
+        compiled
+            .cell_formatted(&tid, &RowId::from("r_neg"), &spread)
+            .unwrap(),
+        "(25 bps)"
+    );
+    assert_eq!(
+        compiled
+            .cell_formatted(&tid, &RowId::from("r_dec"), &spread)
+            .unwrap(),
+        "187.5 bps"
+    );
+    assert_eq!(
+        compiled
+            .cell_formatted(&tid, &RowId::from("r_formula"), &spread)
+            .unwrap(),
+        "85 bps"
+    );
+    assert_eq!(
+        compiled
+            .cell_formatted(&tid, &RowId::from("r_zero"), &spread)
+            .unwrap(),
+        "0 bps"
+    );
+
+    // 2. Pass 5 column sizing uses unscaled width ("187.5 bps" + 1 pad = 10 <= min_col_width 12.0;
+    //    previously 250.0 formatted as "2,500,000 bps" and inflated width to 14.0)
+    let sheet_layout = compiled
+        .layout_map
+        .get_sheet(&SheetId::from("Curve"))
+        .unwrap();
+    let spread_col = compiled
+        .layout_map
+        .get_cell(&CellId::new("TreasuryCurve", "r_pos", "spread"))
+        .unwrap()
+        .col;
+    assert_eq!(sheet_layout.col_widths.get(&spread_col), Some(&12.0));
+
+    // 3. Emitted .xlsx writes unscaled numeric values under unscaled bps masks
+    let buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let styles_xml = read_zip_entry(&buf, "xl/styles.xml");
+    let sheet_xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    assert!(
+        styles_xml.contains("#,##0&quot; bps&quot;_);(#,##0&quot; bps&quot;);&quot;-&quot;_);@_)")
+    );
+    assert!(
+        styles_xml
+            .contains("#,##0.0&quot; bps&quot;_);(#,##0.0&quot; bps&quot;);&quot;-&quot;_);@_)")
+    );
+    assert!(sheet_xml.contains("<v>250.0</v>"));
+    assert!(sheet_xml.contains("<v>-25.0</v>"));
+    assert!(sheet_xml.contains("<v>187.5</v>"));
+    let formula_prefix = "<f>(0.0535-0.045)*10000</f><v>";
+    let formula_start = sheet_xml
+        .find(formula_prefix)
+        .unwrap_or_else(|| panic!("expected formula tag `{formula_prefix}` in {sheet_xml}"))
+        + formula_prefix.len();
+    let formula_end = sheet_xml[formula_start..].find("</v>").unwrap() + formula_start;
+    let formula_cached: f64 = sheet_xml[formula_start..formula_end].parse().unwrap();
+    assert!((formula_cached - 85.0).abs() < 1e-11);
 }
