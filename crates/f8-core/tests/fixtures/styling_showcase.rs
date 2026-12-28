@@ -846,7 +846,7 @@ pub fn build_styling_showcase_model() -> (ProjectManifest, Vec<TableSpec>) {
                 }),
             )
             .cell_str("eval_type", "f64 Numeric Literal")
-            .cell_str("style_rule", "Font Color: Input Blue (#0000FF)")
+            .cell_str("style_rule", "Font Color: Input Blue (#0F40FF)")
             .cell_str("notes", "Direct numeric input entered by financial modeler")
             .build(),
         RowBuilder::line_item("formula_black", "Calculated Formula Result")
@@ -876,7 +876,10 @@ pub fn build_styling_showcase_model() -> (ProjectManifest, Vec<TableSpec>) {
                 }),
             )
             .cell_str("eval_type", "f64 Percentage Literal")
-            .cell_str("style_rule", "Fill: Yellow (#FEF3C7), Font: Amber (#92400E)")
+            .cell_str(
+                "style_rule",
+                "Fill: Yellow (#FEF3C7), Font: Input Blue (#0F40FF) / Black (#000000)",
+            )
             .cell_str("notes", "Critical benchmark metric exceeding target threshold")
             .build(),
         RowBuilder::line_item("commented_item", "Cell With Audit Note Comment")

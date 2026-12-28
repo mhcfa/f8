@@ -17,6 +17,9 @@ fn test_scenario_1_builtin_theme_catalog_resolution() {
     assert_eq!(theme.typography.subtitle_size, 9.0);
     assert!(theme.typography.title_size > theme.typography.data_size);
     assert!(theme.typography.section_header_underline);
+    assert_eq!(theme.palette.table_title_fill, "#0B1F36");
+    assert_eq!(theme.palette.total_border_color, "#0B1F36");
+    assert_eq!(theme.palette.input_text, "#0F40FF");
     assert_eq!(theme.palette.section_header_fill, "none");
     assert_eq!(theme.palette.table_subtitle_text, "#525252");
     assert_eq!(theme.palette.super_header_fill, "#E5E5E5");
