@@ -73,6 +73,7 @@ Cell methods (`value`, `num`, `formatted`, `inspect_cell`, `precedents_of`, `dep
   - `DEAD_VECTOR_EXPR`: A 100%-overridden `row.expr` or `col.expr`, a `row.expr` on a 0-measure table, or a `descriptor`-column `col.expr` discarded in Pass 2.
   - `FORMULA_COMPLEXITY`: Formula exceeds `20` syntactic AST references or `500` lowered UTF-16 code units (including leading `=`).
   - `VECTOR_LITERAL_OVERRIDE`: Non-null 0D literal strictly between inherited vector-rule cells on an active `row.expr` or `col.expr` axis (boundary 0D formula overrides do not bracket adjacent literals).
+  - `FORMULA_HARDCODED_LITERAL`: Formula contains a numeric literal outside `{0, 1, 2, -1, -2}` (and `-0.0`) that is not a direct signed numeric literal at an exempt discrete API slot (`ROUND`/`ROUNDUP`/`ROUNDDOWN` `num_digits`, `PMT`/`PV`/`FV`/`NPER`/`RATE` `type`, `IRR`/`XIRR`/`RATE` `guess`, `YEARFRAC` `basis`, `XLOOKUP`/`XMATCH` `match_mode`/`search_mode`, `INDEX` `row_num`/`col_num`, `DATE` `year`/`month`/`day`, `PERCENTILE.INC` `k`); compound expressions inside exempt slots are still scanned (non-blocking warning, omitted from `to_markdown("layout")`).
 - Value & format:
   - `BASIS_POINTS_ROUNDED_ZERO`: Finite numeric cell formatted as `"basis_points"` has `|v| > 1e-9` yet rounds to zero at its resolved `decimals` (rendering `"0 bps"` / `"0.0 bps"`), evaluated against active values on both `CompiledModel` and `RecomputedModel`.
 - Opt-in:

@@ -13,6 +13,7 @@ use crate::compiler::ir::id::CellId;
 use crate::compiler::lowering::address::format_sheet_address;
 use crate::expr::ast::{
     BinaryOp, CallArg, ColSelector, Expr, Literal, RowSelector, TableRef, UnaryOp,
+    format_number_literal,
 };
 use crate::model::format::SemanticStyle;
 use crate::model::id::{ColId, SheetId, TableId};
@@ -45,6 +46,7 @@ pub(super) fn collect_formula_diagnostics(
     collect_dead_vector_expr_diagnostics(model, out);
     collect_formula_complexity_diagnostics(model, out);
     collect_vector_literal_override_diagnostics(model, out);
+    collect_formula_hardcoded_literal_diagnostics(model, out);
 }
 
 // ---------------------------------------------------------------------------
@@ -1377,6 +1379,169 @@ fn collect_vector_literal_override_diagnostics(model: &CompiledModel, out: &mut 
                         "Hardcoded literal overrides interior {axis} vector formula rule"
                     ),
                 });
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FORMULA_HARDCODED_LITERAL
+// ---------------------------------------------------------------------------
+
+fn extract_signed_number_literal(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Literal(lit) => match lit {
+            Literal::Number(n) => Some(*n),
+            Literal::String(_) | Literal::Boolean(_) => None,
+        },
+        Expr::Unary { op, expr: inner } => match op {
+            UnaryOp::Neg => extract_signed_number_literal(inner).map(|n| -n),
+        },
+        Expr::Reference(_) | Expr::Binary { .. } | Expr::FunctionCall { .. } => None,
+    }
+}
+
+fn is_exempt_numeric_literal(n: f64) -> bool {
+    n == 0.0 || n == 1.0 || n == 2.0 || n == -1.0 || n == -2.0
+}
+
+fn is_exempt_api_literal_slot(fn_name: &str, arg_idx: usize) -> bool {
+    let upper = if fn_name.bytes().any(|b| b.is_ascii_lowercase()) {
+        std::borrow::Cow::Owned(fn_name.to_ascii_uppercase())
+    } else {
+        std::borrow::Cow::Borrowed(fn_name)
+    };
+    match upper.as_ref() {
+        "ROUND" | "ROUNDUP" | "ROUNDDOWN" => arg_idx == 1,
+        "PMT" | "PV" | "FV" | "NPER" => arg_idx == 4,
+        "RATE" => arg_idx == 4 || arg_idx == 5,
+        "IRR" => arg_idx == 1,
+        "XIRR" => arg_idx == 2,
+        "YEARFRAC" => arg_idx == 2,
+        "XLOOKUP" => arg_idx == 4 || arg_idx == 5,
+        "XMATCH" => arg_idx == 2 || arg_idx == 3,
+        "INDEX" => arg_idx == 1 || arg_idx == 2,
+        "DATE" => arg_idx <= 2,
+        "PERCENTILE.INC" => arg_idx == 1,
+        _ => false,
+    }
+}
+
+fn scan_hardcoded_numeric_literals(expr: &Expr, flagged: &mut IndexSet<String>) {
+    match expr {
+        Expr::Literal(lit) => match lit {
+            Literal::Number(n) => {
+                if !is_exempt_numeric_literal(*n) {
+                    flagged.insert(format_number_literal(*n));
+                }
+            }
+            Literal::String(_) | Literal::Boolean(_) => {}
+        },
+        Expr::Reference(_) => {}
+        Expr::Unary { op, expr: inner } => match op {
+            UnaryOp::Neg => {
+                if let Some(signed_val) = extract_signed_number_literal(expr) {
+                    if !is_exempt_numeric_literal(signed_val) {
+                        flagged.insert(format_number_literal(signed_val));
+                    }
+                } else {
+                    scan_hardcoded_numeric_literals(inner, flagged);
+                }
+            }
+        },
+        Expr::Binary { op, left, right } => match op {
+            BinaryOp::Pow
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Eq
+            | BinaryOp::NotEq
+            | BinaryOp::Lt
+            | BinaryOp::Lte
+            | BinaryOp::Gt
+            | BinaryOp::Gte => {
+                scan_hardcoded_numeric_literals(left, flagged);
+                scan_hardcoded_numeric_literals(right, flagged);
+            }
+        },
+        Expr::FunctionCall { name, args } => {
+            for (idx, arg) in args.iter().enumerate() {
+                match arg {
+                    CallArg::Omitted => {}
+                    CallArg::Expr(arg_expr) => {
+                        if extract_signed_number_literal(arg_expr).is_some()
+                            && is_exempt_api_literal_slot(name, idx)
+                        {
+                            continue;
+                        }
+                        scan_hardcoded_numeric_literals(arg_expr, flagged);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_formula_hardcoded_literal_diagnostics(model: &CompiledModel, out: &mut Vec<Diagnostic>) {
+    for sheet_spec in &model.manifest.sheets {
+        let sheet_id = SheetId::from(sheet_spec.name.as_str());
+        for table_id in sheet_spec.table_ids() {
+            let Some(table_spec) = model.tables.get(table_id) else {
+                continue;
+            };
+            for row in &table_spec.rows {
+                let data_row = match row {
+                    RowSpec::Data(data_row) => data_row,
+                    RowSpec::SectionHeader(_) | RowSpec::Gutter => continue,
+                };
+                for col in &table_spec.columns {
+                    let data_col = match col {
+                        ColumnSpec::Data(data_col) => data_col,
+                        ColumnSpec::Gutter => continue,
+                    };
+                    let cell_id = CellId::new(
+                        table_spec.id.clone(),
+                        data_row.id.clone(),
+                        data_col.id.clone(),
+                    );
+                    let Some(cell_node) = model.grid.get(&cell_id) else {
+                        continue;
+                    };
+                    let expr = match &cell_node.payload {
+                        CellPayload::Formula(expr) => expr,
+                        CellPayload::Literal(_) => continue,
+                    };
+
+                    let mut flagged = IndexSet::new();
+                    scan_hardcoded_numeric_literals(expr, &mut flagged);
+                    if flagged.is_empty() {
+                        continue;
+                    }
+
+                    let literals = flagged.into_iter().collect::<Vec<_>>().join(", ");
+                    let physical_address = model
+                        .layout_map
+                        .get_cell(&cell_id)
+                        .map(|coord| format_sheet_address(&coord.sheet, &coord.a1))
+                        .unwrap_or_default();
+
+                    out.push(Diagnostic {
+                        code: DiagnosticCode::FormulaHardcodedLiteral,
+                        severity: DiagnosticSeverity::Warning,
+                        origin: None,
+                        excel_error: None,
+                        is_explicit_na: None,
+                        sheet: Some(sheet_id.clone()),
+                        table: Some(table_spec.id.clone()),
+                        coordinate: Some(cell_id),
+                        physical_address: Some(physical_address),
+                        root_causes: Vec::new(),
+                        message: format!(
+                            "Formula contains hardcoded numeric literal(s): {literals}; move constants or assumptions into labeled cells and reference them"
+                        ),
+                    });
+                }
             }
         }
     }

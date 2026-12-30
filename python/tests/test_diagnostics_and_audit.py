@@ -580,6 +580,17 @@ def test_inc3_scenario_7_targeted_static_diagnostics_recompute_and_parity() -> N
 
 def test_basis_points_rounded_zero_diagnostic_and_recompute() -> None:
     model = Model("BpsWarningModel")
+    assump = model.add_sheet("Assumptions")
+    rates = assump.add_table("Rates", "Rate Inputs")
+    rates.add_column("item", role="descriptor", header="Input")
+    rates.add_column("v", header="Value")
+    rates.add_row("r_hi", cells={"item": "High rate", "v": 0.055})
+    rates.add_row("r_lo", cells={"item": "Low rate", "v": 0.0495})
+    rates.add_row("p1", cells={"item": "Point one", "v": 0.1})
+    rates.add_row("p2", cells={"item": "Point two", "v": 0.2})
+    rates.add_row("p3", cells={"item": "Point three", "v": 0.3})
+    rates.add_row("bps_scale", cells={"item": "Bps scale", "v": 10_000.0})
+
     sheet = model.add_sheet("Curve")
     tbl = sheet.add_table("Spreads", "Credit Spreads")
     tbl.add_column("item", role="descriptor", header="Metric")
@@ -588,13 +599,22 @@ def test_basis_points_rounded_zero_diagnostic_and_recompute() -> None:
     tbl.add_row("decimal_input", cells={"item": "Unscaled decimal", "val": 0.005506})
     tbl.add_row(
         "decimal_formula",
-        cells={"item": "Unscaled diff", "val": {"expr": "0.055 - 0.0495"}},
+        cells={
+            "item": "Unscaled diff",
+            "val": {"expr": 'Rates["r_hi", "v"] - Rates["r_lo", "v"]'},
+        },
     )
     tbl.add_row("dec1_clean", decimals=1, cells={"item": "Quarter bp", "val": 0.25})
     tbl.add_row("dec1_warn", decimals=1, cells={"item": "Sub-tenth bp", "val": 0.005506})
     tbl.add_row(
         "fp_noise",
-        cells={"item": "Float dust", "val": {"expr": "(0.1 + 0.2 - 0.3) * 10000"}},
+        cells={
+            "item": "Float dust",
+            "val": {
+                "expr": '(Rates["p1", "v"] + Rates["p2", "v"] - Rates["p3", "v"])'
+                ' * Rates["bps_scale", "v"]'
+            },
+        },
     )
     tbl.add_row("exact_zero", cells={"item": "Zero", "val": 0.0})
 
@@ -647,3 +667,172 @@ def test_basis_points_rounded_zero_diagnostic_and_recompute() -> None:
     assert recomp_clean.check().status == "clean"
     assert recomp_clean.check().warning_count == 0
     assert compiled.check().warning_count == 3
+
+
+def test_formula_hardcoded_literal_cross_stack_parity() -> None:
+    code: DiagnosticCode = "FORMULA_HARDCODED_LITERAL"
+
+    # 1. Exempt math, exempt API slots, literal cells, and string/boolean literals emit 0 warnings
+    clean_model = Model("CleanHardcodedPy")
+    clean_sheet = clean_model.add_sheet("Main")
+    inp = clean_sheet.add_table("Inputs", "Inputs")
+    inp.add_column("v", header="V")
+    inp.add_column("c2", header="C2")
+    inp.add_column("c3", header="C3")
+    inp.add_row("x", cells={"v": 100.0, "c2": 10.0, "c3": 100.0})
+    inp.add_row("y", cells={"v": 50.0, "c2": 20.0, "c3": 200.0})
+    inp.add_row("z", cells={"v": 1.96, "c2": 30.0, "c3": 300.0})
+    inp.add_row("g", cells={"v": 0.05, "c2": 0.0, "c3": 0.0})
+    inp.add_row("n", cells={"v": 10.0, "c2": 0.0, "c3": 0.0})
+    inp.add_row("pv", cells={"v": -1000.0, "c2": 0.0, "c3": 0.0})
+    inp.add_row("pmt", cells={"v": 120.0, "c2": 0.0, "c3": 0.0})
+    inp.add_row("k", cells={"v": 20.0, "c2": 0.0, "c3": 0.0})
+    inp.add_row("cond", cells={"v": True, "c2": 0.0, "c3": 0.0})
+    inp.add_row("d1", cells={"v": Cell(expr="DATE(2024, 1, 1)"), "c2": 0.0, "c3": 0.0})
+    inp.add_row("d2", cells={"v": Cell(expr="DATE(2025, 12, 31)"), "c2": 0.0, "c3": 0.0})
+
+    ok = clean_sheet.add_table("CleanFormulas", "Clean Formulas")
+    ok.add_column("v", header="V")
+    ok.add_row("one_plus_g", cells={"v": Cell(expr='1 + Inputs["g", "v"]')})
+    ok.add_row("midpoint", cells={"v": Cell(expr='(Inputs["x", "v"] + Inputs["y", "v"]) / 2')})
+    ok.add_row("sqrt_pow", cells={"v": Cell(expr='Inputs["x", "v"] ^ (1 / 2)')})
+    ok.add_row("inv_sq", cells={"v": Cell(expr='Inputs["y", "v"] ^ -2')})
+    ok.add_row("double_neg_one", cells={"v": Cell(expr="--1")})
+    ok.add_row("neg_zero", cells={"v": Cell(expr='Inputs["x", "v"] + -0.0')})
+    ok.add_row("round_pos", cells={"v": Cell(expr='ROUND(Inputs["x", "v"], 3)')})
+    ok.add_row("round_neg", cells={"v": Cell(expr='ROUND(Inputs["x", "v"], -3)')})
+    ok.add_row(
+        "pmt_omit",
+        cells={"v": Cell(expr='PMT(Inputs["g", "v"], Inputs["n", "v"], Inputs["pv", "v"], _, 1)')},
+    )
+    ok.add_row(
+        "rate_omit_guess",
+        cells={
+            "v": Cell(
+                expr='RATE(Inputs["n", "v"], Inputs["pmt", "v"], Inputs["pv", "v"], _, _, 0.05)'
+            )
+        },
+    )
+    ok.add_row(
+        "yearfrac_basis3",
+        cells={"v": Cell(expr='YEARFRAC(Inputs["d1", "v"], Inputs["d2", "v"], 3)')},
+    )
+    ok.add_row(
+        "xlookup_omit",
+        cells={
+            "v": Cell(
+                expr=(
+                    'XLOOKUP(Inputs["k", "v"], Inputs["x".."z", "c2"],'
+                    ' Inputs["x".."z", "c3"], _, -1)'
+                )
+            )
+        },
+    )
+    ok.add_row("index_3", cells={"v": Cell(expr='INDEX(Inputs["x".."z", "c3"], 3)')})
+    ok.add_row("pct_75", cells={"v": Cell(expr='PERCENTILE.INC(Inputs["x".."z", "c3"], 0.75)')})
+    ok.add_row("eomonth_0", cells={"v": Cell(expr='EOMONTH(Inputs["d1", "v"], 0)')})
+    ok.add_row("edate_1", cells={"v": Cell(expr='EDATE(Inputs["d1", "v"], 1)')})
+    ok.add_row("str_lit", cells={"v": Cell(expr='IF(Inputs["cond", "v"], "NM", "N/A")')})
+    ok.add_row("bool_lit", cells={"v": Cell(expr='NORM.S.DIST(Inputs["z", "v"], TRUE)')})
+
+    clean_compiled = clean_model.compile()
+    assert clean_compiled.check().status == "clean"
+    assert clean_compiled.diagnostics(codes=[code]) == []
+
+    # 2. Flagged constants, assumptions, unary negatives, dedup, nested exempt-slot subexpressions,
+    #    multi-table check() grouping, summary(), layout omission, strict emission, and recompute()
+    warn_model = Model("FlaggedHardcodedPy")
+    warn_sheet = warn_model.add_sheet("Main")
+
+    t1 = warn_sheet.add_table("T1", "Constants & Assumptions")
+    t1.add_column("v", header="V")
+    t1.add_row("x", cells={"v": 100.0})
+    t1.add_row("y", cells={"v": 50.0})
+    t1.add_row("rev", cells={"v": 600_000.0})
+    t1.add_row("d", cells={"v": Cell(expr="DATE(2025, 1, 15)")})
+    t1.add_row("unit_conv", cells={"v": Cell(expr='T1["x", @col] * 2.47105')})
+    t1.add_row("unary_neg", cells={"v": Cell(expr='T1["x", @col] * -0.21')})
+    t1.add_row(
+        "dedup_tax",
+        cells={"v": Cell(expr='T1["x", @col] * 0.21 + T1["y", @col] * 0.21')},
+    )
+    t1.add_row("half_assump", cells={"v": Cell(expr='T1["x", @col] * 0.5')})
+
+    t2 = warn_sheet.add_table("T2", "Nested & Non-Exempt Slots")
+    t2.add_column("v", header="V")
+    t2.add_row("date_nested", cells={"v": Cell(expr='DATE(YEAR(T1["d", @col]) + 5, 12, 31)')})
+    t2.add_row(
+        "index_nested",
+        cells={"v": Cell(expr='INDEX(T1["x".."rev", @col], IF(T1["rev", @col] > 500000, 1, 2))')},
+    )
+    t2.add_row("round_nested", cells={"v": Cell(expr='ROUND(T1["x", @col] * 1.05, 3)')})
+    t2.add_row("edate_12", cells={"v": Cell(expr='EDATE(T1["d", @col], 12)')})
+    t2.add_row("norm_inv", cells={"v": Cell(expr="NORM.S.INV(0.95)")})
+
+    compiled = warn_model.compile()
+    assert not compiled.has_errors()
+    assert compiled.emit_workbook({"strict": True})[:2] == b"PK"
+
+    diags = compiled.diagnostics(codes=[code])
+    assert [(d["table"], d["coordinate"]["row"] if d["coordinate"] else None) for d in diags] == [
+        ("T1", "unit_conv"),
+        ("T1", "unary_neg"),
+        ("T1", "dedup_tax"),
+        ("T1", "half_assump"),
+        ("T2", "date_nested"),
+        ("T2", "index_nested"),
+        ("T2", "round_nested"),
+        ("T2", "edate_12"),
+        ("T2", "norm_inv"),
+    ]
+    assert "2.47105" in diags[0]["message"]
+    assert ": -0.21;" in diags[1]["message"]
+    assert ": 0.21;" in diags[2]["message"]
+    assert ": 0.5;" in diags[3]["message"]
+    assert ": 5;" in diags[4]["message"]
+    assert ": 500000;" in diags[5]["message"]
+    assert ": 1.05;" in diags[6]["message"]
+    assert ": 12;" in diags[7]["message"]
+    assert ": 0.95;" in diags[8]["message"]
+
+    report = compiled.check()
+    assert report.status == "warnings"
+    assert report.error_count == 0
+    assert report.warning_count == 9
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert item["code"] == code
+    assert item["severity"] == "warning"
+    assert item["count"] == 9
+    assert item["root_count"] is None
+    assert item["truncated_count"] == 4
+    assert item["affected_targets"] == [
+        'T1["unit_conv", "v"]',
+        'T1["unary_neg", "v"]',
+        'T1["dedup_tax", "v"]',
+        'T2["date_nested", "v"]',
+        'T2["index_nested", "v"]',
+    ]
+    assert item["next_action"] == {
+        "kind": "diagnostics",
+        "codes": [code],
+        "severity": None,
+        "roots_only": False,
+        "sheets": [],
+        "tables": [],
+    }
+    assert 'model.diagnostics(codes=["FORMULA_HARDCODED_LITERAL"])' in report.to_markdown()
+    assert "(+4 more)" in report.to_markdown()
+
+    summary = compiled.summary()
+    assert summary["warning_count"] == 9
+    assert summary["diagnostics_by_code"] == {code: 9}
+
+    layout_md = compiled.to_markdown("layout")
+    assert "| Errors: 0 | Warnings: 9\n" in layout_md
+    assert "FORMULA_HARDCODED_LITERAL" not in layout_md
+
+    recomp = compiled.recompute({("T1", "x", "v"): 250.0})
+    assert not recomp.has_errors()
+    assert recomp.check() == report
+    assert recomp.diagnostics(codes=[code]) == diags

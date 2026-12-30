@@ -50,13 +50,14 @@ pub enum DiagnosticCode {
     DeadVectorExpr,
     FormulaComplexity,
     VectorLiteralOverride,
+    FormulaHardcodedLiteral,
     BasisPointsRoundedZero,
     UnreferencedInput,
 }
 
 impl DiagnosticCode {
     /// All diagnostic codes in canonical discriminant order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::RuntimeError,
         Self::PrintLowScale,
         Self::PrintPageOverflow,
@@ -70,6 +71,7 @@ impl DiagnosticCode {
         Self::DeadVectorExpr,
         Self::FormulaComplexity,
         Self::VectorLiteralOverride,
+        Self::FormulaHardcodedLiteral,
         Self::BasisPointsRoundedZero,
         Self::UnreferencedInput,
     ];
@@ -91,6 +93,7 @@ impl DiagnosticCode {
             Self::DeadVectorExpr => "DEAD_VECTOR_EXPR",
             Self::FormulaComplexity => "FORMULA_COMPLEXITY",
             Self::VectorLiteralOverride => "VECTOR_LITERAL_OVERRIDE",
+            Self::FormulaHardcodedLiteral => "FORMULA_HARDCODED_LITERAL",
             Self::BasisPointsRoundedZero => "BASIS_POINTS_ROUNDED_ZERO",
             Self::UnreferencedInput => "UNREFERENCED_INPUT",
         }
@@ -113,6 +116,7 @@ impl DiagnosticCode {
             | Self::DeadVectorExpr
             | Self::FormulaComplexity
             | Self::VectorLiteralOverride
+            | Self::FormulaHardcodedLiteral
             | Self::BasisPointsRoundedZero
             | Self::UnreferencedInput => false,
         }
@@ -133,6 +137,7 @@ impl DiagnosticCode {
             Self::DeadVectorExpr => "DiagnosticCode::DeadVectorExpr",
             Self::FormulaComplexity => "DiagnosticCode::FormulaComplexity",
             Self::VectorLiteralOverride => "DiagnosticCode::VectorLiteralOverride",
+            Self::FormulaHardcodedLiteral => "DiagnosticCode::FormulaHardcodedLiteral",
             Self::BasisPointsRoundedZero => "DiagnosticCode::BasisPointsRoundedZero",
             Self::UnreferencedInput => "DiagnosticCode::UnreferencedInput",
         }
@@ -1212,6 +1217,7 @@ fn collect_group_targets(
             | DiagnosticCode::IferrorZeroInDistribution
             | DiagnosticCode::FormulaComplexity
             | DiagnosticCode::VectorLiteralOverride
+            | DiagnosticCode::FormulaHardcodedLiteral
             | DiagnosticCode::BasisPointsRoundedZero
             | DiagnosticCode::UnreferencedInput,
             DiagnosticSeverity::Error | DiagnosticSeverity::Warning,
@@ -1257,6 +1263,7 @@ fn build_next_action(
         | DiagnosticCode::DeadVectorExpr
         | DiagnosticCode::FormulaComplexity
         | DiagnosticCode::VectorLiteralOverride
+        | DiagnosticCode::FormulaHardcodedLiteral
         | DiagnosticCode::BasisPointsRoundedZero => NextAction::Diagnostics {
             codes: vec![code],
             severity: None,
