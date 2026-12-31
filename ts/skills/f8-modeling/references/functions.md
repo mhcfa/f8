@@ -4,21 +4,40 @@ Authoritative call, typing, empty-cell, and `_` omission rules, runtime Excel er
 
 ## 1. Call, Typing, Empty, Omission (`_`), and Error Rules
 
-- Parity & exclusions: IEEE 754 `f64` (`-0.0 -> 0.0`, non-finite overflow -> `#NUM!`). Excludes volatile functions (`NOW`, `TODAY`, `RAND`, `OFFSET`, `INDIRECT`), dynamic-array spilling, implicit intersection, and wildcards.
-- Compile-time validation (`F8Error` at `compile()`, checking static type/shape/role across both active and untaken lazy branches in `IF`, `IFERROR`, `CHOOSE`, `XLOOKUP`; empty checks run on evaluated paths):
-  - Strict typing: Arithmetic and numeric params require `Number`; logical conditions (`IF`, `NOT`, `AND`, `OR`) and `NORM.S.DIST` `cumulative` require `Boolean`; relational ops (`=`, `<>`, `<`, `<=`, `>`, `>=`) require matching non-empty types (`Number`, ASCII case-insensitive `Text`, or `Boolean`). No implicit coercions; root formulas cannot evaluate to empty.
-  - Role & empty policy: Numeric/statistical/financial aggregations (`SUM`, `AVERAGE`, `MIN`, `MAX`, `MEDIAN`, `STDEV.S`, `PERCENTILE.INC`, `COUNT`, `SUMPRODUCT`, `NPV`, `IRR`, `XNPV`, `XIRR`) reject `descriptor` columns, `Text`, and `Boolean`. Scalar args and single-cell (non-slice) refs reject empty across all functions; `NPV`/`IRR`/`XNPV`/`XIRR` also reject empty cells inside `start..end` slices (use explicit `0.0`), while math/statistical/logical aggregations (`SUM`, `AVERAGE`, `MIN`, `MAX`, `MEDIAN`, `STDEV.S`, `PERCENTILE.INC`, `COUNT`, `SUMPRODUCT`, `AND`, `OR`) skip sparse empty cells inside syntactic `start..end` slices.
-  - Monomorphic branches: Result arms of `IF`, `CHOOSE`, `IFERROR`, and `XLOOKUP` (`return_array` + `if_not_found`) must unify to one scalar type (evaluated arms cannot be empty). `NA()` acts as a polymorphic bottom (`#N/A`) unifying with any arm type; runtime-error formulas preserve their static type downstream.
-  - Range-only slots & geometry: No syntactic `start..end` slices in scalar contexts. Range-only slots (`COUNT`, `SUMPRODUCT`, `PERCENTILE.INC` `array`, `XLOOKUP`/`XMATCH`/`INDEX` arrays, `IRR`/`XNPV`/`XIRR` series) require `Table[...]` refs. `SUMPRODUCT`/`XLOOKUP` require matching `(rows, cols)`; `XNPV`/`XIRR` require equal-length 1D ranges; `XLOOKUP`/`XMATCH`/`XNPV`/`XIRR` require 1D ranges; 2D `INDEX` requires `col_num`. Lookup/index arrays must be type-homogeneous (`lookup_value` must statically match `lookup_array` type) and reject empty keys, single-cell (non-slice) empty refs, and selected empty return elements.
-  - Unique-cell aggregations: Direct `Table[...]` reference arguments (single cells or overlapping `start..end` slices) inside a single `SUM`, `AVERAGE`, `COUNT`, `MEDIAN`, or `STDEV.S` call cannot reference the same cell twice (`F8Error`, active or dormant); derived expressions (`SUM(x, x / 2)`, `SUM(x, -x)`, `SUM(x, IF(c, x, 0))`) and idempotent/positional functions (`MAX`, `MIN`, `AND`, `OR`, `SUMPRODUCT`, `NPV`, `CHOOSE`) remain valid.
-  - Excel formula limits: Function-call nesting depth is capped at `64`, argument count per call at `255`, quoted formula string literals at `255` UTF-16 code units (coordinate keys like `Table["<long-id>", "c1"]` are unrestricted; put long text in cells and reference them), and lowered Excel formulas at `8,192` UTF-16 code units (including leading `=` and automatic `_xlfn.`/`_xlfn._xlws.` prefixes).
-- Argument omission (`_`): Skips intermediate optional parameters when followed by an explicit argument (`PMT(r, n, pv, _, 1)`, `RATE(n, pmt, pv, _, _, 0.05)`, `XLOOKUP(k, look, ret, _, -1)`, `XLOOKUP(k, look, ret, _, _, -1)`), binding to the parameter default (or omitted lazy `if_not_found` -> `#N/A`) and lowering to `,,`. Omitting required or trailing optionals with `_` throws `F8Error`; drop trailing optionals directly.
-- Runtime Excel errors (stored as cell values; propagate unless handled by `IFERROR` or inspected by `ISERROR`):
-  - `#DIV/0!`: `x / 0`, `0 ^ -k`, `MOD(x, 0)`, all-empty `AVERAGE` slice, `< 2` numbers in `STDEV.S`, `NPV` `rate = -1.0`, `NPER` at `rate = 0, pmt = 0`.
-  - `#VALUE!`: `CHOOSE` `index_num` outside `1..=N`, all-empty `AND`/`OR` slice, unsupported `XLOOKUP`/`XMATCH` `match_mode`/`search_mode` (including wildcard `2`), empty/unsorted binary-search `lookup_array` (error cells in binary-search arrays bubble their error).
-  - `#REF!`: Out-of-bounds `INDEX` `row_num` or `col_num`.
-  - `#NUM!`: Overflow/`NaN`/`Inf`, `0 ^ 0`, negative base with fractional exponent, `LN(<= 0)`, `EXP` overflow (`> ~709.78`), `MOD` with `|number / divisor| > 2^53 - 1`, non-integer at discrete integer params (`ROUND*` `num_digits`, `CHOOSE`/`INDEX` indices, lookup modes, `DATE`/`EDATE`/`EOMONTH`/`YEARFRAC`/`PMT`/`PV`/`FV`/`NPER`/`RATE` integer params), invalid `DATE` (outside `1900..=9999`, 2-digit years, rollovers), date serials outside `1..=2958465` (including `0`), invalid TVM `type` (`!= 0, 1`), `rate <= -1` across `PMT`/`PV`/`FV`/`NPER`/`RATE`, `PMT` `nper = 0`, `NPER` perpetuity/indeterminate/opposite-sign inputs, `RATE` `nper <= 0` / `guess <= -1` / indeterminate `nper = 1` / missing effective sign opposition / non-convergence, `YEARFRAC` `basis` outside `0..=4`, all-empty `MEDIAN`/`PERCENTILE.INC`, `PERCENTILE.INC` `k` outside `[0, 1]`, `NORM.S.DIST` PDF `z^2` overflow, `NORM.S.INV` `probability` outside `(0, 1)`, `IRR`/`XIRR`/`XNPV` domain/convergence errors, `EDATE`/`EOMONTH` stepping outside `1900..=9999`.
-  - `#N/A`: `NA()`, unmatched `XLOOKUP` (without `if_not_found`), or unmatched `XMATCH`.
+### Engine Parity & Formula Limits
+
+- Numbers & exclusions: Evaluates in IEEE 754 `f64` (`-0.0 -> 0.0`, non-finite overflow -> `#NUM!`). Excludes volatile functions (`NOW`, `TODAY`, `RAND`, `OFFSET`, `INDIRECT`), dynamic-array spilling, implicit intersection, and wildcards.
+- Strict integers: Every discrete integer parameter (`ROUND*` `num_digits`, `CHOOSE`/`INDEX` indices, lookup modes, `DATE`/`EDATE`/`EOMONTH`/`YEARFRAC`, TVM `type`) rejects fractional floats and magnitudes `|n| > 2^53 - 1` with `#NUM!` before `#VALUE!`/`#REF!` range checks run.
+- Excel formula limits (`F8Error`): Caps function-call nesting depth at `64`, argument count per call at `255`, and quoted formula string literals at `255` UTF-16 code units (coordinate keys like `Table["<long-id>", "c1"]` are unrestricted; put long text in cells and reference them).
+- Lowered formula length & `_xlfn.` prefixes: Caps emitted Excel formulas at `8,192` UTF-16 code units including leading `=` and automatic `_xlfn.` prefixes (`+6` units per call on the 6 built-in future functions: `STDEV.S`, `PERCENTILE.INC`, `NORM.S.DIST`, `NORM.S.INV`, `XLOOKUP`, and `XMATCH`; all other built-ins emit unprefixed).
+
+### Compile-Time Validation (`F8Error`)
+
+Static type, shape, and role checks run at `compile()` across both active and untaken lazy branches (`IF`, `IFERROR`, `CHOOSE`, `XLOOKUP`); empty-cell checks run on evaluated paths:
+
+- Strict typing: Arithmetic and numeric params require `Number`; logical conditions (`IF`, `NOT`, `AND`, `OR`) and `NORM.S.DIST` `cumulative` require `Boolean`; relational ops (`=`, `<>`, `<`, `<=`, `>`, `>=`) require matching non-empty types (`Number`, ASCII case-insensitive `Text`, or `Boolean`). No implicit coercions; root formulas cannot evaluate to empty.
+- Role policy: Aggregated range/series parameters of `SUM`, `AVERAGE`, `MIN`, `MAX`, `MEDIAN`, `STDEV.S`, `PERCENTILE.INC` (`array`), `COUNT`, `SUMPRODUCT`, `NPV` (`value1..`), `IRR` (`values`), `XNPV` (`values`, `dates`), and `XIRR` (`values`, `dates`) reject `descriptor` columns, `Text`, and `Boolean`. Scalar control parameters (`k`, `rate`, `guess`) accept any column role.
+- Empty policy: Scalar args and single-cell non-slice refs reject empty across all functions. `NPV`/`IRR`/`XNPV`/`XIRR` also reject empty cells inside `start..end` slices (use explicit `0.0`), while math, statistical, and logical aggregations (`SUM`, `AVERAGE`, `MIN`, `MAX`, `MEDIAN`, `STDEV.S`, `PERCENTILE.INC`, `COUNT`, `SUMPRODUCT`, `AND`, `OR`) skip sparse empty cells inside syntactic `start..end` slices.
+- Monomorphic branches: Result arms of `IF`, `CHOOSE`, `IFERROR`, and `XLOOKUP` (`return_array` + `if_not_found`) must unify to one scalar type and cannot evaluate to empty. `NA()` acts as a polymorphic bottom (`#N/A`) unifying with any arm type; runtime-error formulas preserve their static type downstream.
+- Range-only slots & geometry: Rejects syntactic `start..end` slices in scalar contexts. Range-only slots (`COUNT`, `SUMPRODUCT`, `PERCENTILE.INC` `array`, `XLOOKUP`/`XMATCH`/`INDEX` arrays, `IRR`/`XNPV`/`XIRR` series) require `Table[...]` refs.
+  - Shape rules: `SUMPRODUCT` and `XLOOKUP` require matching `(rows, cols)`; `XNPV` and `XIRR` require equal-length 1D ranges; `XLOOKUP`, `XMATCH`, `XNPV`, and `XIRR` require 1D ranges; 2D `INDEX` requires `col_num`.
+  - Lookup homogeneity: Lookup and `INDEX` arrays must be type-homogeneous (`lookup_value` statically matches `lookup_array`), rejecting empty keys, single-cell non-slice empty refs, and selected empty return elements.
+- Unique-cell aggregations: Direct `Table[...]` reference arguments (single cells or overlapping `start..end` slices) inside one `SUM`, `AVERAGE`, `COUNT`, `MEDIAN`, or `STDEV.S` call cannot reference the same cell twice (`F8Error`, active or dormant). Derived expressions (`SUM(x, x / 2)`, `SUM(x, IF(c, x, 0))`) and idempotent or positional functions (`MAX`, `MIN`, `AND`, `OR`, `SUMPRODUCT`, `NPV`, `CHOOSE`) remain valid.
+
+### Argument Omission (`_`)
+
+- Pass `_` to skip an intermediate optional parameter when followed by an explicit argument (`PMT(r, n, pv, _, 1)`, `RATE(n, pmt, pv, _, _, 0.05)`, `XLOOKUP(k, look, ret, _, -1)`), binding to the default (or lazy `if_not_found` -> `#N/A`) and lowering to `,,`.
+- Drop trailing optionals directly rather than passing `_`; omitting required or trailing optional arguments with `_` throws `F8Error`.
+
+### Runtime Excel Errors
+
+Stored as cell values; propagate downstream unless trapped by `IFERROR`, inspected by `ISERROR`, ignored by `COUNT` or linear `XLOOKUP`/`XMATCH` `lookup_array` scans, or inside an untaken lazy branch:
+
+- `#DIV/0!`: `x / 0`, `0 ^ -k`, `MOD(x, 0)`, all-empty `AVERAGE` slice, `< 2` numbers in `STDEV.S`, `NPV` `rate = -1.0`, `NPER` at `rate = 0, pmt = 0`.
+- `#VALUE!`: `CHOOSE` `index_num` outside `1..=N`, all-empty `AND`/`OR` slice, unsupported `XLOOKUP`/`XMATCH` modes (including wildcard `2`), empty/unsorted binary-search `lookup_array` (errors in binary-search arrays bubble).
+- `#REF!`: Out-of-bounds `INDEX` `row_num` or `col_num`.
+- `#NUM!`: Arithmetic overflow/`NaN`/`Inf`, `0 ^ 0`, negative base with fractional exponent, non-integer or `|n| > 2^53 - 1` at strict-integer parameters, date serials outside `1..=2958465` (including `0`), plus function-specific domain and solver failures documented in Sections 2–7.
+- `#N/A`: `NA()`, unmatched `XLOOKUP` (without `if_not_found`), or unmatched `XMATCH`.
 
 ## 2. Math and Aggregation (13)
 
@@ -33,16 +52,17 @@ All parameters require `Number`; aggregations follow Section 1 `descriptor` and 
 - `COUNT(value1, [value2], ...)`: Range-only `Table[...]` `measure` refs; ignores sparse empties and runtime error cells.
 - `MAX(number1, [number2], ...)`: Skips sparse empties; all-empty slice -> `0.0`.
 - `MIN(number1, [number2], ...)`: Skips sparse empties; all-empty slice -> `0.0`.
-- `ROUND(number, num_digits)`: 15-sig-digit base-10 half-away-from-zero; strict integer `num_digits` (non-integer -> `#NUM!`).
-- `ROUNDUP(number, num_digits)`: 15-sig-digit away from zero; strict integer `num_digits` (non-integer -> `#NUM!`).
-- `ROUNDDOWN(number, num_digits)`: 15-sig-digit toward zero; strict integer `num_digits` (non-integer -> `#NUM!`).
+- `ROUND(number, num_digits)`: 15-sig-digit base-10 half-away-from-zero; strict integer `num_digits` (`#NUM!`).
+- `ROUNDUP(number, num_digits)`: 15-sig-digit away from zero; strict integer `num_digits` (`#NUM!`).
+- `ROUNDDOWN(number, num_digits)`: 15-sig-digit toward zero; strict integer `num_digits` (`#NUM!`).
 - `SUMPRODUCT(array1, [array2], ...)`: Equal-dimension `(rows, cols)` `Table[...]` `measure` ranges; sparse empties -> `0.0`.
 
 ### Composition Patterns for Omitted Conditional Aggregations
 
 `COUNTA`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `MINIFS`, and `MAXIFS` are omitted (`F8Error`). Use direct inclusion when the subset is fixed at compile time, and flag/helper formulas only when inclusion must react live to edited inputs in `.xlsx`:
 
-- Compile-time subset (`SUM`/`AVERAGE`/`MEDIAN`/`STDEV.S`/`MIN`/`MAX`, including excluded formula cells): Reference only included cells via contiguous group slices (`T["r1".."r2", @col]`) or variadic refs (`MEDIAN(T["p1", "ev"], T["p3", "ev"])`) so Excel range highlights match the exact included set. For excluded display cells without a meaningful numeric value (e.g. negative-denominator multiples), use a static 0D text label (such as `"NM"`, valid in formatted `measure` columns when unreferenced by numeric slices) rather than `null` inside a wider `start..end` slice, where blanks read like `0` or missing links in Excel.
+- Compile-time subset (`SUM`/`AVERAGE`/`MEDIAN`/`STDEV.S`/`MIN`/`MAX`, including excluded formula cells): Reference only included cells via contiguous group slices (`T["r1".."r2", @col]`) or variadic refs (`MEDIAN(T["p1", "ev"], T["p3", "ev"])`) so Excel range highlights match the exact included set.
+  - For excluded display cells without a meaningful numeric value (e.g. negative-denominator multiples), use a static 0D text label such as `"NM"` (valid in formatted `measure` columns when unreferenced by numeric slices) rather than `null` inside a wider `start..end` slice.
 - Live conditional sum: Helper `IF(cond, value, 0)` + `SUM(...)`, or `0`/`1` flag `IF(cond, 1, 0)` + `SUMPRODUCT(values, flags)`.
 - Live conditional count: `0`/`1` flag `IF(cond, 1, 0)` (combine via `AND`/`OR`) + `SUM(flags)`.
 - Live conditional average: `SUMPRODUCT(values, flags) / SUM(flags)` for finite values, or `SUM(zeroed_helper) / SUM(flags)` when excluded cells may be `NA()` (`SUMPRODUCT` propagates `#N/A` even against `0`; `SUM(flags) = 0` -> `#DIV/0!`).
@@ -50,7 +70,7 @@ All parameters require `Number`; aggregations follow Section 1 `descriptor` and 
 
 ## 3. Statistical (5)
 
-Range-accepting statistical functions follow Section 1 `descriptor` and sparse-empty rules; emitted `.xlsx` formulas automatically prefix `_xlfn.` on `STDEV.S`, `PERCENTILE.INC`, `NORM.S.DIST`, and `NORM.S.INV`.
+Range-accepting statistical functions follow Section 1 `descriptor`, sparse-empty, and `_xlfn.` rules (`STDEV.S`, `PERCENTILE.INC`, `NORM.S.DIST`, `NORM.S.INV` emit `_xlfn.`; `MEDIAN` is unprefixed).
 
 - `MEDIAN(number1, [number2], ...)`: Skips sparse empties; all-empty slice -> `#NUM!`.
 - `STDEV.S(number1, [number2], ...)`: Sample standard deviation (compensated two-pass centered); skips sparse empties; `< 2` numeric observations -> `#DIV/0!`.
@@ -89,20 +109,25 @@ Cash-flow and date slices reject empty cells (`F8Error`; use explicit `0.0`) and
 
 ## 6. Lookup and Reference (3)
 
-- `XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])`: Homogeneous 1D `Table[...]` arrays of matching `(rows, cols)` (both vertical or both horizontal); `lookup_value` must match `lookup_array` type; monomorphic with lazy `if_not_found`. Defaults `match_mode = 0`, `search_mode = 1`; linear search skips sparse empties and runtime errors; single-cell (non-slice) empty refs or selected empty return/`if_not_found` throw `F8Error`; miss -> `if_not_found` or `#N/A`.
-- `XMATCH(lookup_value, lookup_array, [match_mode], [search_mode])`: 1-based position in homogeneous 1D `Table[...]` matching `lookup_value` type; defaults `match_mode = 0`, `search_mode = 1`; linear search skips sparse empties and runtime errors; single-cell (non-slice) empty refs throw `F8Error`; miss -> `#N/A`.
-- `INDEX(array, row_num, [col_num])`: 1-based strict integer indices (`#NUM!` / `#REF!`) into homogeneous 1D or 2D `Table[...]` (single-cell (non-slice) empty `array` or selected empty throws `F8Error`). On 1D vectors, omitting `col_num` indexes along the vector axis (`N x 1` or `1 x N`); passing `col_num` indexes 2D coordinates directly (`1 x N` requires `INDEX(arr, 1, col_num)`). On 2D matrices, `col_num` is required.
+Emitted `.xlsx` formulas automatically prefix `_xlfn.` on `XLOOKUP` and `XMATCH` (`INDEX` stays unprefixed).
+
+- `XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])`: Homogeneous 1D `Table[...]` arrays of matching `(rows, cols)` (both vertical or both horizontal); `lookup_value` matches `lookup_array` type; monomorphic with lazy `if_not_found`.
+  - Defaults `match_mode = 0`, `search_mode = 1`; linear search skips sparse empties and runtime errors; single-cell non-slice empty refs or selected empty return/`if_not_found` throw `F8Error`; miss -> `if_not_found` or `#N/A`.
+- `XMATCH(lookup_value, lookup_array, [match_mode], [search_mode])`: 1-based position in homogeneous 1D `Table[...]` matching `lookup_value` type; defaults `match_mode = 0`, `search_mode = 1`; linear search skips sparse empties and runtime errors; single-cell non-slice empty refs throw `F8Error`; miss -> `#N/A`.
+- `INDEX(array, row_num, [col_num])`: 1-based strict integer indices (`#NUM!` / `#REF!`) into homogeneous 1D or 2D `Table[...]`; single-cell non-slice empty `array` or selected empty throws `F8Error`.
+  - On 1D vectors, omitting `col_num` indexes along the vector axis (`N x 1` or `1 x N`); passing `col_num` indexes 2D coordinates directly (`1 x N` requires `INDEX(arr, 1, col_num)`). On 2D matrices, `col_num` is required.
 
 ### `match_mode` and `search_mode` (`XLOOKUP`, `XMATCH`)
 
-Both require strict integer `Number` (non-integer -> `#NUM!`; unsupported code -> `#VALUE!`):
+Both require strict integer `Number` (`#NUM!` on non-integer or out-of-safe-range; `#VALUE!` on unsupported code):
 
 - `match_mode`: `0` (default) exact (ASCII case-insensitive for text), `-1` exact or next smaller, `1` exact or next larger (wildcard `2` unsupported -> `#VALUE!`).
-- `search_mode`: `1` (default) first-to-last, `-1` last-to-first, `2` binary ascending (first exact match on duplicates), `-2` binary descending (last exact match on duplicates); approximate misses return the duplicate adjacent to the insertion point. Binary modes (`2`, `-2`) require every `lookup_array` cell to be non-empty, non-error, and monotonically sorted (`#VALUE!` on empty/unsorted; errors bubble).
+- `search_mode`: `1` (default) first-to-last, `-1` last-to-first, `2` binary ascending (first exact match on duplicates), `-2` binary descending (last exact match on duplicates); approximate misses return the duplicate adjacent to the insertion point.
+  - Binary modes (`2`, `-2`) require every `lookup_array` cell to be non-empty, non-error, and monotonically sorted (`#VALUE!` on empty/unsorted; errors bubble).
 
 ## 7. Date and Time (7)
 
-`DAYS` is omitted (`F8Error`); subtract date serials (`end_date - start_date`). All input serials must be in `1..=2958465` (`1900-01-01`..`9999-12-31`, rejecting `0`; else `#NUM!`).
+`DAYS` is omitted (`F8Error`); subtract date serials (`end_date - start_date`). All input serials must lie in `1..=2958465` (`1900-01-01`..`9999-12-31`, rejecting `0`; else `#NUM!`).
 
 - `DATE(year, month, day)`: Strict integer `year` (`1900..=9999`), `month` (`1..=12`), `day` (`1..=days_in_month`); preserves `1900-02-29` -> `60.0`; rejects 2-digit years and rollovers (`#NUM!`).
 - `EDATE(start_date, months)`: Strict integer `months` shift clamping month-end (`1900-02` -> `59.0`; outside `1900..=9999` -> `#NUM!`).

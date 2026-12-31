@@ -46,7 +46,7 @@ export const GUIDE_TOPICS: Readonly<Record<string, readonly [string, string]>> =
     ],
     layout: [
       "references/layout-and-styling.md",
-      "Bands/lanes, auto/grid modes, print setup, formats, styles, themes",
+      "Bands/lanes, auto/grid modes, print setup, formats, themes, cf",
     ],
     functions: [
       "references/functions.md",
@@ -54,7 +54,7 @@ export const GUIDE_TOPICS: Readonly<Record<string, readonly [string, string]>> =
     ],
     audit: [
       "references/auditing-and-repair.md",
-      "CompiledModel, RecomputedModel, TableAuditor, Markdown/dict, F8Error",
+      "CompiledModel, CheckReport, diagnostics, emission, TableAuditor, F8Error",
     ],
     all: ["", "Complete concatenated guide"],
   }

@@ -145,9 +145,9 @@ describe("TypeScript CLI and module runner entrypoints", () => {
     const expectedLines = [
       "Available topics:",
       "  syntax     2D coordinates, builders, vector expansion, 3-tier specificity lattice",
-      "  layout     Bands/lanes, auto/grid modes, print setup, formats, styles, themes",
+      "  layout     Bands/lanes, auto/grid modes, print setup, formats, themes, cf",
       "  functions  45 built-in Excel functions, type/empty rules, omission syntax, errors",
-      "  audit      CompiledModel, RecomputedModel, TableAuditor, Markdown/dict, F8Error",
+      "  audit      CompiledModel, CheckReport, diagnostics, emission, TableAuditor, F8Error",
       "  all        Complete concatenated guide",
     ]
     expect(cap.out().trim()).toBe(expectedLines.join("\n"))
@@ -397,13 +397,6 @@ describe("TypeScript CLI and module runner entrypoints", () => {
     const repoRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)))
     const srcCli = join(repoRoot, "ts", "src", "cli.ts")
     const distCli = join(repoRoot, "dist", "src", "cli.js")
-    const distSkill = join(
-      repoRoot,
-      "dist",
-      "skills",
-      "f8-modeling",
-      "SKILL.md"
-    )
     const distLayout = join(
       repoRoot,
       "dist",
@@ -412,12 +405,31 @@ describe("TypeScript CLI and module runner entrypoints", () => {
       "references",
       "layout-and-styling.md"
     )
-    if (
+    const skillFiles = [
+      ["SKILL.md"],
+      ["references", "syntax-and-grid.md"],
+      ["references", "layout-and-styling.md"],
+      ["references", "functions.md"],
+      ["references", "auditing-and-repair.md"],
+    ]
+    const needsRebuild =
       !existsSync(distCli) ||
-      !existsSync(distSkill) ||
-      !existsSync(distLayout) ||
-      statSync(distCli).mtimeMs < statSync(srcCli).mtimeMs
-    ) {
+      statSync(distCli).mtimeMs < statSync(srcCli).mtimeMs ||
+      skillFiles.some((parts) => {
+        const srcPath = join(repoRoot, "ts", "skills", "f8-modeling", ...parts)
+        const distPath = join(
+          repoRoot,
+          "dist",
+          "skills",
+          "f8-modeling",
+          ...parts
+        )
+        return (
+          !existsSync(distPath) ||
+          statSync(distPath).mtimeMs < statSync(srcPath).mtimeMs
+        )
+      })
+    if (needsRebuild) {
       execFileSync("pnpm", ["build:ts"], { cwd: repoRoot, stdio: "pipe" })
     }
 

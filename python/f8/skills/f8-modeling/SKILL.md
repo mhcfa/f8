@@ -17,11 +17,14 @@ Deterministic financial model compiler, in-memory evaluator, and Python DSL. Com
 
 ## Workflow & CLI
 
-1. Define: Build `Model` -> `add_sheet` -> `add_table` -> `add_column` / `add_row`; optionally set 2D bands/page breaks via `sheet.set_bands(...)`.
+1. Define: Build `Model` -> `add_sheet` -> `add_table` -> `add_column` / `add_row`; optionally set 2D bands or page breaks via `sheet.set_bands(...)`.
 2. Compile: Call `compiled = model.compile()` (or `f8.compile(manifest, tables)`).
-3. Inspect & sweep: Start with `compiled.check()` for bounded triage (pass `input_tables=[...]` to catch unused inputs), follow `next_action` via `compiled.diagnostics(...)` or `compiled.to_markdown("layout" | "values" | "index")`, drill in via `compiled.errors()`, `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspect_cell(...)`, or `compiled.precedents_of(...)` / `dependents_of(...)`, and run sensitivity sweeps via `compiled.recompute(overrides)` (`RecomputedModel`).
-4. Diagnose: Catch `F8Error` subclasses (`CycleDetectedError`, `ReferenceResolutionError`, `FormulaParseError`, `SpecificationError`, `InspectionError`, `EmissionError`).
-5. Emit (optional): Write `.xlsx` via `compiled.save(path, options=...)` or bytes via `compiled.emit_workbook(options=...)`.
+3. Diagnose failures: Catch `F8Error` directly for Pass 4/6a formula, evaluation, conditional-format-type, and lowering errors, or catch specific subclasses (`CycleDetectedError`, `ReferenceResolutionError`, `FormulaParseError`, `SpecificationError`, `InspectionError`, `EmissionError`).
+4. Inspect & sweep: Start with `compiled.check()` for bounded triage (pass `input_tables=[...]` to detect unused inputs) and follow `next_action` via `compiled.diagnostics(...)`, `compiled.to_markdown("layout", ...)`, or `compiled.unreferenced_inputs(...)`.
+   - Use `compiled.to_markdown("values" | "index")` for whole-workbook overviews; drill in via `compiled.errors()`, `compiled.table(id)` (`TableAuditor`), `compiled.num(...)`, `compiled.inspect_cell(...)`, or `compiled.precedents_of(...)` / `dependents_of(...)`.
+   - Run sensitivity sweeps via `compiled.recompute(overrides)` (`RecomputedModel`).
+   - Verify `compiled.has_errors()` is `False` and resolve actionable `compiled.check()` warnings before emitting.
+5. Emit (optional): Write `.xlsx` via `compiled.save(path, options=...)` or bytes via `compiled.emit_workbook(options=...)` (pass `{"strict": True}` to block emission on runtime errors).
 
 CLI (`f8` or `python -m f8`):
 
@@ -31,27 +34,32 @@ CLI (`f8` or `python -m f8`):
 
 ## Authoring Principles
 
-- Formulas over host pre-computation: Express derived metrics, totals, and ratios as `expr` formulas rather than computing them in Python, preserving live `.xlsx` formulas, input/formula styling, and `recompute()` dependencies. Reserve literal `measure` values for inputs (historical actuals, raw data, explicit assumptions) and non-DAG outputs such as `recompute()` sweep tables.
-- Single-source linking: Link downstream schedules and summary tables to source cells via `expr` (`Assump["tax_rate", "val"]`, `IS["ebitda", @col]`) instead of repeating assumptions or copying values across tables and sheets.
-- Explicit constants over inline literals: Keep inline numeric literals in `expr` to dimensionless math (`0`, `1`, `2`, unary `-1`, `-2`) and discrete function arguments (`ROUND*` digits, `YEARFRAC` basis, TVM `type`/`guess`, lookup modes, `INDEX` positions, `DATE` components, `PERCENTILE.INC` `k`). Define unit conversions, scale shifts, calendar conventions (`kg/lb`, `10000`, `365`), and assumptions upfront in labeled input or constant cells and reference them via `Table["row", "col"]` so units, direction, and precision stay auditable (other inline numeric literals trigger `FORMULA_HARDCODED_LITERAL` in `compiled.check()`).
-- Grid decomposition: Because `f8` lowers `expr` verbatim without re-rolling, range functions (`SUM`, `SUMPRODUCT`, `NPV`) emit Excel ranges (`SUM(C5:G5)`) while expanded sums lower term-by-term. Put intermediate steps in helper rows, columns, or tables instead of host string interpolation or unrolled scalar chains.
-- Formula auditing: Numeric checks pass even on hardcoded or bloated cells. Run `compiled.check()` and spot-check `compiled.summary()` (`total_measure_inputs` vs. `total_formula_cells`) alongside `compiled.table(id).to_markdown("formulas")` on key tables.
+- Express derived metrics, totals, and ratios as `expr` formulas rather than computing them in Python, preserving live `.xlsx` formulas, input/formula styling, and `recompute()` dependencies.
+- Reserve literal `measure` values for inputs (historical actuals, raw data, explicit assumptions) and non-DAG outputs such as `recompute()` sweep tables.
+- Link downstream schedules and summary tables to source cells via `expr` (`Assump["tax_rate", "val"]`, `IS["ebitda", @col]`) instead of repeating assumptions across tables or sheets.
+- Keep inline numeric literals in `expr` to dimensionless math (`0`, `1`, `2`, unary `-1`, `-2`) and exempt discrete API slots such as `ROUND*` digits, `YEARFRAC` basis, or `DATE` components (full list in `references/auditing-and-repair.md`).
+- Store unit conversions, scale shifts, calendar conventions (`10000`, `365`), and assumptions in labeled input cells and reference them via `Table["row", "col"]` so other inline literals do not trigger `FORMULA_HARDCODED_LITERAL`.
+- Put intermediate steps in helper rows, columns, or tables instead of host string interpolation or unrolled scalar chains; range functions (`SUM`, `SUMPRODUCT`, `NPV`) emit Excel ranges (`SUM(C5:G5)`), whereas expanded sums lower term-by-term.
+- Audit formulas as well as numbers by running `compiled.check()` and checking `compiled.summary()` (`total_measure_inputs` vs. `total_formula_cells`) alongside `compiled.table(id).to_markdown("formulas")` on key tables.
 
 ## Core Contracts & Excel Divergences
 
-- 2D coordinates: Use bare table ID or `@table` with double-quoted keys (`Table["row", @col]`, `@table["row", col.prev]`, `Table["r1".."r2", @col]`). No dot access, unquoted keys, or slices across gutters, section headers, or horizontal `descriptor` columns (`references/syntax-and-grid.md`).
-- Strict grammar: Uppercase functions (`SUM`, `XLOOKUP`, `STDEV.S`, `NORM.S.DIST`) and booleans (`TRUE`, `FALSE`); no unary `+`, `&`, `==`, `!=`, malformed dotted function names, or unparenthesized chained comparisons (`a = b = c`). Use `_` only for intermediate omitted optionals (`PMT(r, n, pv, _, 1)`), never trailing.
-- Strict DAG, typing & empties: Zero circular references (use closed-form algebra). No implicit coercions between `Number`, `Text`, `Boolean`, and `None`. Formulas reject empty cells except sparse `start..end` slices in math/statistical/logical aggregations and unselected lookup slice elements (`NPV`/`IRR`/`XNPV`/`XIRR` require explicit `0.0`); numeric/statistical/financial aggregations reject `descriptor` columns (`references/functions.md`).
-- Monomorphic branches & omitted functions: 3-arg `IF(cond, t, f)` with `Boolean` condition; branch arms (`IF`, `CHOOSE`, `IFERROR`, `XLOOKUP`) must share one scalar type (`NA()` unifies with any type). Volatile/spill functions and `ISBLANK`, `COUNTA`, `IFS`, `SWITCH`, `IFNA`, `ISNA`, `DAYS`, `*IFS` (`SUMIFS`..`MAXIFS`), `IPMT`, `PPMT`, `CUMIPMT`, `CUMPRINC`, `EFFECT`, `NOMINAL` are omitted (`references/functions.md` has composition patterns).
-- Dates & lookups: `DATE(yyyy, m, d)` requires 4-digit years (`1900..=9999`) with no rollover (use `EDATE`/`EOMONTH`); `XLOOKUP`/`XMATCH` omit wildcard `match_mode = 2`.
-- Reference lowering: Dynamic selectors (`@col`, `@row`, `prev`, `next`) work in 0D overrides as well as 1D rules and emit relative Excel references; static `Table["r", "c"]` emits `$B$5` (`references/syntax-and-grid.md`).
-- Format scaling: `"percentage"` scales stored decimals by `100x` (`0.05` -> `"5.0%"`), whereas `"basis_points"` is unscaled to match Excel (`55` -> `"55 bps"`; storing `0.0055` renders `"0 bps"` and triggers `BASIS_POINTS_ROUNDED_ZERO` in `compiled.check()`).
+- Address cells in 2D brackets with bare table ID or `@table` and double-quoted keys (`Table["row", @col]`, `@table["row", col.prev]`, `Table["r1".."r2", @col]`); avoid dot access, unquoted keys, or slices across gutters, section headers, or horizontal `descriptor` columns (`references/syntax-and-grid.md`).
+- Write uppercase functions (`SUM`, `XLOOKUP`, `STDEV.S`) and booleans (`TRUE`, `FALSE`), avoiding unary `+`, `&`, `==`, `!=`, malformed dotted names, and unparenthesized chained comparisons (`a = b = c`).
+- Use `_` only for intermediate omitted optionals (`PMT(r, n, pv, _, 1)`); drop trailing optionals directly rather than passing `_`.
+- Keep the dependency graph acyclic (use closed-form algebra) and avoid implicit coercions between `Number`, `Text`, `Boolean`, and `None`.
+- Guard against empty cells in formulas: only sparse `start..end` slices in math/statistical/logical aggregations and unselected lookup slice elements accept empty cells (`NPV`/`IRR`/`XNPV`/`XIRR` require explicit `0.0`), and numeric/statistical/financial aggregations reject `descriptor` columns (`references/functions.md`).
+- Use 3-arg `IF(cond, t, f)` with a `Boolean` condition and unify branch arms (`IF`, `CHOOSE`, `IFERROR`, `XLOOKUP`) to one scalar type (`NA()` unifies with any type).
+- Avoid omitted Excel functions: volatile/spill functions and `ISBLANK`, `IFS`, `SWITCH`, `IFNA`, `ISNA` are excluded (use `IF`, `CHOOSE`, `IFERROR`, `ISERROR`, and explicit non-empty modeling); `COUNTA`, `*IFS` (`SUMIFS`..`MAXIFS`), `IPMT`..`NOMINAL`, `DAYS`, and legacy/algebraic stat wrappers are also omitted with composition patterns in `references/functions.md`.
+- Pass 4-digit years (`1900..=9999`) to `DATE(yyyy, m, d)` with no rollover (use `EDATE`/`EOMONTH`), and avoid wildcard `match_mode = 2` in `XLOOKUP`/`XMATCH`.
+- Expect dynamic selectors (`@col`, `@row`, `prev`, `next`) to lower to relative Excel refs in both 0D overrides and 1D rules, while static `Table["r", "c"]` lowers to `$B$5` (`references/syntax-and-grid.md`).
+- Store `"percentage"` values as decimals scaled `100x` (`0.05` -> `"5.0%"`), and store `"basis_points"` values unscaled to match Excel (`55` -> `"55 bps"`; storing `0.0055` renders `"0 bps"` and triggers `BASIS_POINTS_ROUNDED_ZERO`).
 
 ## Reference Index
 
-Read on demand — do not load all files up front:
+Load only the reference needed for the current task:
 
-- `references/syntax-and-grid.md`: 2D coordinate grammar, `Model`/`Sheet`/`Table`/`Cell` builders, `add_column`/`add_row`/`set_cell`/`set_cells`, and 3-tier specificity lattice.
+- `references/syntax-and-grid.md`: 2D coordinate grammar, `Model`/`Sheet`/`Table`/`Cell` builders, `add_column`/`add_row`/`set_cell`/`set_cells`, strict input validation, and 3-tier specificity lattice.
 - `references/layout-and-styling.md`: Section headers/gutters, `Band`/`Lane`/`set_bands`, `auto`/`grid` modes, `PrintSetup`/`HeaderFooter`, format presets, styles, shades, currencies, themes, and conditional formatting (`cf`).
-- `references/functions.md`: 45 built-in functions, type/empty/`_` omission rules, omitted-function composition patterns, lookup modes, `YEARFRAC` bases, and runtime errors.
-- `references/auditing-and-repair.md`: `CompiledModel`, `RecomputedModel`, and `TableAuditor` APIs, Markdown/dict exports, `f8.types` pointers, and `F8Error` hierarchy.
+- `references/functions.md`: 45 built-in functions, type/empty/`_` omission rules, `_xlfn.` lowering, omitted-function composition patterns, lookup modes, `YEARFRAC` bases, and runtime errors.
+- `references/auditing-and-repair.md`: `CompiledModel`, `RecomputedModel`, `CheckReport`, all 16 `DiagnosticCode`s, `unreferenced_inputs`, `EmissionOptions`, `TableAuditor`, Markdown/dict exports, `f8.types`, and `F8Error` hierarchy.

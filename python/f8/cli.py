@@ -26,7 +26,7 @@ GUIDE_TOPICS: dict[str, tuple[str, str]] = {
     ),
     "layout": (
         "references/layout-and-styling.md",
-        "Bands/lanes, auto/grid modes, print setup, formats, styles, themes",
+        "Bands/lanes, auto/grid modes, print setup, formats, themes, cf",
     ),
     "functions": (
         "references/functions.md",
@@ -34,7 +34,7 @@ GUIDE_TOPICS: dict[str, tuple[str, str]] = {
     ),
     "audit": (
         "references/auditing-and-repair.md",
-        "CompiledModel, RecomputedModel, TableAuditor, Markdown/dict, F8Error",
+        "CompiledModel, CheckReport, diagnostics, emission, TableAuditor, F8Error",
     ),
     "all": (
         "",
