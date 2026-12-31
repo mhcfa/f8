@@ -343,11 +343,17 @@ describe("TypeScript Fluent Builder DSL", () => {
       10n,
     ]
     for (const badCell of unsupportedCells) {
-      expect(() => untypedStrictTbl.setCell("r1", "c1", badCell)).toThrow()
-      expect(() => untypedStrictTbl.setCell("r1", "c2", badCell)).toThrow()
+      expect(() => untypedStrictTbl.setCell("r1", "c1", badCell)).toThrow(
+        /^Cell override for row 'r1', col 'c1' must be a scalar literal, Cell, or plain options object, got /
+      )
+      expect(() => untypedStrictTbl.setCell("r1", "c2", badCell)).toThrow(
+        /^Cell override for row 'r1', col 'c2' must be a scalar literal, Cell, or plain options object, got /
+      )
       expect(() =>
         untypedStrictTbl.setCells("r1", ["c1", "c2"], badCell)
-      ).toThrow()
+      ).toThrow(
+        /^Cell override for row 'r1', col 'c1' must be a scalar literal, Cell, or plain options object, got /
+      )
     }
 
     // Non-scalar values inside Cell / DetailedCellInput fail eagerly too

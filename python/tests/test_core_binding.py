@@ -269,13 +269,10 @@ def test_scenario_6_cyclic_dependency_error() -> None:
         core_compile(manifest, tables)
 
     err = exc_info.value
-    assert isinstance(err, CycleDetectedError)
+    assert type(err) is CycleDetectedError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "cycle")
-    assert isinstance(err.cycle, list)
-    assert len(err.cycle) >= 2
-    assert hasattr(err, "message")
-    assert "Circular dependency" in err.message or "cycle" in err.message.lower()
+    assert err.cycle == ['T["a", "val"]', 'T["b", "val"]', 'T["a", "val"]']
+    assert "Circular dependency" in err.message
 
 
 def test_scenario_7_reference_resolution_error() -> None:
@@ -307,11 +304,45 @@ def test_scenario_7_reference_resolution_error() -> None:
         core_compile(manifest, tables)
 
     err = exc_info.value
-    assert isinstance(err, ReferenceResolutionError)
+    assert type(err) is ReferenceResolutionError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "coordinate")
-    assert hasattr(err, "target_table")
+    assert err.coordinate == 'T["a", "val"]'
     assert err.target_table == "NONEXISTENT"
+    assert err.row is None
+    assert err.col is None
+    assert "NONEXISTENT" in err.message
+
+    # Unknown column reference populates coordinate, target_table, and col
+    unknown_col_tables: list[TableSpecDict] = [
+        {
+            "id": "T",
+            "title": "Table",
+            "columns": [
+                {"kind": "data", "id": "desc", "role": "descriptor", "headers": ["Desc"]},
+                {"kind": "data", "id": "val", "headers": ["Val"]},
+            ],
+            "rows": [
+                {
+                    "kind": "data",
+                    "id": "a",
+                    "expr": 'T["a", "unknown_col"]',
+                    "cells": {"desc": "Row A"},
+                }
+            ],
+        }
+    ]
+
+    with pytest.raises(ReferenceResolutionError) as col_exc_info:
+        core_compile(manifest, unknown_col_tables)
+
+    col_err = col_exc_info.value
+    assert type(col_err) is ReferenceResolutionError
+    assert isinstance(col_err, F8Error)
+    assert col_err.coordinate == 'T["a", "val"]'
+    assert col_err.target_table == "T"
+    assert col_err.row is None
+    assert col_err.col == "unknown_col"
+    assert "unknown_col" in col_err.message
 
 
 def test_scenario_8_formula_syntax_parse_error() -> None:
@@ -343,14 +374,47 @@ def test_scenario_8_formula_syntax_parse_error() -> None:
         core_compile(manifest, tables)
 
     err = exc_info.value
-    assert isinstance(err, FormulaParseError)
+    assert type(err) is FormulaParseError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "table")
     assert err.table == "T"
-    assert hasattr(err, "row")
-    assert hasattr(err, "col")
-    assert hasattr(err, "token_offset")
-    assert hasattr(err, "message")
+    assert err.row == "a"
+    assert err.col is None
+    assert err.token_offset is None
+    assert "end of" in err.message.lower()
+
+    # Cell-level token syntax error populates row, col, and exact token_offset
+    cell_tables: list[TableSpecDict] = [
+        {
+            "id": "T",
+            "title": "Table",
+            "columns": [
+                {"kind": "data", "id": "desc", "role": "descriptor", "headers": ["Desc"]},
+                {"kind": "data", "id": "val", "headers": ["Val"]},
+            ],
+            "rows": [
+                {
+                    "kind": "data",
+                    "id": "a",
+                    "cells": {
+                        "desc": "Row A",
+                        "val": {"expr": "100 + * 2"},
+                    },
+                }
+            ],
+        }
+    ]
+
+    with pytest.raises(FormulaParseError) as cell_exc_info:
+        core_compile(manifest, cell_tables)
+
+    cell_err = cell_exc_info.value
+    assert type(cell_err) is FormulaParseError
+    assert isinstance(cell_err, F8Error)
+    assert cell_err.table == "T"
+    assert cell_err.row == "a"
+    assert cell_err.col == "val"
+    assert cell_err.token_offset == 6
+    assert "unexpected" in cell_err.message.lower()
 
 
 def test_scenario_9_specification_error() -> None:
@@ -387,11 +451,12 @@ def test_scenario_9_specification_error() -> None:
         core_compile(manifest, tables)
 
     err = exc_info.value
-    assert isinstance(err, SpecificationError)
+    assert type(err) is SpecificationError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "table")
-    assert hasattr(err, "reason")
+    assert err.table == "T"
     assert "duplicate" in err.reason.lower()
+    assert "dup" in err.reason
+    assert "duplicate" in err.message.lower()
 
     # Empty column group raises SpecificationError with table attribute
     empty_group_tables: list[TableSpecDict] = [
@@ -422,18 +487,16 @@ def test_scenario_10_inspection_entity_not_found(
     with pytest.raises(InspectionError) as exc_info:
         compiled.inspect_cell("NONEXISTENT", "r", "c")
     err = exc_info.value
-    assert isinstance(err, InspectionError)
+    assert type(err) is InspectionError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "entity")
-    assert "NONEXISTENT" in err.entity
+    assert err.entity == 'NONEXISTENT["r", "c"]'
 
     with pytest.raises(InspectionError) as exc_info:
         compiled.inspect_table("UNKNOWN_TABLE")
     err = exc_info.value
-    assert isinstance(err, InspectionError)
+    assert type(err) is InspectionError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "entity")
-    assert "UNKNOWN_TABLE" in err.entity
+    assert err.entity == "UNKNOWN_TABLE"
 
 
 def test_scenario_11_save_workbook_str_and_path(

@@ -396,9 +396,15 @@ describe("Value-Based Conditional Formatting (TypeScript SDK)", () => {
     // Booleans rejected
     expect(() =>
       cf.cellIs("equal", true as unknown as number, { tone: "positive" })
-    ).toThrow()
-    expect(() => cf.number(false as unknown as number)).toThrow()
-    expect(() => cf.percentile(true as unknown as number)).toThrow()
+    ).toThrow(
+      /Conditional format threshold must be a finite number or string, got boolean/
+    )
+    expect(() => cf.number(false as unknown as number)).toThrow(
+      /Scale anchor number must be a finite number, got boolean/
+    )
+    expect(() => cf.percentile(true as unknown as number)).toThrow(
+      /Scale anchor percentile must be a finite number, got boolean/
+    )
 
     // Raw numeric anchors rejected in cf.colorScale
     expect(() =>
@@ -406,13 +412,13 @@ describe("Value-Based Conditional Formatting (TypeScript SDK)", () => {
         palette: "diverging",
         min: 0 as unknown as ReturnType<typeof cf.number>,
       })
-    ).toThrow()
+    ).toThrow(/Color scale 'min' anchor must be a ScaleAnchor object/)
     expect(() =>
       cf.colorScale({
         palette: "diverging",
         mid: 50 as unknown as ReturnType<typeof cf.percentile>,
       })
-    ).toThrow()
+    ).toThrow(/Color scale 'mid' anchor must be a ScaleAnchor object/)
 
     // Sequential rejects mid; slot rules; inverted bounds; ordering on text; UTF-16 length > 255
     expect(() =>
@@ -423,13 +429,13 @@ describe("Value-Based Conditional Formatting (TypeScript SDK)", () => {
     ).toThrow(/mid/)
     expect(() =>
       cf.colorScale({ palette: "diverging", min: cf.highest() })
-    ).toThrow()
+    ).toThrow(/Scale anchor 'highest' is only valid on 'max', not 'min'/)
     expect(() =>
       cf.colorScale({ palette: "diverging", mid: cf.lowest() })
-    ).toThrow()
+    ).toThrow(/Scale anchor 'lowest' is only valid on 'min', not 'mid'/)
     expect(() =>
       cf.colorScale({ palette: "diverging", max: cf.lowest() })
-    ).toThrow()
+    ).toThrow(/Scale anchor 'lowest' is only valid on 'min', not 'max'/)
     expect(() =>
       cf.colorScale({
         palette: "diverging",
@@ -440,12 +446,18 @@ describe("Value-Based Conditional Formatting (TypeScript SDK)", () => {
     ).toThrow(/Inverted/)
     expect(() =>
       cf.cellIs("greater_than", "ABC", { tone: "positive" })
-    ).toThrow()
+    ).toThrow(/Text threshold cannot use ordering operator 'greater_than'/)
     expect(() =>
       cf.cellIs("equal", "\u{1F600}".repeat(128), { tone: "positive" })
-    ).toThrow()
-    expect(() => cf.percentile(101)).toThrow()
-    expect(() => cf.number(Number.NaN)).toThrow()
+    ).toThrow(
+      /Text threshold length \(256 UTF-16 code units\) exceeds Excel's maximum \(255\)/
+    )
+    expect(() => cf.percentile(101)).toThrow(
+      /Scale anchor percentile must be in \[0, 100\]/
+    )
+    expect(() => cf.number(Number.NaN)).toThrow(
+      /Scale anchor number must be finite/
+    )
 
     // Null palette and anchors rejected eagerly (not coerced to default)
     expect(() =>
@@ -623,7 +635,7 @@ describe("Value-Based Conditional Formatting (TypeScript SDK)", () => {
     expect(caughtSpec).toBeInstanceOf(SpecificationError)
     expect((caughtSpec as SpecificationError).table).toBe("RawT")
 
-    // Post-Pass-4 static type mismatch -> F8Error (not SpecificationError)
+    // Post-Pass-4 static type mismatch -> exact base F8Error (not SpecificationError)
     const mMismatch = new Model({ name: "Mismatch" })
     mMismatch
       .addSheet("Main")
@@ -641,9 +653,14 @@ describe("Value-Based Conditional Formatting (TypeScript SDK)", () => {
       caughtEval = err
     }
     expect(caughtEval).toBeInstanceOf(F8Error)
-    expect(caughtEval).not.toBeInstanceOf(SpecificationError)
+    if (caughtEval instanceof F8Error) {
+      expect(caughtEval.constructor).toBe(F8Error)
+      expect(caughtEval.message).toMatch(
+        /expects number target cells.*has static type text/
+      )
+    }
 
-    // Post-Pass-4 ValueLiteral::Null target on cell_compare -> F8Error
+    // Post-Pass-4 ValueLiteral::Null target on cell_compare -> exact base F8Error
     const mNull = new Model({ name: "NullTarget" })
     mNull
       .addSheet("Main")
@@ -654,7 +671,17 @@ describe("Value-Based Conditional Formatting (TypeScript SDK)", () => {
         rows: "r1",
         rule: cf.cellIs("equal", 0, { tone: "warning" }),
       })
-    expect(() => mNull.compile()).toThrow(F8Error)
+    let caughtNull: unknown
+    try {
+      mNull.compile()
+    } catch (err: unknown) {
+      caughtNull = err
+    }
+    expect(caughtNull).toBeInstanceOf(F8Error)
+    if (caughtNull instanceof F8Error) {
+      expect(caughtNull.constructor).toBe(F8Error)
+      expect(caughtNull.message).toMatch(/cannot target null cell/)
+    }
   })
 
   it("Scenario 6: byte-for-bit determinism, inspection invariance, and valuesOnly preservation", () => {

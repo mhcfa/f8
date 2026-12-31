@@ -58,6 +58,20 @@ function buildMultiTableModel(price = 50.0, taxRate = 0.25): CompiledModel {
   return m.compile()
 }
 
+function expectBaseF8Error(fn: () => unknown, pattern: RegExp): void {
+  let caught: unknown
+  try {
+    fn()
+  } catch (err: unknown) {
+    caught = err
+  }
+  expect(caught).toBeInstanceOf(F8Error)
+  if (caught instanceof F8Error) {
+    expect(caught.constructor).toBe(F8Error)
+    expect(caught.message).toMatch(pattern)
+  }
+}
+
 describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
   it("Scenario 1: literal driver override matches fresh compile and preserves base immutability", () => {
     const compiled = buildMultiTableModel(50.0, 0.25)
@@ -245,10 +259,17 @@ describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
     })
     const compiled = m.compile()
 
-    expect(() => compiled.recompute({ 'T["x", "c1"]': "bad" })).toThrow(F8Error)
-    expect(() => compiled.recompute({ 'T["x", "c1"]': null })).toThrow(F8Error)
-    expect(() => compiled.recompute({ 'T["flag", "c1"]': true })).toThrow(
-      F8Error
+    expectBaseF8Error(
+      () => compiled.recompute({ 'T["x", "c1"]': "bad" }),
+      /invalid operand type for '\+': expected number, found text/
+    )
+    expectBaseF8Error(
+      () => compiled.recompute({ 'T["x", "c1"]': null }),
+      /operand for '\+' evaluated to an empty cell/
+    )
+    expectBaseF8Error(
+      () => compiled.recompute({ 'T["flag", "c1"]': true }),
+      /argument for parameter 'value_if_true' at position 2 of 'IF' evaluated to an empty cell/
     )
     compiled.dispose()
 
@@ -365,7 +386,7 @@ describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
 
     // Disposing parent CompiledModel must leave derived RecomputedModel valid (Arc<CompiledModel>)
     compiled.dispose()
-    expect(() => compiled.recompute({})).toThrow(F8Error)
+    expectBaseF8Error(() => compiled.recompute({}), /already been disposed/)
 
     expect(r1.formatted("Income", "revenue", "y1")).toBe("($150.0)")
     expect(r1.formatted("Income", "revenue", "y1", { unit: "M" })).toBe(
@@ -384,16 +405,28 @@ describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
     r1.dispose()
     r1[Symbol.dispose]()
 
-    expect(() => r1.recompute({})).toThrow(F8Error)
-    expect(() => r1.errors()).toThrow(F8Error)
-    expect(() => r1.value("Income", "revenue", "y1")).toThrow(F8Error)
-    expect(() => r1.num("Income", "revenue", "y1")).toThrow(F8Error)
-    expect(() => r1.formatted("Income", "revenue", "y1")).toThrow(F8Error)
+    expectBaseF8Error(() => r1.recompute({}), /already been disposed/)
+    expectBaseF8Error(() => r1.errors(), /already been disposed/)
+    expectBaseF8Error(
+      () => r1.value("Income", "revenue", "y1"),
+      /already been disposed/
+    )
+    expectBaseF8Error(
+      () => r1.num("Income", "revenue", "y1"),
+      /already been disposed/
+    )
+    expectBaseF8Error(
+      () => r1.formatted("Income", "revenue", "y1"),
+      /already been disposed/
+    )
 
     // r2 stays valid after sibling/ancestor r1 is disposed
     expect(r2.num("Income", "revenue", "y1")).toBe(200.0)
     r2[Symbol.dispose]()
-    expect(() => r2.num("Income", "revenue", "y1")).toThrow(F8Error)
+    expectBaseF8Error(
+      () => r2.num("Income", "revenue", "y1"),
+      /already been disposed/
+    )
   })
 
   it("Scenario 9: RecomputedModel errors, accessors, atomicity, getter toJSON, and chaining edge cases", () => {
@@ -429,7 +462,10 @@ describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
       SpecificationError
     )
     expect(() => callChainedDyn(getterToJson)).toThrow(SpecificationError)
-    expect(() => r1.recompute({ 'T["a", "c1"]': "bad" })).toThrow(F8Error)
+    expectBaseF8Error(
+      () => r1.recompute({ 'T["a", "c1"]': "bad" }),
+      /invalid operand type for '\/': expected number, found text/
+    )
 
     // r1 remains valid and returns all scalar types via 1-arg coordinate syntax
     expect(r1.num("T", "b", "c1")).toBe(50.0)
@@ -542,11 +578,17 @@ describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
     expect(rDesc.num("Q", "found", "v")).toBe(20.0)
     rDesc.dispose()
 
-    // Selecting Null row via XLOOKUP fails Stage B with F8Error
-    expect(() => c2.recompute({ 'Q["key", "v"]': "C" })).toThrow(F8Error)
+    // Selecting Null row via XLOOKUP fails Stage B with exact base F8Error
+    expectBaseF8Error(
+      () => c2.recompute({ 'Q["key", "v"]': "C" }),
+      /argument for parameter 'return_array' at position 3 of 'XLOOKUP' evaluated to an empty cell/
+    )
 
     // Persisted static Some(Number) on base Error(Div0) ratio rejects x="hello" in Stage A
-    expect(() => c2.recompute({ 'Q["x", "v"]': "hello" })).toThrow(F8Error)
+    expectBaseF8Error(
+      () => c2.recompute({ 'Q["x", "v"]': "hello" }),
+      /incompatible branch return types in 'IF'.*expected number, found text/
+    )
     c2.dispose()
   })
 

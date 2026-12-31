@@ -26,6 +26,80 @@ fn read_zip_entry(buffer: &[u8], name: &str) -> String {
     content
 }
 
+fn extract_xml_tags(xml: &str, container: &str, item: &str) -> Vec<String> {
+    let open_container = format!("<{container}");
+    let close_container = format!("</{container}>");
+    let start = xml
+        .find(&open_container)
+        .unwrap_or_else(|| panic!("Missing <{container}> in XML"));
+    let body_start = xml[start..].find('>').unwrap() + start + 1;
+    let end = xml[body_start..].find(&close_container).unwrap() + body_start;
+    let section = &xml[body_start..end];
+    let open_item = format!("<{item}");
+    let close_item = format!("</{item}>");
+    let mut out = Vec::new();
+    let mut rest = section;
+    while let Some(pos) = rest.find(&open_item) {
+        let tail = &rest[pos..];
+        let after_name = tail.as_bytes().get(open_item.len()).copied();
+        if !matches!(after_name, Some(b'>' | b' ' | b'/')) {
+            rest = &tail[open_item.len()..];
+            continue;
+        }
+        let end_self = tail.find("/>");
+        let end_open = tail.find('>');
+        let end_close = tail.find(&close_item);
+        let len = match (end_self, end_open, end_close) {
+            (Some(s), Some(o), _) if s + 1 == o => s + 2,
+            (_, _, Some(c)) => c + close_item.len(),
+            _ => break,
+        };
+        out.push(tail[..len].to_string());
+        rest = &tail[len..];
+    }
+    out
+}
+
+fn parse_usize_attr(tag: &str, attr: &str) -> usize {
+    let needle = format!(r#"{attr}=""#);
+    let start = tag
+        .find(&needle)
+        .unwrap_or_else(|| panic!("Missing attribute {attr} in {tag}"))
+        + needle.len();
+    let end = tag[start..].find('"').unwrap() + start;
+    tag[start..end].parse().unwrap()
+}
+
+struct CellStyleXml {
+    font: String,
+    fill: String,
+    border: String,
+}
+
+fn resolve_cell_style_xml(sheet_xml: &str, styles_xml: &str, cell_ref: &str) -> CellStyleXml {
+    let fonts = extract_xml_tags(styles_xml, "fonts", "font");
+    let fills = extract_xml_tags(styles_xml, "fills", "fill");
+    let borders = extract_xml_tags(styles_xml, "borders", "border");
+    let xfs = extract_xml_tags(styles_xml, "cellXfs", "xf");
+
+    let needle = format!(r#"<c r="{cell_ref}""#);
+    let start = sheet_xml
+        .find(&needle)
+        .unwrap_or_else(|| panic!("Missing cell {cell_ref} in {sheet_xml}"));
+    let end = sheet_xml[start..].find('>').unwrap() + start + 1;
+    let c_tag = &sheet_xml[start..end];
+    let xf_idx = parse_usize_attr(c_tag, "s");
+    let xf = &xfs[xf_idx];
+    let font_id = parse_usize_attr(xf, "fontId");
+    let fill_id = parse_usize_attr(xf, "fillId");
+    let border_id = parse_usize_attr(xf, "borderId");
+    CellStyleXml {
+        font: fonts[font_id].clone(),
+        fill: fills[fill_id].clone(),
+        border: borders[border_id].clone(),
+    }
+}
+
 fn populate_table_cells(table: &mut TableSpec) {
     for row in &mut table.rows {
         if let RowSpec::Data(d) = row {
@@ -525,6 +599,76 @@ fn test_scenario_7_input_blue_vs_formula_black_color_coding() {
 
     // Verify format cache distinguishes input vs formula styles
     assert_eq!(format_cache.len(), 3);
+
+    // Emit a real workbook and inspect xl/styles.xml <font><color rgb="..."/> entries
+    let mut table = TableSpec::new("ColorTable", "Color Coding");
+    table
+        .columns
+        .push(ColumnSpec::descriptor("line_item", "Line Item"));
+    table
+        .columns
+        .push(ColumnSpec::new("amount").with_header("Amount"));
+    table.rows.push(
+        RowSpec::new("input_rev")
+            .with_cell("line_item", CellInput::string("Revenue"))
+            .with_cell("amount", CellInput::number(100.0)),
+    );
+    table.rows.push(
+        RowSpec::new("calc_rev")
+            .with_cell("line_item", CellInput::string("Doubled Revenue"))
+            .with_cell(
+                "amount",
+                CellInput::formula("ColorTable[\"input_rev\", @col] * 2"),
+            ),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "ColorCodingModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("ColorTable")]),
+        }],
+    };
+
+    let buffer = Compiler::emit_workbook(&manifest, &[table], &EmissionOptions::default()).unwrap();
+    let sheet_xml = read_zip_entry(&buffer, "xl/worksheets/sheet1.xml");
+    let styles_xml = read_zip_entry(&buffer, "xl/styles.xml");
+
+    // Layout: Row 2 = title, Row 3 = title gutter, Row 4 = headers, Row 5 = input_rev, Row 6 = calc_rev
+    // Columns: B = line_item (descriptor), C = amount (measure)
+    let b5_desc = resolve_cell_style_xml(&sheet_xml, &styles_xml, "B5");
+    let c5_input = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C5");
+    let b6_desc = resolve_cell_style_xml(&sheet_xml, &styles_xml, "B6");
+    let c6_formula = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C6");
+
+    assert!(
+        b5_desc.font.contains(r#"<color rgb="FF000000"/>"#),
+        "Descriptor cell B5 must emit black font (#000000): {}",
+        b5_desc.font
+    );
+    assert!(
+        c5_input.font.contains(r#"<color rgb="FF0F40FF"/>"#),
+        "Measure input cell C5 must emit corporate_navy input blue (#0F40FF): {}",
+        c5_input.font
+    );
+    assert!(
+        b6_desc.font.contains(r#"<color rgb="FF000000"/>"#),
+        "Descriptor cell B6 must emit black font (#000000): {}",
+        b6_desc.font
+    );
+    assert!(
+        c6_formula.font.contains(r#"<color rgb="FF000000"/>"#),
+        "Formula cell C6 must emit formula black font (#000000): {}",
+        c6_formula.font
+    );
+    assert_ne!(c5_input.font, c6_formula.font);
+    assert_ne!(c5_input.font, b5_desc.font);
 }
 
 // ----------------------------------------------------------------------------
@@ -607,8 +751,9 @@ fn test_scenario_8_collapsible_row_group_outlining() {
     assert!(shared_strings.contains("Operating Expenses"));
     assert!(shared_strings.contains("Marketing &amp; Growth"));
 
-    // Default table has collapsible: false -> no outline brackets on rows
+    // Default table has collapsible: false -> no outline brackets or summaryBelow override
     assert!(!sheet_xml.contains("outlineLevel="));
+    assert!(!sheet_xml.contains("summaryBelow="));
 
     // OpenXML styles define indentation levels for descriptor cells and sub-headers
     assert!(styles_xml.contains("indent=\"1\""));
@@ -622,10 +767,73 @@ fn test_scenario_8_collapsible_row_group_outlining() {
             .unwrap();
 
     let coll_sheet_xml = read_zip_entry(&collapsible_buffer, "xl/worksheets/sheet1.xml");
-    // Table body rows are grouped into level 1 under the title banner
-    assert!(coll_sheet_xml.contains("outlineLevel=\"1\""));
     // Outline symbols are positioned above the range (summaryBelow="0")
     assert!(coll_sheet_xml.contains("summaryBelow=\"0\""));
+
+    // Verify exact per-row outlineLevel="1" boundaries:
+    // Title row r="2" is ungrouped; rows r="3"..="10" (gutter, headers, section headers, data rows) are level 1
+    let row_tags = extract_xml_tags(&coll_sheet_xml, "sheetData", "row");
+    let mut ungrouped_rows = Vec::new();
+    let mut outlined_level_1_rows = Vec::new();
+    for row_xml in &row_tags {
+        let open_end = row_xml.find('>').unwrap() + 1;
+        let open_tag = &row_xml[..open_end];
+        let row_num = parse_usize_attr(open_tag, "r");
+        if open_tag.contains(r#"outlineLevel="1""#) {
+            outlined_level_1_rows.push(row_num);
+        } else {
+            assert!(
+                !open_tag.contains("outlineLevel="),
+                "Unexpected outlineLevel on row {row_num}: {open_tag}"
+            );
+            ungrouped_rows.push(row_num);
+        }
+    }
+    assert_eq!(ungrouped_rows, vec![2]);
+    assert_eq!(outlined_level_1_rows, (3..=10).collect::<Vec<_>>());
+
+    // Boundary guard: single-row titleless, headerless collapsible table (start_row == end_row)
+    // must emit neither outlineLevel nor summaryBelow
+    let mut single_row_table = TableSpec::new("SingleRow", "");
+    single_row_table.collapsible = true;
+    single_row_table.columns.push(ColumnSpec::new("val"));
+    single_row_table
+        .rows
+        .push(RowSpec::new("r1").with_cell("val", CellInput::number(42.0)));
+
+    let single_manifest = ProjectManifest {
+        model_name: "SingleRowOutlineModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Single".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("SingleRow")]),
+        }],
+    };
+    let single_compiled =
+        Compiler::compile(&single_manifest, std::slice::from_ref(&single_row_table)).unwrap();
+    let single_placement = single_compiled
+        .layout_map
+        .get_table(&TableId::from("SingleRow"))
+        .expect("SingleRow placement must exist");
+    assert_eq!(single_placement.start_row, single_placement.end_row);
+
+    let single_buffer = single_compiled
+        .emit_workbook(&EmissionOptions::default())
+        .unwrap();
+    let single_sheet_xml = read_zip_entry(&single_buffer, "xl/worksheets/sheet1.xml");
+    assert!(
+        !single_sheet_xml.contains("outlineLevel="),
+        "Single-row collapsible table must not emit outlineLevel: {single_sheet_xml}"
+    );
+    assert!(
+        !single_sheet_xml.contains("summaryBelow="),
+        "Single-row collapsible table must not emit summaryBelow: {single_sheet_xml}"
+    );
 }
 
 // ----------------------------------------------------------------------------
@@ -1321,13 +1529,6 @@ fn test_scenario_15_column_gutter_row_formatting_and_header_border_continuity() 
         Some(xml[tag_start..tag_end].to_string())
     };
 
-    let get_style_attr = |tag: &str| -> usize {
-        let s_idx = tag.find("s=\"").unwrap();
-        let rest = &tag[s_idx + 3..];
-        let end = rest.find('"').unwrap();
-        rest[..end].parse::<usize>().unwrap()
-    };
-
     // Header bottom tier is row 4:
     // C4 is the column gutter cell on the bottom header tier -> must be emitted with bottom border
     let c4_tag = extract_cell_tag(&sheet_xml, "C4")
@@ -1363,48 +1564,71 @@ fn test_scenario_15_column_gutter_row_formatting_and_header_border_continuity() 
         .expect("C8 (gutter on Shaded row) must be emitted with background shade");
     assert!(!c8_tag.contains("t=\"s\""), "C8 gutter must be blank");
 
-    // Verify borderId on C6 style in styles.xml points to a border with double bottom
-    let c6_style_id = get_style_attr(&c6_tag);
-    // Find <xf ...> at index c6_style_id within <cellXfs>
-    let cell_xfs_start = styles_xml.find("<cellXfs").expect("<cellXfs> not found");
-    let cell_xfs_end = styles_xml[cell_xfs_start..].find("</cellXfs>").unwrap() + cell_xfs_start;
-    let cell_xfs_xml = &styles_xml[cell_xfs_start..cell_xfs_end];
-
-    let mut target_border_id: Option<usize> = None;
-    for (current_idx, xf) in cell_xfs_xml.split("<xf ").skip(1).enumerate() {
-        if current_idx == c6_style_id {
-            if let Some(b_idx) = xf.find("borderId=\"") {
-                let rest = &xf[b_idx + 10..];
-                let end = rest.find('"').unwrap();
-                target_border_id = Some(rest[..end].parse::<usize>().unwrap());
-            }
-            break;
-        }
-    }
-
-    let border_id =
-        target_border_id.expect("borderId attribute must exist on Total gutter cell xf");
-    // Verify that the border at border_id in <borders> contains double bottom
-    let borders_start = styles_xml.find("<borders").expect("<borders> not found");
-    let borders_end = styles_xml[borders_start..].find("</borders>").unwrap() + borders_start;
-    let borders_xml = &styles_xml[borders_start..borders_end];
-
-    let mut found_double_bottom = false;
-    for (b_idx, b) in borders_xml
-        .split("<border>")
-        .skip(1)
-        .chain(borders_xml.split("<border ").skip(1))
-        .enumerate()
-    {
-        if b_idx == border_id {
-            found_double_bottom =
-                b.contains("<bottom style=\"double\">") || b.contains("style=\"double\"");
-            break;
-        }
-    }
+    // Verify resolved OpenXML border and fill styles via tag-aware XML helpers
+    let c4_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C4");
+    let d4_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "D4");
     assert!(
-        found_double_bottom,
-        "Total gutter cell border must contain double bottom style"
+        c4_style.border.contains(r#"<bottom style="thin">"#),
+        "Header gutter C4 must carry thin bottom border: {}",
+        c4_style.border
+    );
+    assert!(
+        !c4_style.border.contains("<top style="),
+        "Header gutter C4 must not carry a top border: {}",
+        c4_style.border
+    );
+    assert_eq!(c4_style.border, d4_style.border);
+    assert!(
+        c4_style.fill.contains(r#"patternType="none""#),
+        "Header gutter C4 must carry no fill under corporate_navy: {}",
+        c4_style.fill
+    );
+
+    let c6_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C6");
+    assert!(
+        c6_style.border.contains(r#"<top style="thin">"#),
+        "Total gutter C6 must carry thin top border: {}",
+        c6_style.border
+    );
+    assert!(
+        c6_style.border.contains(r#"<bottom style="double">"#),
+        "Total gutter C6 must carry double bottom border: {}",
+        c6_style.border
+    );
+    assert!(
+        c6_style.fill.contains(r#"patternType="none""#),
+        "Total gutter C6 must carry no fill under corporate_navy: {}",
+        c6_style.fill
+    );
+
+    let c7_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C7");
+    assert!(
+        c7_style.border.contains(r#"<top style="thin">"#),
+        "Subtotal gutter C7 must carry thin top border: {}",
+        c7_style.border
+    );
+    assert!(
+        !c7_style.border.contains("<bottom style="),
+        "Subtotal gutter C7 must not carry a bottom border: {}",
+        c7_style.border
+    );
+    assert!(
+        c7_style.fill.contains(r#"patternType="none""#),
+        "Subtotal gutter C7 must carry no fill under corporate_navy: {}",
+        c7_style.fill
+    );
+
+    let c8_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C8");
+    assert!(
+        !c8_style.border.contains("style="),
+        "Muted-shade gutter C8 must carry no borders: {}",
+        c8_style.border
+    );
+    assert!(
+        c8_style.fill.contains(r#"patternType="solid""#)
+            && c8_style.fill.contains(r#"rgb="FFFAFAFA""#),
+        "Muted-shade gutter C8 must carry corporate_navy shade_muted_fill (#FAFAFA): {}",
+        c8_style.fill
     );
 }
 

@@ -390,6 +390,71 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       expect(compiled.unreferencedInputs({ tables: ["Inputs"] })).toEqual([
         { table: "Inputs", row: "unused", col: "v" },
       ])
+      expect(compiled.diagnostics({ codes: ["UNREFERENCED_INPUT"] })).toEqual(
+        []
+      )
+
+      const unrefDiags = compiled.diagnostics({
+        codes: ["UNREFERENCED_INPUT"],
+        inputTables: ["Inputs"],
+      })
+      expect(unrefDiags).toHaveLength(1)
+      expect(unrefDiags[0]?.code).toBe("UNREFERENCED_INPUT")
+      expect(unrefDiags[0]?.severity).toBe("warning")
+      expect(unrefDiags[0]?.table).toBe("Inputs")
+      expect(unrefDiags[0]?.coordinate).toEqual({
+        table: "Inputs",
+        row: "unused",
+        col: "v",
+      })
+      expect(
+        compiled
+          .diagnostics({ inputTables: ["Inputs"] })
+          .some(
+            (d) =>
+              d.code === "UNREFERENCED_INPUT" &&
+              d.coordinate?.table === "Inputs" &&
+              d.coordinate.row === "unused"
+          )
+      ).toBe(true)
+
+      const unrefReport = compiled.check({ inputTables: ["Inputs"] })
+      const unrefItem = unrefReport.items.find(
+        (item) => item.code === "UNREFERENCED_INPUT"
+      )
+      expect(unrefItem).toBeDefined()
+      expect(unrefItem?.severity).toBe("warning")
+      expect(unrefItem?.count).toBe(1)
+      expect(unrefItem?.affectedTargets).toEqual(['Inputs["unused", "v"]'])
+      expect(unrefItem?.nextAction).toEqual({
+        kind: "unreferenced_inputs",
+        tables: ["Inputs"],
+      })
+      expect(Object.isFrozen(unrefItem?.nextAction)).toBe(true)
+      if (unrefItem?.nextAction.kind === "unreferenced_inputs") {
+        expect(Object.isFrozen(unrefItem.nextAction.tables)).toBe(true)
+      }
+
+      // CheckReport.toJSON() defensive copy and toMarkdown() round-trip for unreferenced_inputs
+      const unrefJson = unrefReport.toJSON()
+      const unrefJsonItem = unrefJson.items.find(
+        (item) => item.code === "UNREFERENCED_INPUT"
+      )
+      expect(unrefJsonItem).toBeDefined()
+      if (unrefJsonItem?.nextAction.kind === "unreferenced_inputs") {
+        ;(unrefJsonItem.nextAction.tables as string[]).push("MUTATED")
+      }
+      expect(unrefItem?.nextAction).toEqual({
+        kind: "unreferenced_inputs",
+        tables: ["Inputs"],
+      })
+      const unrefRoundtrip = new CheckReport(unrefReport.toJSON())
+      expect(unrefRoundtrip.toJSON()).toEqual(unrefReport.toJSON())
+      expect(unrefRoundtrip.toMarkdown()).toBe(unrefReport.toMarkdown())
+      expect(unrefReport.toMarkdown()).toContain(
+        'model.unreferencedInputs({ tables: ["Inputs"] })'
+      )
+
       expect(
         compiled
           .diagnostics({ codes: ["VECTOR_LITERAL_OVERRIDE"] })
@@ -413,6 +478,93 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       expect(inspected.cells['SumTbl["r3", "m1"]']?.note).toBe("Cell note")
       expect(inspected.cells['SumTbl["r3", "m2"]']?.note).toBeNull()
     } finally {
+      compiled.dispose()
+    }
+  })
+
+  it("Scenario 6 & 7 parity: SUBTITLE_OVERFLOW, FORMULA_COMPLEXITY, and RecomputedModel inputTables", () => {
+    const model = new Model({ name: "ParityDiagsTS" })
+
+    const sSub = model.addSheet("Subs")
+    const tClip = sSub.addTable("SubClip", "SubClip", {
+      subtitle: "A".repeat(30),
+    })
+    tClip.addColumn("c1", { header: "C1" })
+    tClip.addColumn("c2", { header: "C2" })
+    tClip.addRow("r1", { cells: { c1: 1, c2: 2 } })
+
+    const tRight = sSub.addTable("SubRight", "SubRight")
+    tRight.addColumn("c1", { header: "C1" })
+    tRight.addRow("r1", { cells: { c1: 1 } })
+
+    const tClean = sSub.addTable("SubClean", "SubClean", {
+      subtitle: "B".repeat(20),
+    })
+    tClean.addColumn("c1", { header: "C1" })
+    tClean.addRow("r1", { cells: { c1: 1 } })
+
+    sSub.setBands([
+      { lanes: [{ tables: [tClip] }, { tables: [tRight] }] },
+      tClean,
+    ])
+
+    const sMain = model.addSheet("Main")
+    const fc = sMain.addTable("FC", "FC")
+    fc.addColumn("c1", { header: "C1" })
+    for (let i = 1; i <= 50; i++) {
+      fc.addRow(`r${i}`, { cells: { c1: i } })
+    }
+    fc.addRow("sum50", {
+      cells: { c1: new Cell({ expr: 'SUM(FC["r1".."r50", @col])' }) },
+    })
+    const chain = Array.from(
+      { length: 21 },
+      (_, idx) => `FC["r${idx + 1}", @col]`
+    ).join(" + ")
+    fc.addRow("chain21", { cells: { c1: new Cell({ expr: chain }) } })
+
+    const inp = sMain.addTable("Inputs", "Inputs")
+    inp.addColumn("v", { header: "V" })
+    inp.addRow("used", { cells: { v: 10 } })
+    inp.addRow("unused", { cells: { v: 20 } })
+
+    const disp = sMain.addTable("Display", "Display")
+    disp.addColumn("v", { header: "V" })
+    disp.addRow("out", {
+      cells: { v: new Cell({ expr: 'Inputs["used", "v"] * 2' }) },
+    })
+
+    const compiled = model.compile()
+    const recomp = compiled.recompute({ 'Inputs["used", "v"]': 15 })
+    try {
+      const subDiags = compiled.diagnostics({ codes: ["SUBTITLE_OVERFLOW"] })
+      expect(subDiags.map((d) => d.table)).toEqual(["SubClip"])
+      const layoutMd = compiled.toMarkdown("layout")
+      expect(layoutMd).toContain("## Diagnostics")
+      expect(layoutMd).toContain("SUBTITLE_OVERFLOW")
+
+      const fcDiags = compiled.diagnostics({ codes: ["FORMULA_COMPLEXITY"] })
+      expect(fcDiags.map((d) => d.coordinate)).toEqual([
+        { table: "FC", row: "chain21", col: "c1" },
+      ])
+      expect(fcDiags[0]?.message).toContain("21 syntactic references")
+
+      expect(recomp.check({ inputTables: ["Inputs"] }).toJSON()).toEqual(
+        compiled.check({ inputTables: ["Inputs"] }).toJSON()
+      )
+      expect(
+        recomp.diagnostics({
+          codes: ["UNREFERENCED_INPUT"],
+          inputTables: ["Inputs"],
+        })
+      ).toEqual(
+        compiled.diagnostics({
+          codes: ["UNREFERENCED_INPUT"],
+          inputTables: ["Inputs"],
+        })
+      )
+    } finally {
+      recomp.dispose()
       compiled.dispose()
     }
   })

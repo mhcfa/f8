@@ -7,9 +7,11 @@ import os
 import stat
 import subprocess
 import sys
+import tomllib
 import zipfile
 from importlib.resources import files
 from pathlib import Path
+from typing import cast
 
 import f8
 import f8.cli as cli_module
@@ -343,11 +345,24 @@ def test_version_flag_outputs_package_version(
     flag: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Verify --version and -V print the Cargo workspace version and exit with 0."""
+    repo_root = Path(__file__).resolve().parents[2]
+    cargo_toml = cast(
+        dict[str, dict[str, dict[str, str]]],
+        tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8")),
+    )
+    workspace_version = cargo_toml["workspace"]["package"]["version"]
+    package_json = cast(
+        dict[str, object],
+        json.loads((repo_root / "package.json").read_text(encoding="utf-8")),
+    )
+
     with pytest.raises(SystemExit) as exc_info:
         main([flag])
     assert exc_info.value.code == 0
     captured = capsys.readouterr()
-    assert captured.out.strip() == f"f8 {f8.__version__}"
+    assert f8.__version__ == workspace_version
+    assert f8.__version__ == package_json["version"]
+    assert captured.out.strip() == f"f8 {workspace_version}"
     assert len(f8.__version__.split(".")) >= 3
 
 

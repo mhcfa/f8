@@ -29,6 +29,7 @@ function ensureDistBuilt(): void {
     join(DIST_SRC_DIR, "model.d.ts"),
     join(DIST_SRC_DIR, "wasm.js"),
     join(DIST_SRC_DIR, "wasm.d.ts"),
+    join(DIST_WASM_DIR, "f8_wasm_bg.wasm"),
     join(DIST_WASM_DIR, "version.js"),
     join(DIST_WASM_DIR, "version.d.ts"),
   ]
@@ -300,10 +301,45 @@ describe("TypeScript SDK module hygiene and runtime safety", () => {
     expect(modelDts).not.toMatch(/\binterface\s+SymbolConstructor\b/)
 
     // Simulate browser environment (no Node process) against built public entrypoint
+    const distWasmBgPath = join(DIST_WASM_DIR, "f8_wasm_bg.wasm")
     const script = [
+      'import { readFileSync } from "node:fs";',
+      `const wasmBytes = new Uint8Array(readFileSync(${JSON.stringify(distWasmBgPath)}));`,
       'Object.defineProperty(globalThis, "process", { value: undefined, configurable: true, writable: true });',
       `const mod = await import(${JSON.stringify(pathToFileURL(distIndexPath).href)});`,
-      "console.log(JSON.stringify({ version: mod.VERSION, hasCompile: typeof mod.compile === 'function', hasInit: typeof mod.init === 'function' }));",
+      'const manifest = { modelName: "BrowserModel", sheets: [{ name: "Main", bands: [{ lanes: [{ tables: ["T"] }] }] }] };',
+      'const tables = [{ id: "T", title: "T", columns: [{ kind: "data", id: "c1", headers: ["Val"] }], rows: [{ kind: "data", id: "r1", cells: { c1: 42 } }] }];',
+      "function capture(fn) { try { fn(); return null; } catch (err) { return err; } }",
+      "const preSyncErr = capture(() => mod.ensureInitSync());",
+      "const preCompileErr = capture(() => mod.compile(manifest, tables));",
+      "await mod.init(wasmBytes);",
+      "mod.ensureInitSync();",
+      "const compiled = mod.compile(manifest, tables);",
+      "let val, xlsxLen, xlsxMagic, saveErr;",
+      "try {",
+      '  val = compiled.num("T", "r1", "c1");',
+      "  const xlsx = compiled.emitWorkbook();",
+      "  xlsxLen = xlsx.byteLength;",
+      "  xlsxMagic = Array.from(xlsx.subarray(0, 4));",
+      '  saveErr = capture(() => compiled.save("out.xlsx"));',
+      "} finally {",
+      "  compiled.dispose();",
+      "}",
+      "console.log(JSON.stringify({",
+      "  version: mod.VERSION,",
+      "  hasCompile: typeof mod.compile === 'function',",
+      "  hasInit: typeof mod.init === 'function',",
+      "  preSyncIsBaseF8: preSyncErr instanceof mod.F8Error && preSyncErr.constructor === mod.F8Error,",
+      "  preSyncMsg: preSyncErr instanceof Error ? preSyncErr.message : String(preSyncErr),",
+      "  preCompileIsBaseF8: preCompileErr instanceof mod.F8Error && preCompileErr.constructor === mod.F8Error,",
+      "  preCompileMsg: preCompileErr instanceof Error ? preCompileErr.message : String(preCompileErr),",
+      "  val,",
+      "  xlsxLen,",
+      "  xlsxMagic,",
+      "  saveIsEmission: saveErr instanceof mod.EmissionError && saveErr instanceof mod.F8Error && saveErr.constructor === mod.EmissionError,",
+      "  saveMsg: saveErr instanceof Error ? saveErr.message : String(saveErr),",
+      "  saveCauseMsg: saveErr instanceof Error && saveErr.cause instanceof Error ? saveErr.cause.message : null,",
+      "}));",
     ].join("\n")
     const res = spawnSync(
       process.execPath,
@@ -314,11 +350,42 @@ describe("TypeScript SDK module hygiene and runtime safety", () => {
     )
     expect(res.status).toBe(0)
     expect(res.stderr).toBe("")
-    expect(JSON.parse(res.stdout.trim())).toEqual({
-      version: pkg.version,
-      hasCompile: true,
-      hasInit: true,
-    })
+    const browserResult = JSON.parse(res.stdout.trim()) as {
+      version: string
+      hasCompile: boolean
+      hasInit: boolean
+      preSyncIsBaseF8: boolean
+      preSyncMsg: string
+      preCompileIsBaseF8: boolean
+      preCompileMsg: string
+      val: number
+      xlsxLen: number
+      xlsxMagic: number[]
+      saveIsEmission: boolean
+      saveMsg: string
+      saveCauseMsg: string | null
+    }
+    expect(browserResult.version).toBe(pkg.version)
+    expect(browserResult.hasCompile).toBe(true)
+    expect(browserResult.hasInit).toBe(true)
+    expect(browserResult.preSyncIsBaseF8).toBe(true)
+    expect(browserResult.preSyncMsg).toContain(
+      "Synchronous WASM initialization requires Node.js, Bun, or Deno; call await init() in browser environments"
+    )
+    expect(browserResult.preCompileIsBaseF8).toBe(true)
+    expect(browserResult.preCompileMsg).toContain(
+      "Synchronous WASM initialization requires Node.js, Bun, or Deno; call await init() in browser environments"
+    )
+    expect(browserResult.val).toBe(42)
+    expect(browserResult.xlsxLen).toBeGreaterThan(1000)
+    expect(browserResult.xlsxMagic).toEqual([0x50, 0x4b, 0x03, 0x04])
+    expect(browserResult.saveIsEmission).toBe(true)
+    expect(browserResult.saveMsg).toContain(
+      "Failed to save workbook to 'out.xlsx'"
+    )
+    expect(browserResult.saveCauseMsg).toBe(
+      "save() requires filesystem support (node:fs)"
+    )
   })
 
   it.each([
