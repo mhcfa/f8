@@ -54,12 +54,12 @@ Read `docs/architecture.md` before planning or modifying code for module boundar
 
 - Python: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest` (run `uv run maturin develop` first in PyO3 repos after Rust changes).
 - Rust: `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
-- TypeScript & React: `pnpm typecheck && pnpm lint && pnpm format:check && pnpm build`
+- TypeScript & React: `pnpm typecheck && pnpm lint && pnpm format:check && pnpm build` (run `pnpm build` first when TS imports generated or WASM artifacts; run `pnpm test` when defined).
 
 ## Writing & git
 
 - On agent instructions (`AGENTS.md`, `SKILL.md`, `references/`), write calm, direct imperative sentences (`skill-authoring`), keeping `Key: value` for lookup maps and structured templates.
-- On internal docs, specs, and reports (`docs/architecture.md`, `docs/specs/drafts/`, `docs/issues/`), use clear headings and one point per bullet with unbolded `Key: value` labels.
+- On internal docs, specs, and reports (`docs/architecture.md`, `docs/design/`, `docs/specs/drafts/`, `docs/issues/`), use clear headings and one point per bullet with unbolded `Key: value` labels.
 - On reader-facing docs and copy (`README.md`, CLI/UI text, user deliverables), write plain prose calibrated to the reader without internal `Key: value` shorthand.
 - Cite workspace files in backticks (no Markdown links) and omit LaTeX across internal docs and agent instructions unless requested.
 - Follow Conventional Commits (`<type>(<scope>): <summary>`) in imperative lowercase without a trailing period; separate a contiguous hyphen-bullet body with a blank line, using scopes from `docs/architecture.md` or `git log`.
