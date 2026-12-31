@@ -4796,3 +4796,448 @@ fn test_scenario_6_omit_formula_cache_emits_default_zero_placeholder_for_numeric
         "expected cached <v>hello</v> for text formula: {txt_cached}"
     );
 }
+
+fn parse_xml_elements(xml: &str, container: &str, item: &str) -> Vec<String> {
+    let open_container = format!("<{container}");
+    let close_container = format!("</{container}>");
+    let Some(start) = xml.find(&open_container) else {
+        return Vec::new();
+    };
+    let body_start = xml[start..].find('>').unwrap() + start + 1;
+    let end = xml[body_start..].find(&close_container).unwrap() + body_start;
+    let section = &xml[body_start..end];
+    let open_item = format!("<{item}");
+    let close_item = format!("</{item}>");
+    let mut out = Vec::new();
+    let mut rest = section;
+    while let Some(pos) = rest.find(&open_item) {
+        let tail = &rest[pos..];
+        let end_self = tail.find("/>");
+        let end_open = tail.find('>');
+        let end_close = tail.find(&close_item);
+        let len = match (end_self, end_open, end_close) {
+            (Some(s), Some(o), _) if s + 1 == o => s + 2,
+            (_, _, Some(c)) => c + close_item.len(),
+            _ => break,
+        };
+        out.push(tail[..len].to_string());
+        rest = &tail[len..];
+    }
+    out
+}
+
+fn parse_xml_attr_str<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!(r#"{attr}=""#);
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')? + start;
+    Some(&tag[start..end])
+}
+
+fn cell_xf_and_numfmt(
+    sheet_xml: &str,
+    styles_xml: &str,
+    cell_ref: &str,
+) -> (usize, String, Option<String>) {
+    let c_elem = extract_cell_xml_element(sheet_xml, cell_ref);
+    let xf_idx: usize = parse_xml_attr_str(&c_elem, "s")
+        .unwrap_or_else(|| panic!("missing s attr on {cell_ref}: {c_elem}"))
+        .parse()
+        .unwrap();
+    let xfs = parse_xml_elements(styles_xml, "cellXfs", "xf");
+    let xf = xfs[xf_idx].clone();
+    let num_fmt_id = parse_xml_attr_str(&xf, "numFmtId").unwrap_or("0");
+    let num_fmts = parse_xml_elements(styles_xml, "numFmts", "numFmt");
+    let code = num_fmts.into_iter().find_map(|nf| {
+        if parse_xml_attr_str(&nf, "numFmtId") == Some(num_fmt_id) {
+            parse_xml_attr_str(&nf, "formatCode").map(ToString::to_string)
+        } else {
+            None
+        }
+    });
+    (xf_idx, xf, code)
+}
+
+#[test]
+fn test_descriptor_currency_formatted_markdown_and_xlsx_emission() {
+    use f8_core::compiler::compiled::{ModelMarkdownDetail, ModelMarkdownOptions};
+    use f8_core::model::format::{CurrencyCode, FormatPreset};
+    use f8_core::model::id::{ColId, RowId};
+
+    let fmt_cell = |compiled: &f8_core::compiler::CompiledModel, t: &str, r: &str, c: &str| {
+        compiled
+            .cell_formatted(&TableId::from(t), &RowId::from(r), &ColId::from(c))
+            .unwrap()
+    };
+
+    let mut t_eur = TableSpec::new("DescCurrEur", "Descriptor Currency EUR")
+        .with_currency(Some(CurrencyCode::Eur));
+    t_eur.columns = vec![
+        ColumnSpec::descriptor("d_unfmt", "Label"),
+        ColumnSpec::descriptor("d_tbl", "Table EUR").with_format(Some(FormatPreset::Currency)),
+        ColumnSpec::descriptor("d_col", "Col JPY")
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Jpy)),
+        ColumnSpec::new("m_gbp").with_header("Measure GBP"),
+    ];
+    t_eur.rows = vec![
+        RowSpec::new("r1")
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Gbp))
+            .with_cell("d_unfmt", "Line 1")
+            .with_cell("d_tbl", 100.0)
+            .with_cell("d_col", 200.0)
+            .with_cell("m_gbp", 300.0),
+        RowSpec::new("r2")
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Gbp))
+            .with_cell(
+                "d_unfmt",
+                CellInput::Detailed(DetailedCellInput {
+                    value: Some(ValueLiteral::Number(400.0)),
+                    format: Some(FormatPreset::Currency),
+                    currency: Some(CurrencyCode::Chf),
+                    ..Default::default()
+                }),
+            )
+            .with_cell("d_tbl", 500.0)
+            .with_cell("d_col", 600.0)
+            .with_cell("m_gbp", 700.0),
+    ];
+
+    let mut t_usd = TableSpec::new("DescCurrUsd", "Descriptor Currency USD");
+    t_usd.columns = vec![
+        ColumnSpec::descriptor("d_usd", "Fallback USD").with_format(Some(FormatPreset::Currency)),
+    ];
+    t_usd.rows = vec![
+        RowSpec::new("r1")
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Gbp))
+            .with_cell("d_usd", 1250.0),
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "DescCurrModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([
+                TableId::from("DescCurrEur"),
+                TableId::from("DescCurrUsd"),
+            ]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[t_eur, t_usd]).unwrap();
+    assert_eq!(fmt_cell(&compiled, "DescCurrEur", "r1", "d_tbl"), "€100");
+    assert_eq!(fmt_cell(&compiled, "DescCurrEur", "r1", "d_col"), "¥200");
+    assert_eq!(fmt_cell(&compiled, "DescCurrEur", "r1", "m_gbp"), "£300");
+    assert_eq!(
+        fmt_cell(&compiled, "DescCurrEur", "r2", "d_unfmt"),
+        "CHF400"
+    );
+    assert_eq!(fmt_cell(&compiled, "DescCurrUsd", "r1", "d_usd"), "$1,250");
+
+    let md = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Values,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        md.contains("€100"),
+        "markdown missing EUR descriptor:\n{md}"
+    );
+    assert!(
+        md.contains("¥200"),
+        "markdown missing JPY descriptor:\n{md}"
+    );
+    assert!(
+        md.contains("CHF400"),
+        "markdown missing CHF descriptor:\n{md}"
+    );
+    assert!(
+        md.contains("$1,250"),
+        "markdown missing USD descriptor:\n{md}"
+    );
+
+    let buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let sheet_xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    let styles_xml = read_zip_entry(&buf, "xl/styles.xml");
+
+    for (cell_id, expected_sym) in [
+        (CellId::new("DescCurrEur", "r1", "d_tbl"), "€#,##0"),
+        (CellId::new("DescCurrEur", "r1", "d_col"), "¥#,##0"),
+        (CellId::new("DescCurrEur", "r1", "m_gbp"), "£#,##0"),
+        (
+            CellId::new("DescCurrEur", "r2", "d_unfmt"),
+            "&quot;CHF&quot;#,##0",
+        ),
+        (CellId::new("DescCurrUsd", "r1", "d_usd"), "$#,##0"),
+    ] {
+        let a1 = &compiled.layout_map.get_cell(&cell_id).unwrap().a1;
+        let (_, _, fmt_code) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, a1);
+        let code = fmt_code.unwrap_or_else(|| panic!("expected custom numFmt on {cell_id} ({a1})"));
+        assert!(
+            code.contains(expected_sym),
+            "expected {expected_sym} on {cell_id} ({a1}), got {code}"
+        );
+    }
+
+    // Unformatted descriptor cell retains native General (no custom numFmt)
+    let unfmt_a1 = &compiled
+        .layout_map
+        .get_cell(&CellId::new("DescCurrEur", "r1", "d_unfmt"))
+        .unwrap()
+        .a1;
+    let (_, _, unfmt_code) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, unfmt_a1);
+    assert_eq!(unfmt_code, None);
+}
+
+#[test]
+fn test_preset_free_decimals_xlsx_emission_parity_and_theme_opt_out() {
+    use f8_core::model::theme::ThemeSpec;
+
+    let mut table = TableSpec::new("NoPresetDec", "Preset-Free Decimals");
+    table.columns = vec![
+        ColumnSpec::descriptor("d_dec4", "Desc Dec4").with_decimals(Some(4)),
+        ColumnSpec::descriptor("d_none", "Desc None"),
+        ColumnSpec::new("m_dec4")
+            .with_header("Meas Dec4")
+            .with_decimals(Some(4)),
+        ColumnSpec::new("m_dec0")
+            .with_header("Meas Dec0")
+            .with_decimals(Some(0)),
+        ColumnSpec::new("m_none").with_header("Meas None"),
+    ];
+    table.rows = vec![
+        RowSpec::new("pos")
+            .with_cell("d_dec4", 1234.5678)
+            .with_cell("d_none", "Label")
+            .with_cell("m_dec4", 1234.5678)
+            .with_cell("m_dec0", 1234.5)
+            .with_cell("m_none", 42.0),
+        RowSpec::new("neg")
+            .with_cell("d_dec4", -1234.5678)
+            .with_cell("d_none", 9.0)
+            .with_cell("m_dec4", -1234.5678)
+            .with_cell("m_dec0", -1234.5)
+            .with_cell("m_none", -42.0),
+        RowSpec::new("zero")
+            .with_cell("d_dec4", 0.0)
+            .with_cell("d_none", "Text")
+            .with_cell("m_dec4", 0.0)
+            .with_cell("m_dec0", 0.0)
+            .with_cell("m_none", 0.0),
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "PresetFreeEmit".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("NoPresetDec")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table.clone()]).unwrap();
+    let fmt_cell = |r: &str, c: &str| {
+        compiled
+            .cell_formatted(
+                &TableId::from("NoPresetDec"),
+                &f8_core::model::id::RowId::from(r),
+                &f8_core::model::id::ColId::from(c),
+            )
+            .unwrap()
+    };
+    // In-memory parity checks across positive, negative, zero
+    assert_eq!(fmt_cell("pos", "m_dec4"), "1,234.5678");
+    assert_eq!(fmt_cell("neg", "m_dec4"), "(1,234.5678)");
+    assert_eq!(fmt_cell("zero", "m_dec4"), "0.0000");
+    assert_eq!(fmt_cell("pos", "m_dec0"), "1,235");
+    assert_eq!(fmt_cell("neg", "m_dec0"), "(1,235)");
+    assert_eq!(fmt_cell("zero", "m_dec0"), "0");
+
+    let buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let sheet_xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    let styles_xml = read_zip_entry(&buf, "xl/styles.xml");
+
+    for (col, expected_code) in [
+        (
+            "d_dec4",
+            Some("#,##0.0000_);(#,##0.0000);&quot;-&quot;_);@_)"),
+        ),
+        ("d_none", None),
+        (
+            "m_dec4",
+            Some("#,##0.0000_);(#,##0.0000);&quot;-&quot;_);@_)"),
+        ),
+        ("m_dec0", Some("#,##0_);(#,##0);&quot;-&quot;_);@_)")),
+        ("m_none", Some("General_);(General);0_);@_)")),
+    ] {
+        let a1 = &compiled
+            .layout_map
+            .get_cell(&CellId::new("NoPresetDec", "pos", col))
+            .unwrap()
+            .a1;
+        let (_, _, code) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, a1);
+        assert_eq!(
+            code.as_deref(),
+            expected_code,
+            "numFmt mismatch for col={col} ({a1})"
+        );
+    }
+
+    // Compiled theme opt-out: "General{dec}" and "{dec}" at decimals: Some(0) emit native General
+    for template in ["General{dec}", "{dec}"] {
+        let mut opt_theme = Theme::corporate_navy();
+        opt_theme.number_formats.number = template.to_string();
+        let opt_manifest = ProjectManifest {
+            model_name: "OptOutEmit".to_string(),
+            theme: ThemeSpec::Custom(Box::new(opt_theme)),
+            sheets: manifest.sheets.clone(),
+        };
+        let opt_compiled = Compiler::compile(&opt_manifest, &[table.clone()]).unwrap();
+        let opt_buf = opt_compiled
+            .emit_workbook(&EmissionOptions::default())
+            .unwrap();
+        let opt_sheet = read_zip_entry(&opt_buf, "xl/worksheets/sheet1.xml");
+        let opt_styles = read_zip_entry(&opt_buf, "xl/styles.xml");
+        let m0_a1 = &opt_compiled
+            .layout_map
+            .get_cell(&CellId::new("NoPresetDec", "pos", "m_dec0"))
+            .unwrap()
+            .a1;
+        let (_, _, m0_code) = cell_xf_and_numfmt(&opt_sheet, &opt_styles, m0_a1);
+        assert_eq!(
+            m0_code, None,
+            "template={template:?} at decimals=0 must emit native General"
+        );
+    }
+}
+
+#[test]
+fn test_multiline_auto_headers_group_banners_quote_prefix_and_cr_cell_wrap_text() {
+    let mut table = TableSpec::new("MultiHdr", "Multiline Headers");
+    table
+        .columns
+        .push(ColumnSpec::descriptor("item", "Line\nItem"));
+    table.columns.push(
+        ColumnSpec::new("h1")
+            .with_group("Historical\nActuals")
+            .with_header("Revenue\n($M)"),
+    );
+    table.columns.push(
+        ColumnSpec::new("h2")
+            .with_group("Historical\nActuals")
+            .with_header("Revenue\r\n($ in millions)"),
+    );
+    table.columns.push(
+        ColumnSpec::new("f1")
+            .with_group("Forecast")
+            .with_header("=Revenue\n($M)"),
+    );
+    table.columns.push(
+        ColumnSpec::new("f2")
+            .with_group("Forecast")
+            .with_header("Plain"),
+    );
+    table
+        .columns
+        .push(ColumnSpec::new("cr_col").with_header("Line 1\rLine 2"));
+
+    table.rows.push(
+        RowSpec::new("r1")
+            .with_cell("item", "Alpha\rBeta")
+            .with_cell("h1", 10.0)
+            .with_cell("h2", 20.0)
+            .with_cell("f1", 30.0)
+            .with_cell("f2", 40.0)
+            .with_cell("cr_col", 50.0),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "MultilineHeaderEmit".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("MultiHdr")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    let buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let sheet_xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    let styles_xml = read_zip_entry(&buf, "xl/styles.xml");
+
+    // Layout rows: Title=2, title_gutter=3, Tier0 (group)=4, Tier1 (col headers)=5, r1=6
+    // Columns: item=B, h1=C, h2=D, f1=E, f2=F, cr_col=G
+
+    // 1. Multiline group banner anchor (C4) and continuation (D4) both emit wrapText="1", centerContinuous, and share one <xf>
+    let (c4_idx, c4_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "C4");
+    let (d4_idx, d4_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "D4");
+    assert_eq!(
+        c4_idx, d4_idx,
+        "multiline centerContinuous anchor C4 and continuation D4 must share one <xf>"
+    );
+    assert!(c4_xf.contains(r#"horizontal="centerContinuous""#));
+    assert!(c4_xf.contains(r#"wrapText="1""#));
+    assert!(d4_xf.contains(r#"wrapText="1""#));
+
+    // 2. Single-line group banner (E4, F4) remains unwrapped and shares one <xf>
+    let (e4_idx, e4_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "E4");
+    let (f4_idx, _, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "F4");
+    assert_eq!(e4_idx, f4_idx);
+    assert!(e4_xf.contains(r#"horizontal="centerContinuous""#));
+    assert!(!e4_xf.contains(r#"wrapText="1""#));
+
+    // 3. Multiline column headers (B5, C5, D5, G5) emit wrapText="1"
+    for addr in ["B5", "C5", "D5", "G5"] {
+        let (_, xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, addr);
+        assert!(
+            xf.contains(r#"wrapText="1""#),
+            "multiline header {addr} must emit wrapText=\"1\": {xf}"
+        );
+    }
+
+    // 4. Formula-trigger multiline header E5 ("=Revenue\n($M)") preserves BOTH wrapText="1" and quotePrefix="1"
+    let (_, e5_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "E5");
+    assert!(
+        e5_xf.contains(r#"wrapText="1""#) && e5_xf.contains(r#"quotePrefix="1""#),
+        "formula-trigger multiline header E5 must preserve wrapText and quotePrefix: {e5_xf}"
+    );
+
+    // 5. Single-line column header F5 ("Plain") stays unwrapped
+    let (_, f5_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "F5");
+    assert!(
+        !f5_xf.contains(r#"wrapText="1""#),
+        "single-line header F5 must not set wrapText=\"1\": {f5_xf}"
+    );
+
+    // 6. Standalone \r data cell B6 ("Alpha\rBeta") emits wrapText="1"
+    let (_, b6_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "B6");
+    assert!(
+        b6_xf.contains(r#"wrapText="1""#),
+        "standalone \\r data cell B6 must emit wrapText=\"1\": {b6_xf}"
+    );
+
+    // 7. Row heights remain automatic (no explicit ht="..." attributes on <row>)
+    assert!(
+        !sheet_xml.contains(" ht=\""),
+        "row heights must remain automatic: {sheet_xml}"
+    );
+}

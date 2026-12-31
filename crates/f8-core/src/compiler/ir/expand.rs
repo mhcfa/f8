@@ -8,7 +8,9 @@ use crate::model::error::ModelError;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 use crate::model::manifest::ProjectManifest;
-use crate::model::table::{CellInput, ColumnSpec, DataColumnSpec, DataRowSpec, RowSpec, TableSpec};
+use crate::model::table::{
+    AxisRole, CellInput, ColumnSpec, DataColumnSpec, DataRowSpec, RowSpec, TableSpec,
+};
 
 /// Expands a single table specification into an ordered vector of discrete cell calculation nodes.
 ///
@@ -267,29 +269,39 @@ fn resolve_decimals(
     col: &DataColumnSpec,
     table_id: &TableId,
 ) -> Result<Option<u32>, IrError> {
-    // Presets that do not support fractional precision always resolve to None
-    if let Some(format) = effective_format
-        && !format.supports_decimals()
+    // Presets that do not support fractional precision reject 0D overrides and clear inherited 1D rules
+    if let Some(preset) = effective_format
+        && !preset.supports_decimals()
     {
+        if let Some(decimals) = cell_decimals {
+            return Err(ModelError::InvalidPrecisionForPreset {
+                table: table_id.clone(),
+                context: format!("row '{}', column '{}' cell", row.id, col.id),
+                preset,
+                decimals,
+            }
+            .into());
+        }
         return Ok(None);
     }
 
     if cell_decimals.is_some() {
         Ok(cell_decimals)
-    } else if col.role.is_descriptor() {
-        Ok(col.decimals)
     } else {
-        match (row.decimals, col.decimals) {
-            (Some(rd), Some(cd)) if rd != cd => Err(IrError::DecimalsConflict {
-                table: table_id.clone(),
-                row: row.id.clone(),
-                column: col.id.clone(),
-                row_decimals: rd,
-                col_decimals: cd,
-            }),
-            (Some(rd), _) => Ok(Some(rd)),
-            (_, Some(cd)) => Ok(Some(cd)),
-            (None, None) => Ok(None),
+        match col.role {
+            AxisRole::Descriptor => Ok(col.decimals),
+            AxisRole::Measure => match (row.decimals, col.decimals) {
+                (Some(rd), Some(cd)) if rd != cd => Err(IrError::DecimalsConflict {
+                    table: table_id.clone(),
+                    row: row.id.clone(),
+                    column: col.id.clone(),
+                    row_decimals: rd,
+                    col_decimals: cd,
+                }),
+                (Some(rd), _) => Ok(Some(rd)),
+                (_, Some(cd)) => Ok(Some(cd)),
+                (None, None) => Ok(None),
+            },
         }
     }
 }
@@ -303,14 +315,40 @@ fn resolve_currency(
     table_currency: Option<CurrencyCode>,
     table_id: &TableId,
 ) -> Result<Option<CurrencyCode>, IrError> {
-    // Non-currency presets receive no currency denomination
-    if effective_format != Some(FormatPreset::Currency) {
-        return Ok(None);
-    }
-
-    // Descriptor axis isolates currency and prevents vector conflicts
-    if col.role.is_descriptor() {
-        return Ok(None);
+    // Non-currency presets reject 0D currency overrides and clear inherited 1D rules
+    match effective_format {
+        Some(FormatPreset::Currency) => {}
+        Some(
+            preset @ (FormatPreset::Number
+            | FormatPreset::Percentage
+            | FormatPreset::Multiple
+            | FormatPreset::BasisPoints
+            | FormatPreset::Date
+            | FormatPreset::Text
+            | FormatPreset::Integer),
+        ) => {
+            if let Some(currency) = cell_currency {
+                return Err(ModelError::InvalidCurrencyForPreset {
+                    table: table_id.clone(),
+                    context: format!("row '{}', column '{}' cell", row.id, col.id),
+                    preset,
+                    currency,
+                }
+                .into());
+            }
+            return Ok(None);
+        }
+        None => {
+            if let Some(currency) = cell_currency {
+                return Err(IrError::CurrencyRequiresCurrencyFormat {
+                    table: table_id.clone(),
+                    row: row.id.clone(),
+                    column: col.id.clone(),
+                    currency,
+                });
+            }
+            return Ok(None);
+        }
     }
 
     // Tier 1: Cell point override wins
@@ -318,19 +356,24 @@ fn resolve_currency(
         return Ok(cell_currency);
     }
 
-    // Tier 2: Vector rules (row and column)
-    match (row.currency, col.currency) {
-        (Some(rc), Some(cc)) if rc != cc => Err(IrError::CurrencyConflict {
-            table: table_id.clone(),
-            row: row.id.clone(),
-            column: col.id.clone(),
-            row_currency: rc,
-            col_currency: cc,
-        }),
-        (Some(rc), _) => Ok(Some(rc)),
-        (_, Some(cc)) => Ok(Some(cc)),
-        // Tier 3: Table default (defaults to USD)
-        (None, None) => Ok(Some(table_currency.unwrap_or(CurrencyCode::Usd))),
+    // Tier 2/3: Descriptor columns isolate row.currency; measure columns check row/col conflict
+    match col.role {
+        AxisRole::Descriptor => Ok(Some(
+            col.currency.or(table_currency).unwrap_or(CurrencyCode::Usd),
+        )),
+        AxisRole::Measure => match (row.currency, col.currency) {
+            (Some(rc), Some(cc)) if rc != cc => Err(IrError::CurrencyConflict {
+                table: table_id.clone(),
+                row: row.id.clone(),
+                column: col.id.clone(),
+                row_currency: rc,
+                col_currency: cc,
+            }),
+            (Some(rc), _) => Ok(Some(rc)),
+            (_, Some(cc)) => Ok(Some(cc)),
+            // Tier 3: Table default (defaults to USD)
+            (None, None) => Ok(Some(table_currency.unwrap_or(CurrencyCode::Usd))),
+        },
     }
 }
 

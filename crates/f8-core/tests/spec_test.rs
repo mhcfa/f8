@@ -2873,3 +2873,122 @@ fn test_multi_lane_collapsible_rejected_across_all_pass1_entrypoints() {
     );
     assert!(Compiler::compile(&manifest_single_lane, &tables_single_lane).is_ok());
 }
+
+#[test]
+fn test_print_header_footer_page_arithmetic_guard_and_utf16_limit() {
+    use f8_core::model::{
+        HeaderFooterSection, HeaderFooterSpec, MAX_EXCEL_HEADER_FOOTER_UTF16, Theme,
+        compile_header_footer, validate_header_footer_spec,
+    };
+
+    let theme = Theme::corporate_navy();
+    let prefix = r#"&L&8&K525252&"Aptos,Regular""#;
+
+    let compile_left = |template: &str, model_name: &str| {
+        let spec = HeaderFooterSpec {
+            left: Some(template.to_string()),
+            center: None,
+            right: None,
+        };
+        validate_header_footer_spec("S1", HeaderFooterSection::Footer, &spec, model_name).unwrap();
+        compile_header_footer("S1", HeaderFooterSection::Footer, &spec, model_name, &theme).unwrap()
+    };
+
+    // 1. Guarded {page} tokens followed by [whitespace]*[+-][whitespace]*[0-9] splice &8 after &P
+    for (template, model_name, expected_body) in [
+        ("Page {page}-2025", "Acme", "Page &P&8-2025"),
+        ("Page {page}+1", "Acme", "Page &P&8+1"),
+        ("Page {page} - 2025", "Acme", "Page &P&8 - 2025"),
+        ("Page {page}+ 5", "Acme", "Page &P&8+ 5"),
+        ("{page}{model}", "-2025", "&P&8-2025"),
+        ("{page}{model}", "+1", "&P&8+1"),
+        ("{page}+{model}", "2025", "&P&8+2025"),
+        ("{page}-1 / {page}+2", "Acme", "&P&8-1 / &P&8+2"),
+    ] {
+        assert_eq!(
+            compile_left(template, model_name),
+            format!("{prefix}{expected_body}"),
+            "guarded mismatch for template={template:?}, model={model_name:?}"
+        );
+    }
+
+    // 2. Unguarded templates remain untouched (never corrupting literal &P, trailing {page}, adjacent digits, or text)
+    for (template, model_name, expected_body) in [
+        ("A&P-2025", "Acme", "A&&P-2025"),
+        ("Page {page}", "Acme", "Page &P"),
+        ("{page}2025", "Acme", "&P2025"),
+        ("Page {page}-Forecast", "Acme", "Page &P-Forecast"),
+        (
+            "Page {page} of {pages} ({date})",
+            "Acme",
+            "Page &P of &N (&D)",
+        ),
+    ] {
+        assert_eq!(
+            compile_left(template, model_name),
+            format!("{prefix}{expected_body}"),
+            "unguarded mismatch for template={template:?}, model={model_name:?}"
+        );
+    }
+
+    // 3. 255 / 256 UTF-16 boundary includes spliced &8 guard (+2 UTF-16 code units)
+    let prefix_u16 = prefix.encode_utf16().count();
+    // "{page}-1" expands to "&P&8-1" (6 UTF-16 units)
+    let exact_guarded = format!(
+        "{}{{page}}-1",
+        "A".repeat(MAX_EXCEL_HEADER_FOOTER_UTF16 - prefix_u16 - 6)
+    );
+    let ok = compile_left(&exact_guarded, "Acme");
+    assert_eq!(ok.encode_utf16().count(), MAX_EXCEL_HEADER_FOOTER_UTF16);
+    assert!(ok.ends_with("&P&8-1"));
+
+    let over_guarded = format!(
+        "{}{{page}}-1",
+        "A".repeat(MAX_EXCEL_HEADER_FOOTER_UTF16 - prefix_u16 - 5)
+    );
+    let over_spec = HeaderFooterSpec {
+        left: Some(over_guarded),
+        center: None,
+        right: None,
+    };
+    let err = compile_header_footer(
+        "S1",
+        HeaderFooterSection::Footer,
+        &over_spec,
+        "Acme",
+        &theme,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        ModelError::PrintHeaderFooterTooLong {
+            utf16_len: 256,
+            max: 255,
+            ..
+        }
+    ));
+
+    // Same padding with non-arithmetic "{page}-A" expands to "&P-A" (4 UTF-16 units) -> 254 <= 255 -> Ok
+    let non_arith_same_pad = format!(
+        "{}{{page}}-A",
+        "A".repeat(MAX_EXCEL_HEADER_FOOTER_UTF16 - prefix_u16 - 5)
+    );
+    let ok_non_arith = compile_left(&non_arith_same_pad, "Acme");
+    assert_eq!(ok_non_arith.encode_utf16().count(), 254);
+    assert!(ok_non_arith.ends_with("&P-A"));
+}
+
+#[test]
+fn test_column_spec_max_header_chars_measures_widest_line() {
+    let lf = ColumnSpec::new("lf").with_header("Revenue\n($M)");
+    assert_eq!(lf.max_header_chars(), 7);
+
+    let crlf = ColumnSpec::new("crlf").with_header("Revenue\r\n($ in millions)");
+    assert_eq!(crlf.max_header_chars(), 15);
+
+    let cr = ColumnSpec::new("cr").with_header("Line 1\rLine 22");
+    assert_eq!(cr.max_header_chars(), 7);
+
+    let cjk = ColumnSpec::new("cjk").with_header("売上高\r\n(百万円)");
+    assert_eq!(cjk.max_header_chars(), 8);
+}

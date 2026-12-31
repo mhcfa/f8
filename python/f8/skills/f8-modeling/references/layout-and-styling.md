@@ -57,7 +57,7 @@ Selected on `model.add_sheet(..., layout="auto" | "grid", col_width=...)`:
 
 - `layout="auto"` (default):
   - Sizes each physical column independently to the widest header or data value across all tables spanning it (clamped between theme `min_col_width` and `max_col_width`, defaults `12.0..75.0`; `group` banners excluded from single-column width). Column A and gutter/gap-only columns use `gutter_col_width` (`2.0`).
-  - Text cells wider than `max_col_width` or containing `\n` enable text wrap; Excel auto-fits row heights.
+  - Text cells wider than `max_col_width` or containing `\n`/`\r`, and multiline column headers or `group` banners (`\n`/`\r`), size to their widest line and enable text wrap; Excel auto-fits row heights.
 - `layout="grid"` (optional `col_width` in `1.0..=255.0`, defaults to `theme.metrics.min_col_width`):
   - Assigns one uniform width `W` to every physical column covered by any data column, widening `W` above base `col_width` to fit the widest measure or non-text descriptor cell. Ignores `max_col_width`; if base `col_width` or computed `W` exceeds `255.0`, compilation fails with `SpecificationError` (never clamped). Column A and gutter/gap-only columns keep `gutter_col_width`.
   - Descriptor overflow spans: `descriptor` columns auto-span contiguous physical columns (`>= 1`) with zero merged cells. Anchor cells remain in the first column (preserving vertical `XLOOKUP`/`XMATCH`/`INDEX` slices and contiguous `measure` ranges), while blank runway cells carry continuous fills and horizontal summary borders (`subtotal`/`total`) and place right borders on the final column.
@@ -101,17 +101,17 @@ sheet.set_bands(
 
 ### Format Presets (`FormatPreset`)
 
-| Preset           | Default `decimals` | Supports `decimals` | Supports `currency` | In-memory sample (`+` / `-` / `0`)               | Notes                                                         |
-| :--------------- | :----------------- | :------------------ | :------------------ | :----------------------------------------------- | :------------------------------------------------------------ |
-| `"currency"`     | `0`                | `0..=14`            | Yes (default `usd`) | `"$1,250"` / `"($1,250)"` / `"$0"`               | Excel: zero displays `-`                                      |
-| `"number"`       | `0`                | `0..=14`            | No                  | `"1,250"` / `"(1,250)"` / `"0"`                  | Excel: zero displays `-`                                      |
-| `"percentage"`   | `1`                | `0..=14`            | No                  | `0.15` -> `"15.0%"` / `"(15.0%)"` / `"0.0%"`     | Scaled `100x` (store decimals); Excel: zero displays `-`      |
-| `"multiple"`     | `1`                | `0..=14`            | No                  | `"12.5x"` / `"(12.5x)"` / `"0.0x"`               | Excel: zero displays `-`                                      |
-| `"basis_points"` | `0`                | `0..=14`            | No                  | `150` -> `"150 bps"` / `"(150 bps)"` / `"0 bps"` | Unscaled (store bps directly); Excel: zero displays `-`       |
-| `"integer"`      | `None`             | No                  | No                  | `"2024"` / `"(2024)"` / `"0"`                    | Excel: zero displays `-`                                      |
-| `"date"`         | `None`             | No                  | No                  | `45657` -> `"2024-12-31"`                        | Expects Excel serial (Excel: `yyyy-mm-dd`)                    |
-| `"text"`         | `None`             | No                  | No                  | `"Sample"`                                       | Excel: text mask                                              |
-| `None` (default) | `None`             | In-memory only      | No                  | `"1,250"` / `"(12.5)"` / `"0"`                   | In-memory: 1 dec (trims `.0`) or `decimals`; Excel: `General` |
+| Preset           | Default `decimals` | Supports `decimals` | Supports `currency` | In-memory sample (`+` / `-` / `0`)               | Notes                                                                                                    |
+| :--------------- | :----------------- | :------------------ | :------------------ | :----------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
+| `"currency"`     | `0`                | `0..=14`            | Yes (default `usd`) | `"$1,250"` / `"($1,250)"` / `"$0"`               | Excel: zero displays `-`                                                                                 |
+| `"number"`       | `0`                | `0..=14`            | No                  | `"1,250"` / `"(1,250)"` / `"0"`                  | Excel: zero displays `-`                                                                                 |
+| `"percentage"`   | `1`                | `0..=14`            | No                  | `0.15` -> `"15.0%"` / `"(15.0%)"` / `"0.0%"`     | Scaled `100x` (store decimals); Excel: zero displays `-`                                                 |
+| `"multiple"`     | `1`                | `0..=14`            | No                  | `"12.5x"` / `"(12.5x)"` / `"0.0x"`               | Excel: zero displays `-`                                                                                 |
+| `"basis_points"` | `0`                | `0..=14`            | No                  | `150` -> `"150 bps"` / `"(150 bps)"` / `"0 bps"` | Unscaled (store bps directly); Excel: zero displays `-`                                                  |
+| `"integer"`      | `None`             | No                  | No                  | `"2024"` / `"(2024)"` / `"0"`                    | Excel: zero displays `-`                                                                                 |
+| `"date"`         | `None`             | No                  | No                  | `45657` -> `"2024-12-31"`                        | Expects Excel serial (Excel: `yyyy-mm-dd`)                                                               |
+| `"text"`         | `None`             | No                  | No                  | `"Sample"`                                       | Excel: text mask                                                                                         |
+| `None` (default) | `None`             | `0..=14`            | No                  | `"1,250"` / `"(12.5)"` / `"0"`                   | With `decimals`: uses `"number"` mask (in-memory & Excel); without: 1 dec (trims `.0`) / Excel `General` |
 
 ### Semantic Styles (`SemanticStyle`)
 

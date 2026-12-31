@@ -29,6 +29,7 @@ use crate::model::conditional_format::{
     CellComparisonOp, ConditionalFormatRule, ConditionalFormatSpec, ScaleAnchor, ScaleAnchorSlot,
     ThresholdValue,
 };
+use crate::model::contains_line_break;
 use crate::model::error::ModelError;
 use crate::model::format::SemanticStyle;
 use crate::model::id::SheetId;
@@ -38,7 +39,7 @@ use crate::model::print::{
     PRINT_MARGIN_LEFT, PRINT_MARGIN_RIGHT, PRINT_MARGIN_TOP, PageOrientation, PrintFitMode,
     compile_header_footer,
 };
-use crate::model::table::{ColumnSpec, RowSpec, TableSpec, ValueLiteral};
+use crate::model::table::{AxisRole, ColumnSpec, RowSpec, TableSpec, ValueLiteral};
 use crate::model::theme::Theme;
 use crate::value::{CellValue, normalize_zero};
 
@@ -354,14 +355,11 @@ impl WorkbookEmitter {
                             HeaderCellContent::Gutter => {
                                 // Gutter column: continue header bottom border and fill across gutter
                                 if emit_empty_cells {
-                                    let fmt = match tier.position {
-                                        HeaderTierPosition::Bottom => {
-                                            format_cache.col_header_format(false)
-                                        }
-                                        HeaderTierPosition::Upper => {
-                                            format_cache.col_header_upper_format(false)
-                                        }
-                                    };
+                                    let fmt = format_cache.col_header_format_for(
+                                        tier.position,
+                                        AxisRole::Measure,
+                                        false,
+                                    );
                                     for phys_col in cell.phys_start..=cell.phys_end {
                                         worksheet.write_blank(
                                             tier_row,
@@ -372,7 +370,8 @@ impl WorkbookEmitter {
                                 }
                             }
                             HeaderCellContent::GroupBannerAnchor { col: _, label } => {
-                                let super_fmt = format_cache.super_header_format();
+                                let super_fmt = format_cache
+                                    .super_header_format_for(contains_line_break(label));
                                 write_literal_string(
                                     worksheet,
                                     tier_row,
@@ -388,8 +387,10 @@ impl WorkbookEmitter {
                                     )?;
                                 }
                             }
-                            HeaderCellContent::GroupBannerContinuation { col: _ } => {
-                                let super_fmt = format_cache.super_header_format();
+                            HeaderCellContent::GroupBannerContinuation { col } => {
+                                let super_fmt = format_cache.super_header_format_for(
+                                    col.group.as_deref().is_some_and(contains_line_break),
+                                );
                                 for phys_col in cell.phys_start..=cell.phys_end {
                                     worksheet.write_blank(
                                         tier_row,
@@ -399,15 +400,11 @@ impl WorkbookEmitter {
                                 }
                             }
                             HeaderCellContent::ColumnHeader { col, label } => {
-                                let is_desc = col.role.is_descriptor();
-                                let fmt = match tier.position {
-                                    HeaderTierPosition::Bottom => {
-                                        format_cache.col_header_format(is_desc)
-                                    }
-                                    HeaderTierPosition::Upper => {
-                                        format_cache.col_header_upper_format(is_desc)
-                                    }
-                                };
+                                let fmt = format_cache.col_header_format_for(
+                                    tier.position,
+                                    col.role,
+                                    label.is_some_and(contains_line_break),
+                                );
 
                                 if let Some(text) = label {
                                     write_literal_string(

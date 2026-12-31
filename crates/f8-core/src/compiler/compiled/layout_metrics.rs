@@ -13,11 +13,11 @@ use crate::compiler::layout::{
     auto_col_width_from_chars, auto_header_chars, grid_base_width, measure_auto_cell_demand,
     measure_grid_cell_demand, required_header_width, resolve_header_tiers, round2,
 };
-use crate::model::display_width;
 use crate::model::id::{ColId, SheetId, TableId};
 use crate::model::manifest::{SheetLayoutSpec, SheetSpec};
 use crate::model::print::PrintFitMode;
 use crate::model::table::{AxisRole, ColumnSpec, DataColumnSpec, RowSpec, TableSpec};
+use crate::model::{contains_line_break, display_width, split_line_breaks};
 use crate::value::CellValue;
 
 pub(crate) const WIDTH_EPS: f64 = 1e-9;
@@ -334,21 +334,29 @@ fn col_width_to_points(w: f64) -> f64 {
     }
 }
 
-fn estimate_wrapped_cell_lines(text: &str, col_width: f64, indent: u8, data_size: f64) -> usize {
+fn estimate_multiline_row_height_pt(font_size: f64, lines: usize) -> f64 {
+    let single_line_h = estimate_single_line_row_height_pt(font_size);
+    if lines > 1 {
+        ((lines as f64) * (font_size * LINE_HEIGHT_RATIO) + WRAP_ROW_PADDING_PT).max(single_line_h)
+    } else {
+        single_line_h
+    }
+}
+
+fn estimate_wrapped_cell_lines(text: &str, col_width: f64, indent: u8, font_size: f64) -> usize {
     let inner_pt = col_width.max(0.0) * NORMAL_COL_CHAR_PT;
-    let char_pt = (data_size * WRAP_CHAR_WIDTH_RATIO).max(1.0);
+    let char_pt = (font_size * WRAP_CHAR_WIDTH_RATIO).max(1.0);
     let chars_per_line = (inner_pt / char_pt - f64::from(indent) * 2.0).max(1.0);
 
     let mut total_lines = 0usize;
-    for raw_segment in text.split('\n') {
-        let segment = raw_segment.strip_suffix('\r').unwrap_or(raw_segment);
+    for segment in split_line_breaks(text) {
         let seg_chars = display_width(segment);
         let seg_lines = if seg_chars == 0 {
             1
         } else {
             ((seg_chars as f64) / chars_per_line).ceil() as usize
         };
-        total_lines += seg_lines.max(1);
+        total_lines = total_lines.saturating_add(seg_lines.max(1));
     }
     total_lines.max(1)
 }
@@ -374,11 +382,66 @@ fn estimate_table_row_height_pt(
         && row <= h_end
     {
         let has_group = pt.table.columns.iter().any(|c| c.group().is_some());
-        if row == h_start && has_group {
-            estimate_single_line_row_height_pt(typo.super_header_size)
+        let base_font = if row == h_start && has_group {
+            typo.super_header_size
         } else {
-            estimate_single_line_row_height_pt(typo.col_header_size)
+            typo.col_header_size
+        };
+        let mut row_h = estimate_single_line_row_height_pt(base_font);
+
+        if let Some(tiers) = resolve_header_tiers(pt.table, p)
+            && let Some(tier) = tiers.iter().find(|t| t.physical_row == row)
+        {
+            let mut active_group: Option<(&str, u32, u32)> = None;
+            let flush_group = |run: &mut Option<(&str, u32, u32)>, row_h: &mut f64| {
+                if let Some((label, phys_start, phys_end)) = run.take()
+                    && contains_line_break(label)
+                {
+                    let banner_w = range_width(model, sheet_layout, phys_start, phys_end);
+                    let lines =
+                        estimate_wrapped_cell_lines(label, banner_w, 0, typo.super_header_size);
+                    *row_h = (*row_h).max(estimate_multiline_row_height_pt(
+                        typo.super_header_size,
+                        lines,
+                    ));
+                }
+            };
+
+            for cell in &tier.cells {
+                match cell.content {
+                    HeaderCellContent::GroupBannerAnchor { label, .. } => {
+                        flush_group(&mut active_group, &mut row_h);
+                        active_group = Some((label, cell.phys_start, cell.phys_end));
+                    }
+                    HeaderCellContent::GroupBannerContinuation { .. } => {
+                        if let Some((_, _, end)) = &mut active_group {
+                            *end = cell.phys_end;
+                        }
+                    }
+                    HeaderCellContent::Gutter => {
+                        flush_group(&mut active_group, &mut row_h);
+                    }
+                    HeaderCellContent::ColumnHeader { label, .. } => {
+                        flush_group(&mut active_group, &mut row_h);
+                        if let Some(text) = label
+                            && contains_line_break(text)
+                        {
+                            let span_w =
+                                range_width(model, sheet_layout, cell.phys_start, cell.phys_end);
+                            let lines =
+                                estimate_wrapped_cell_lines(text, span_w, 0, typo.col_header_size);
+                            row_h = row_h.max(estimate_multiline_row_height_pt(
+                                typo.col_header_size,
+                                lines,
+                            ));
+                        }
+                    }
+                }
+            }
+            flush_group(&mut active_group, &mut row_h);
         }
+
+        row_h
     } else if row >= p.body_row_range.0 && row <= p.body_row_range.1 {
         let local_idx = (row - p.body_row_range.0) as usize;
         match pt.table.rows.get(local_idx) {
@@ -413,13 +476,7 @@ fn estimate_table_row_height_pt(
                         max_lines = max_lines.max(lines);
                     }
                 }
-                if max_lines > 1 {
-                    ((max_lines as f64) * (typo.data_size * LINE_HEIGHT_RATIO)
-                        + WRAP_ROW_PADDING_PT)
-                        .max(single_line_h)
-                } else {
-                    single_line_h
-                }
+                estimate_multiline_row_height_pt(typo.data_size, max_lines)
             }
             Some(RowSpec::Gutter) | None => DEFAULT_ROW_HEIGHT_PT,
         }

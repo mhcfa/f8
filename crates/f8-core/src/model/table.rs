@@ -160,7 +160,7 @@ impl ColumnSpec {
         }
     }
 
-    /// Returns the maximum display width (in Excel character units) across per-column stacked headers (excluding group banner).
+    /// Returns the maximum single-line display width (in Excel character units) across per-column stacked headers (excluding group banner).
     pub fn max_header_chars(&self) -> usize {
         match self {
             Self::Data(d) => d.max_header_chars(),
@@ -331,11 +331,11 @@ impl DataColumnSpec {
         }
     }
 
-    /// Returns the maximum display width (in Excel character units) across per-column stacked headers (excluding `group`).
+    /// Returns the maximum single-line display width (in Excel character units) across per-column stacked headers (excluding `group`).
     pub fn max_header_chars(&self) -> usize {
         self.headers
             .iter()
-            .map(|s| super::display_width(s))
+            .map(|s| super::max_line_display_width(s))
             .max()
             .unwrap_or(0)
     }

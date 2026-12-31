@@ -513,6 +513,21 @@ impl NumericPredicate {
     }
 }
 
+/// Performs simple 1:1 per-scalar Unicode uppercase folding matching Excel's case-insensitive
+/// text comparison without multi-scalar expansions (`ß`, `ﬁ`) or Turkish `İ` decomposition.
+fn fold_excel_text(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(single), None) => single,
+                (Some(_), Some(_)) | (None, None) | (None, Some(_)) => c,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 enum TextPredicate {
     Equal(String),
@@ -521,10 +536,9 @@ enum TextPredicate {
 
 impl TextPredicate {
     fn from_op(op: CellComparisonOp, value: &str) -> Option<Self> {
-        let folded = value.to_lowercase();
         match op {
-            CellComparisonOp::Equal => Some(Self::Equal(folded)),
-            CellComparisonOp::NotEqual => Some(Self::NotEqual(folded)),
+            CellComparisonOp::Equal => Some(Self::Equal(fold_excel_text(value))),
+            CellComparisonOp::NotEqual => Some(Self::NotEqual(fold_excel_text(value))),
             CellComparisonOp::GreaterThan
             | CellComparisonOp::GreaterThanOrEqual
             | CellComparisonOp::LessThan

@@ -51,3 +51,93 @@ pub use theme::{
 pub(crate) fn display_width(s: &str) -> usize {
     UnicodeWidthStr::width(s)
 }
+
+/// Returns `true` when `s` contains any line-break character (`\n` or `\r`).
+#[inline]
+#[must_use]
+pub(crate) fn contains_line_break(s: &str) -> bool {
+    s.contains(['\n', '\r'])
+}
+
+/// Zero-allocation iterator splitting a string on `\r\n`, `\n`, and standalone `\r` line breaks
+/// while preserving empty segments (yielding `[""]` for `""`).
+#[derive(Debug, Clone)]
+pub(crate) struct LineBreakSplit<'a> {
+    remaining: Option<&'a str>,
+}
+
+impl<'a> Iterator for LineBreakSplit<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let rem = self.remaining?;
+        if let Some(pos) = rem.find(['\n', '\r']) {
+            let Some((line, after)) = rem.split_at_checked(pos) else {
+                self.remaining = None;
+                return Some(rem);
+            };
+            let rest = after
+                .strip_prefix("\r\n")
+                .or_else(|| after.strip_prefix('\n'))
+                .or_else(|| after.strip_prefix('\r'))
+                .unwrap_or(after);
+            self.remaining = Some(rest);
+            Some(line)
+        } else {
+            self.remaining = None;
+            Some(rem)
+        }
+    }
+}
+
+/// Splits `s` into lines delimited by `\r\n`, `\n`, or standalone `\r`.
+#[inline]
+#[must_use]
+pub(crate) fn split_line_breaks(s: &str) -> LineBreakSplit<'_> {
+    LineBreakSplit { remaining: Some(s) }
+}
+
+/// Returns the maximum UAX #11 display width across all line-break-delimited lines of `s`.
+#[inline]
+#[must_use]
+pub(crate) fn max_line_display_width(s: &str) -> usize {
+    split_line_breaks(s).map(display_width).max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_line_break_helpers_cover_crlf_lf_cr_empty_and_cjk() {
+        assert!(!contains_line_break(""));
+        assert!(!contains_line_break("Single Line"));
+        assert!(contains_line_break("a\nb"));
+        assert!(contains_line_break("a\rb"));
+        assert!(contains_line_break("a\r\nb"));
+
+        fn split(s: &str) -> Vec<&str> {
+            split_line_breaks(s).collect()
+        }
+        assert_eq!(split(""), vec![""]);
+        assert_eq!(split("Revenue"), vec!["Revenue"]);
+        assert_eq!(split("\r\n"), vec!["", ""]);
+        assert_eq!(split("\n"), vec!["", ""]);
+        assert_eq!(split("\r"), vec!["", ""]);
+        assert_eq!(split("\n\r"), vec!["", "", ""]);
+        assert_eq!(split("\r\r"), vec!["", "", ""]);
+        assert_eq!(split("Line 1\rLine 2"), vec!["Line 1", "Line 2"]);
+        assert_eq!(
+            split("Revenue\r\n($ in millions)"),
+            vec!["Revenue", "($ in millions)"]
+        );
+        assert_eq!(split("a\n\rb"), vec!["a", "", "b"]);
+
+        assert_eq!(max_line_display_width(""), 0);
+        assert_eq!(max_line_display_width("Revenue\n($M)"), 7);
+        assert_eq!(max_line_display_width("Revenue\r\n($ in millions)"), 15);
+        assert_eq!(max_line_display_width("Line 1\rLine 22"), 7);
+        assert_eq!(max_line_display_width("売上高\r\n(百万円)"), 8);
+        assert_eq!(max_line_display_width("売上高\r(USD)"), 6);
+    }
+}

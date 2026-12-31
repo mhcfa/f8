@@ -169,8 +169,8 @@ table.set_cells(
 - Payload exclusivity: `Cell` and `CellOptionsDict` / `DetailedCellDict` on new cells must set `value` XOR `expr` (`ValueError` at construction, `SpecificationError` at compile). `value=None` (or literal `None`) creates an explicit empty cell.
 - Attribute constraints (`SpecificationError`):
   - `indent`: Integer `0..=255`; `> 0` valid only on `descriptor` cells (rejected on `measure`).
-  - `currency`: Cannot pair with non-`"currency"` `format` on the same spec level; resolves to `None` when effective `format != "currency"` or on `descriptor` columns.
-  - `decimals`: `0..=14`; cannot pair with `"integer"`, `"date"`, or `"text"` on the same spec level; resolves to `None` when effective `format` is `"integer"`, `"date"`, or `"text"` (when effective `format` is `None`, explicit `decimals` still governs in-memory formatting).
+  - `currency`: Cannot pair with non-`"currency"` `format` on the same spec level, and a 0D `cell.currency` override is rejected whenever the cell's resolved effective `format != "currency"` (including `None`); inherited 1D `currency` resolves to `None` when effective `format != "currency"`.
+  - `decimals`: `0..=14`; cannot pair with `"integer"`, `"date"`, or `"text"` on the same spec level, and a 0D `cell.decimals` override is rejected whenever the cell's resolved effective `format` is `"integer"`, `"date"`, or `"text"`; inherited 1D `decimals` resolves to `None` under those presets. When effective `format` is `None`, explicit `decimals` applies the `"number"` mask in both in-memory formatting and `.xlsx` emission.
   - Unknown column key in `row.cells` raises `SpecificationError`.
 - Create vs. merge in `set_cell`/`set_cells`:
   - Existing 0D entry in `row.cells`: merges non-`None` metadata while preserving existing `value`/`expr` unless a new payload is supplied.
@@ -194,7 +194,7 @@ Resolution order per `(row, col)`: `Tier 1 (0D Cell) > Tier 2 (1D Row/Col) > Tie
 | Payload     | `cell.value` / `cell.expr`                            | `row.expr` XOR `col.expr` (both -> error)              | Tier 1 required (else error)     | None (unassigned -> error)                                   |
 | `format`    | `cell.format`                                         | `row.format` / `col.format` (diff -> error)            | `cell` else `col` (row isolated) | `None`                                                       |
 | `decimals`  | `cell.decimals`                                       | `row.decimals` / `col.decimals` (diff -> error)        | `cell` else `col` (row isolated) | Theme default in formatting/emit (`None` in `cell.decimals`) |
-| `currency`  | `cell.currency`                                       | `row.currency` / `col.currency` (diff -> error)        | `None` (ignored)                 | `table.currency` else `"usd"` (only on `"currency"`)         |
+| `currency`  | `cell.currency`                                       | `row.currency` / `col.currency` (diff -> error)        | `cell` else `col` (row isolated) | `table.currency` else `"usd"` (only on `"currency"`)         |
 | `shade`     | `cell.shade` (`"none"` clears)                        | `row.shade` / `col.shade` (diff non-`"none"` -> error) | Same as `measure`                | `None`                                                       |
 | `style`     | `"data"` resets both; others override horizontal axis | 2D pair `(h=row.style, v=col.style)`                   | Same as `measure`                | `("data", "data")`                                           |
 | `highlight` | `cell.highlight` (`False` clears)                     | `bool(row.highlight or col.highlight)`                 | Same as `measure`                | `False`                                                      |

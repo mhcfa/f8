@@ -87,6 +87,16 @@ pub enum IrError {
     },
 
     #[error(
+        "Table '{table}': row '{row}', column '{column}' cell specifies currency ('{currency}') without a resolved 'currency' format preset (hint: set format 'currency' on the cell or column, or on the row for measure columns)"
+    )]
+    CurrencyRequiresCurrencyFormat {
+        table: TableId,
+        row: RowId,
+        column: ColId,
+        currency: CurrencyCode,
+    },
+
+    #[error(
         "Table '{table}': shade conflict at row '{row}' ({row_shade}) and column '{column}' ({col_shade}) (hint: remove 'shade' from either row or column, or specify an explicit cell override)"
     )]
     ShadeConflict {

@@ -262,6 +262,7 @@ impl CompilerError {
                     | IrError::FormatConflict { table, .. }
                     | IrError::DecimalsConflict { table, .. }
                     | IrError::CurrencyConflict { table, .. }
+                    | IrError::CurrencyRequiresCurrencyFormat { table, .. }
                     | IrError::ShadeConflict { table, .. } => Some(table.to_string()),
                     IrError::Model(model_err) => model_error_table(model_err),
                     IrError::FormulaParse { .. } => None,

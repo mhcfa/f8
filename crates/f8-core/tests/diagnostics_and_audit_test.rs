@@ -4664,3 +4664,146 @@ fn test_formula_hardcoded_literal_scenario_6_check_grouping_summary_and_recomput
         compiled.diagnostics(&DiagnosticFilter::default()).unwrap()
     );
 }
+
+#[test]
+fn test_multiline_headers_and_cr_cells_layout_metrics_and_header_clip() {
+    // 1. Multiline group banner whose full string would overflow 2 columns (33 chars > 24.0),
+    //    but whose widest line fits ("Historical Period" = 17 + 1 = 18.0 <= 24.0), avoids false HEADER_CLIP.
+    let mut grp_tbl = TableSpec::new("WrappedBanner", "Wrapped Banner");
+    grp_tbl.columns = vec![
+        ColumnSpec::new("c1")
+            .with_group("Historical Period\nActual Results")
+            .with_header("2023A"),
+        ColumnSpec::new("c2")
+            .with_group("Historical Period\nActual Results")
+            .with_header("2024A"),
+    ];
+    grp_tbl.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("c1", 10.0)
+            .with_cell("c2", 20.0),
+    ];
+
+    let grp_manifest = simple_manifest("BannerNoFalseClip", "Main", &["WrappedBanner"]);
+    let grp_compiled = Compiler::compile(&grp_manifest, &[grp_tbl]).unwrap();
+    let clip_diags = grp_compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::HeaderClip]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        clip_diags.is_empty(),
+        "wrapped multiline group banner fitting per-line width must not emit HEADER_CLIP: {clip_diags:?}"
+    );
+
+    // 2. Multiline column headers and group banners scale estimated print height in layout_metrics.rs
+    //    even when the table has ZERO wrapped body cells (table_has_wraps == false).
+    //    Construct a portrait FitPage sheet with enough rows that single-line headers have higher v_pct
+    //    than identical tables whose column headers and group banner span multiple lines.
+    let build_print_model = |group_label: &str, col_header: &str, body_text: &str| {
+        let mut tbl = TableSpec::new("HeightTbl", "Height Table");
+        tbl.columns = vec![
+            ColumnSpec::descriptor("item", "Line Item"),
+            ColumnSpec::new("c1")
+                .with_group(group_label)
+                .with_header(col_header),
+            ColumnSpec::new("c2")
+                .with_group(group_label)
+                .with_header("2025E"),
+        ];
+        for i in 1..=45 {
+            tbl.rows.push(
+                RowSpec::new(format!("r{i}"))
+                    .with_cell("item", body_text)
+                    .with_cell("c1", i as f64)
+                    .with_cell("c2", (i * 2) as f64),
+            );
+        }
+
+        let manifest = ProjectManifest {
+            model_name: "MultilinePrintHeight".to_string(),
+            theme: ThemeSpec::default(),
+            sheets: vec![SheetSpec {
+                name: "PrintSheet".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: Some(SheetPrintSpec {
+                    paper_size: PaperSize::Letter,
+                    orientation: PageOrientation::Portrait,
+                    fit: PrintFitMode::FitPage,
+                    center_horizontally: true,
+                    header: None,
+                    footer: None,
+                }),
+                bands: vec![BandSpec::single("HeightTbl")],
+            }],
+        };
+
+        Compiler::compile(&manifest, &[tbl]).unwrap()
+    };
+
+    let extract_v_pct = |compiled: &f8_core::compiler::CompiledModel| -> u32 {
+        let md = compiled
+            .to_markdown(&ModelMarkdownOptions {
+                detail: ModelMarkdownDetail::Layout,
+                ..Default::default()
+            })
+            .unwrap();
+        // Layout markdown prints `v:~<N>%` for FitPage sheets
+        let marker = "v:~";
+        let start = md
+            .find(marker)
+            .unwrap_or_else(|| panic!("expected '{marker}' in layout markdown:\n{md}"))
+            + marker.len();
+        let end = md[start..].find('%').unwrap() + start;
+        md[start..end].parse::<u32>().unwrap()
+    };
+
+    let single_hdr_model = build_print_model("Historical", "Revenue", "Plain");
+    assert!(
+        single_hdr_model
+            .layout_map
+            .cells
+            .values()
+            .all(|c| !c.wrap_text),
+        "baseline model must have zero wrapped body cells"
+    );
+    let single_v_pct = extract_v_pct(&single_hdr_model);
+
+    // 10-line column header + 10-line group banner with ZERO wrapped body cells noticeably lowers v_pct
+    let multi_hdr_model = build_print_model(
+        "H1\nH2\nH3\nH4\nH5\nH6\nH7\nH8\nH9\nH10",
+        "L1\r\nL2\r\nL3\r\nL4\r\nL5\r\nL6\r\nL7\r\nL8\r\nL9\r\nL10",
+        "Plain",
+    );
+    assert!(
+        multi_hdr_model
+            .layout_map
+            .cells
+            .values()
+            .all(|c| !c.wrap_text),
+        "multiline-header model must still have zero wrapped body cells (table_has_wraps == false)"
+    );
+    let multi_v_pct = extract_v_pct(&multi_hdr_model);
+    assert!(
+        multi_v_pct < single_v_pct,
+        "multiline header rows must increase estimated height and lower v_pct (single={single_v_pct}%, multi={multi_v_pct}%)"
+    );
+
+    // 3. Standalone \r body cells scale estimated print height identically to \n body cells
+    let cr_body_model = build_print_model("Historical", "Revenue", "Alpha\rBeta");
+    let lf_body_model = build_print_model("Historical", "Revenue", "Alpha\nBeta");
+    let cr_v_pct = extract_v_pct(&cr_body_model);
+    let lf_v_pct = extract_v_pct(&lf_body_model);
+    assert_eq!(
+        cr_v_pct, lf_v_pct,
+        "standalone \\r body cells must estimate identical print height to \\n (cr={cr_v_pct}%, lf={lf_v_pct}%)"
+    );
+    assert!(
+        cr_v_pct < single_v_pct,
+        "standalone \\r 2-line body cells must scale print height vs single-line (cr={cr_v_pct}%, single={single_v_pct}%)"
+    );
+}
