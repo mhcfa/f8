@@ -913,16 +913,19 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
     with pytest.raises(InspectionError):
         compiled.to_markdown("layout", tables=["UnknownTable"])
 
-    # Scenario 8: Invalid detail raises ValueError (not F8Error)
+    # Scenario 8: Invalid detail raises SpecificationError (subclass of F8Error)
     from collections.abc import Callable
     from typing import cast
 
+    from f8 import F8Error, SpecificationError
+
     untyped_to_markdown = cast(Callable[[str], str], compiled.to_markdown)
     with pytest.raises(
-        ValueError,
+        SpecificationError,
         match=r"Invalid detail mode 'summary'\. Expected one of 'values', 'index', 'layout'\.",
-    ):
+    ) as exc_detail:
         untyped_to_markdown("summary")
+    assert isinstance(exc_detail.value, F8Error)
 
 
 def test_compiled_model_layout_markdown_scenarios() -> None:
@@ -1358,7 +1361,7 @@ def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals()
     from typing import cast
 
     import f8._core as core
-    from f8 import FormatDefaults, SpecificationError
+    from f8 import CellValueDict, FormatDefaults, SpecificationError
 
     # Boundary precision 14 succeeds
     assert core.format_cell_value({"Number": 1.0}, "number", decimals=14) == "1.00000000000000"
@@ -1369,11 +1372,15 @@ def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals()
     with pytest.raises(SpecificationError, match="maximum supported precision"):
         core.format_cell_value({"Number": 1.0}, None, decimals=100)
 
-    # Boolean decimals are rejected instead of coercing True -> 1 / False -> 0
+    # Boolean decimals and numeric payloads are rejected instead of coercing True -> 1 / False -> 0
     with pytest.raises(SpecificationError, match="boolean"):
         core.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, True))
     with pytest.raises(SpecificationError, match="boolean"):
         core.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, False))
+    with pytest.raises(SpecificationError, match="boolean"):
+        core.format_cell_value(cast(CellValueDict, cast(object, {"Number": True})))
+    with pytest.raises(SpecificationError, match="boolean"):
+        core.format_cell_value(cast(CellValueDict, cast(object, {"Number": False})))
 
     # Out-of-bounds format_defaults fail fast with SpecificationError
     bad_defaults: FormatDefaults = {

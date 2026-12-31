@@ -47,11 +47,11 @@ Cell methods (`value`, `num`, `formatted`, `inspect_cell`, `precedents_of`, `dep
 ### Whole-Workbook Markdown (`compiled.to_markdown`)
 
 - Header line reports disjoint cell counts plus diagnostic counts: `Cells: N (M inputs, F formulas, D descriptors, E empty) | Errors: X | Warnings: Y`.
-- `detail` modes (`ModelMarkdownDetail`; invalid value raises `ValueError`):
+- `detail` modes (`ModelMarkdownDetail`; invalid mode or non-`str` raises `SpecificationError`):
   - `"values"` (default): Compact unpadded GFM tables with formatted values, bold summary rows, `"—"` for empty measure cells, and scoped `## Runtime Errors` for `severity == "error"` failures sorted roots-first.
   - `"index"`: Coordinate catalog per table (`Columns:` with roles/headers; `Rows:` with section headers, IDs, descriptor labels, and `(subtotal)`/`(total)` tags), zero measure values (`show_ids` ignored), and scoped `## Runtime Errors`.
   - `"layout"`: 2D worksheet geometry map rendered from authored `Band` -> `Lane` -> `Table` placement (`show_ids` ignored) with `## Diagnostics` rendering scoped layout/print diagnostics and hard `severity == "error"` runtime errors (omitting non-layout warnings). Inline geometry flags: `!` on `fit_width` page fills `>0.95pg`, `[low scale <60%]` on heavily scaled prints, `sub:{n}({chars}ch>w)` subtitle width overflow, `title->{col} (+{n} empty)` title banner overhang, `req:{w}` demand on multi-col `grid` descriptors, `wrap:{n}` wrapped-cell counts, and `(context)` on unselected sibling tables under partial `tables` filtering.
-- Filtering & annotations: `sheets`/`tables` form a strict union allowlist (`InspectionError` on unknown; empty allowlist emits header only; empty sheet emits `_(no tables)_`). `show_ids=True` (`"values"` only) appends `[id]` when display text differs case-insensitively and prepends a `Row` column on descriptor-less tables.
+- Filtering & annotations: `sheets`/`tables` form a strict union allowlist (`InspectionError` on unknown; invalid sequence/element type or bare `str`/`bytes`/`bytearray` raises `SpecificationError`; empty allowlist emits header only; empty sheet emits `_(no tables)_`). `show_ids=True` (`"values"` only; non-`bool` raises `SpecificationError`) appends `[id]` when display text differs case-insensitively and prepends a `Row` column on descriptor-less tables.
 
 ### Diagnostic Codes & `EmissionOptions`
 
@@ -140,6 +140,6 @@ All compiler, evaluation, inspection, and emission errors inherit from `F8Error(
 - `CycleDetectedError` (`cycle: list[str]`, `message: str`): Circular DAG dependency; `cycle` holds ordered coordinate loop (`['T["a", "c1"]', ...]`).
 - `ReferenceResolutionError` (`coordinate: str`, `target_table: str`, `row: str | None`, `col: str | None`, `message: str`): Unresolved table/row/col key, active axis mismatch, inverted/discontinuous slice, or out-of-bounds `prev`/`next` offset.
 - `FormulaParseError` (`table: str`, `row: str | None`, `col: str | None`, `token_offset: int | None`, `message: str`): Lexical or syntax error (`token_offset` is byte offset, or `None` on EOF).
-- `SpecificationError` (`table: str | None`, `reason: str`, `message: str`): Schema, 3-tier lattice, formatting, theme, spatial layout, invalid diagnostic/trace query option, or `recompute` override container/type/duplicate/non-finite violation (`table=None` for manifest/theme/option/deserialization errors).
+- `SpecificationError` (`table: str | None`, `reason: str`, `message: str`): Schema, 3-tier lattice, formatting, theme, spatial layout, invalid diagnostic/trace/`to_markdown` query option, or `recompute` override container/type/duplicate/non-finite violation (`table=None` for manifest/theme/option/deserialization errors).
 - `InspectionError` (`entity: str`, `message: str`): Unknown sheet/table/cell or malformed coordinate in `CompiledModel` / `RecomputedModel` inspection, diagnostics, or `recompute` overrides.
 - `EmissionError` (`message: str`): OpenXML serialization failure, `strict=True` runtime error rejection, or file I/O failure in `save` / `emit_workbook`.

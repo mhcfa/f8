@@ -51,6 +51,15 @@ from f8.types import (
 class _Unset:
     """Sentinel type representing an unprovided value argument."""
 
+    def __copy__(self) -> _Unset:
+        return _UNSET
+
+    def __deepcopy__(self, memo: dict[int, object]) -> _Unset:
+        return _UNSET
+
+    def __reduce__(self) -> str:
+        return "_UNSET"
+
 
 _UNSET = _Unset()
 
@@ -71,7 +80,7 @@ class Cell:
     note: str | None = None
 
     def __post_init__(self) -> None:
-        has_value = self.value is not _UNSET
+        has_value = not isinstance(self.value, _Unset)
         has_expr = self.expr is not None
         if has_value and has_expr:
             raise ValueError("Cell cannot specify both 'value' and 'expr'")
@@ -155,9 +164,11 @@ def _extract_cell_fields(cell: CellInputValue | _Unset) -> _ExtractedCellFields:
     return _ExtractedCellFields(value=cell)
 
 
-def _normalize_currency(currency: CurrencyCodeInput) -> CurrencyCode:
+def _normalize_currency(currency: object) -> CurrencyCode:
     """Normalizes an authoring currency code to canonical lowercase ISO representation."""
-    return cast(CurrencyCode, currency.lower())
+    if isinstance(currency, str):
+        return cast(CurrencyCode, currency.lower())
+    return cast(CurrencyCode, currency)
 
 
 def _serialize_cell_input(
@@ -207,7 +218,7 @@ def _serialize_cell_input(
         out: dict[str, object] = dict(cast(Mapping[str, object], mapping))
         curr = out.get("currency")
         if isinstance(curr, str):
-            out["currency"] = _normalize_currency(cast(CurrencyCodeInput, curr))
+            out["currency"] = _normalize_currency(curr)
         return cast(DetailedCellDict, out)
 
     return cell
@@ -274,6 +285,7 @@ class Table:
         collapsible: bool = False,
         sheet: Sheet | None = None,
     ) -> None:
+        validated_collapsible = _validate_bool(collapsible, "collapsible")
         self.id = id
         self.title = title
         if subtitle is None:
@@ -283,7 +295,7 @@ class Table:
         else:
             self.subtitles = list(subtitle)
         self.currency: CurrencyCodeInput | None = currency
-        self.collapsible = collapsible
+        self.collapsible = validated_collapsible
         self._sheet = sheet
         self._columns: list[_ColumnItem] = []
         self._col_ids: set[str] = set()
@@ -498,16 +510,16 @@ class Table:
         )
         base = _extract_cell_fields(cell)
 
-        kw_val_specified = value is not _UNSET
+        kw_val_specified = not isinstance(value, _Unset)
         kw_expr_specified = expr is not None
 
         input_val = value if kw_val_specified else base.value
         input_expr = expr if kw_expr_specified else base.expr
 
-        has_input_payload = (input_val is not _UNSET) or (input_expr is not None)
+        has_input_payload = (not isinstance(input_val, _Unset)) or (input_expr is not None)
 
         if has_input_payload:
-            if input_val is not _UNSET and input_expr is not None:
+            if not isinstance(input_val, _Unset) and input_expr is not None:
                 msg = (
                     f"Cell override for row '{row}', col '{col}' "
                     "cannot specify both 'value' and 'expr'"
@@ -516,13 +528,13 @@ class Table:
             final_val = input_val
             final_expr = input_expr
         elif has_existing:
-            if existing.value is not _UNSET and existing.expr is not None:
+            if not isinstance(existing.value, _Unset) and existing.expr is not None:
                 msg = (
                     f"Cell override for row '{row}', col '{col}' "
                     "cannot specify both 'value' and 'expr'"
                 )
                 raise ValueError(msg)
-            if existing.value is _UNSET and existing.expr is None:
+            if isinstance(existing.value, _Unset) and existing.expr is None:
                 msg = (
                     f"Cell override for row '{row}', col '{col}' "
                     "must specify either 'value' or 'expr'"
@@ -1303,6 +1315,7 @@ class Sheet:
         col_width: float | None = None,
         print: PrintSetup | SheetPrintOverrideDict | Literal["none"] | None = None,
     ) -> None:
+        validated_show_gridlines = _validate_bool(show_gridlines, "show_gridlines")
         validated_freeze_panes = _validate_freeze_panes(freeze_panes)
         validated_layout, validated_col_width = _validate_sheet_layout(layout, col_width)
         base_print = model.print if model is not None else None
@@ -1310,7 +1323,7 @@ class Sheet:
 
         self.name = name
         self.tab_color = tab_color
-        self.show_gridlines = show_gridlines
+        self.show_gridlines = validated_show_gridlines
         self.freeze_panes: tuple[int, int] | None = validated_freeze_panes
         self.layout: SheetLayoutMode = validated_layout
         self.col_width: float | None = validated_col_width
@@ -1336,7 +1349,7 @@ class Sheet:
                     if t.id == id:
                         msg = f"Table '{id}' already exists in model '{self._model.name}'"
                         raise ValueError(msg)
-        elif id in self._table_ids:
+        if id in self._table_ids:
             msg = f"Table '{id}' already exists in sheet '{self.name}'"
             raise ValueError(msg)
 

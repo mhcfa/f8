@@ -125,6 +125,17 @@ class CheckReport:
     def __delattr__(self, name: str) -> None:
         raise AttributeError("CheckReport is immutable")
 
+    def __copy__(self) -> CheckReport:
+        return CheckReport(self._raw)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> CheckReport:
+        copied = CheckReport(self._raw)
+        memo[id(self)] = copied
+        return copied
+
+    def __reduce__(self) -> tuple[type[CheckReport], tuple[CheckReportDict]]:
+        return (type(self), (self.to_dict(),))
+
     @property
     def status(self) -> CheckStatus:
         """Overall health status (`"clean"`, `"warnings"`, or `"errors"`)."""

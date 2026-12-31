@@ -78,6 +78,7 @@ dependencies = [
  "indexmap",
  "pyo3",
  "pythonize",
+ "serde",
 ]
 
 [[package]]

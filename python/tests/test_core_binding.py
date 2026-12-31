@@ -2790,10 +2790,17 @@ def test_compile_large_integer_i128_u128_literals_and_invalid_cell_inputs() -> N
     large_cases: tuple[int, ...] = (
         10**20,
         -(10**20),
-        2**128 - 1,
-        -(2**127),
         2**64,
         -(2**63) - 1,
+        2**100,
+        2**128 - 1,
+        -(2**127),
+        2**128,
+        -(2**127) - 1,
+        10**40,
+        -(10**40),
+        10**308,
+        -(10**308),
     )
 
     for value in large_cases:
@@ -2814,7 +2821,47 @@ def test_compile_large_integer_i128_u128_literals_and_invalid_cell_inputs() -> N
         )
         assert compiled_kind_last_detailed.num("T", "r1", "c1") == expected
 
-    # Formula referencing bare and detailed i128/u128 inputs evaluates cleanly end-to-end.
+        cf_table = cast(
+            TableInput,
+            cast(
+                object,
+                {
+                    "id": "T",
+                    "title": "Large Int CF",
+                    "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                    "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+                    "conditional_formats": [
+                        {
+                            "rows": ["r1"],
+                            "cols": ["c1"],
+                            "rule": {
+                                "kind": "cell_compare",
+                                "op": "greater_than",
+                                "value": {"kind": "number", "value": value},
+                                "style": {"tone": "positive"},
+                            },
+                        },
+                        {
+                            "rows": ["r1"],
+                            "cols": ["c1"],
+                            "rule": {
+                                "kind": "two_color_scale",
+                                "min": {"kind": "number", "value": value},
+                                "max": {"kind": "highest"},
+                            },
+                        },
+                    ],
+                },
+            ),
+        )
+        compiled_cf = f8.compile(manifest, [cf_table])
+        assert compiled_cf.num("T", "r1", "c1") == 1.0
+
+        assert core_module.format_cell_value(
+            cast(CellValueDict, cast(object, {"Number": value}))
+        ) == core_module.format_cell_value({"Number": expected})
+
+    # Formula referencing bare and detailed large integer inputs evaluates cleanly end-to-end.
     formula_tables: list[TableSpecDict] = [
         {
             "id": "T",
@@ -2836,12 +2883,86 @@ def test_compile_large_integer_i128_u128_literals_and_invalid_cell_inputs() -> N
     assert compiled_formula.num("T", "neg", "c1") == float(-(10**20))
     assert compiled_formula.num("T", "sum", "c1") == 0.0
 
-    # Out-of-range integers (> u128::MAX or < i128::MIN) still raise SpecificationError.
-    for overflow_val in (10**400, -(10**400), 2**128, -(2**127) - 1):
+    # Non-finite f64-overflowing integers raise SpecificationError everywhere.
+    for overflow_val in (10**309, -(10**309), 10**400, -(10**400), 2**1024, -(2**1024)):
         with pytest.raises(SpecificationError):
             _compile_single_cell(overflow_val)
         with pytest.raises(SpecificationError):
             _compile_single_cell({"value": overflow_val})
+        with pytest.raises(SpecificationError):
+            _compile_single_cell(overflow_val, kind_last=True)
+        with pytest.raises(SpecificationError):
+            core_module.format_cell_value(
+                cast(CellValueDict, cast(object, {"Number": overflow_val}))
+            )
+        cf_overflow_rules: tuple[object, ...] = (
+            {
+                "kind": "cell_compare",
+                "op": "greater_than",
+                "value": {"kind": "number", "value": overflow_val},
+                "style": {"tone": "positive"},
+            },
+            {
+                "kind": "two_color_scale",
+                "min": {"kind": "number", "value": overflow_val},
+                "max": {"kind": "highest"},
+            },
+        )
+        for cf_rule in cf_overflow_rules:
+            cf_overflow_table = cast(
+                TableInput,
+                cast(
+                    object,
+                    {
+                        "id": "T",
+                        "title": "Overflow CF",
+                        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+                        "conditional_formats": [{"rows": ["r1"], "cols": ["c1"], "rule": cf_rule}],
+                    },
+                ),
+            )
+            with pytest.raises(SpecificationError):
+                f8.compile(manifest, [cf_overflow_table])
+
+    # Oversized finite integers are still rejected in integer-typed fields.
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value({"Number": 1.0}, "number", decimals=10**40)
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": 1.0, "decimals": 10**40})
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": 1.0, "decimals": 10**40}, kind_last=True)
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": 1.0, "indent": 10**40})
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": 1.0, "indent": 10**40}, kind_last=True)
+    oversized_gap_manifest = cast(
+        ManifestInput,
+        cast(
+            object,
+            {
+                "model_name": "GapOverflow",
+                "sheets": [
+                    {
+                        "name": "Main",
+                        "bands": [
+                            {"lanes": [{"tables": ["T1"]}]},
+                            {"gap": 10**40, "lanes": [{"tables": ["T2"]}]},
+                        ],
+                    }
+                ],
+            },
+        ),
+    )
+    t1: TableSpecDict = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+    t2: TableSpecDict = {**t1, "id": "T2"}
+    with pytest.raises(SpecificationError):
+        f8.compile(oversized_gap_manifest, [t1, t2])
 
     # Unknown fields in DetailedCellInput still fail strictly with SpecificationError.
     with pytest.raises(SpecificationError, match="unknown field"):
@@ -3134,3 +3255,516 @@ def test_raw_compile_canonical_lowercase_currency_public_exports_and_cell_value_
     assert len(errs) == 1
     err_code: ExcelErrorCode = errs[0]["error"]
     assert err_code == "#DIV/0!"
+
+
+def test_strict_depythonize_rejects_non_bools_for_bool_fields(
+    sample_model: SampleModelFixture,
+    tmp_path: Path,
+) -> None:
+    manifest, tables = sample_model
+    compiled = core_compile(manifest, tables)
+    base_report = compiled.check().to_dict()
+    diag_report: dict[str, object] = {
+        **base_report,
+        "status": "errors",
+        "error_count": 1,
+        "root_error_count": 1,
+        "warning_count": 0,
+        "items": [
+            {
+                "code": "RUNTIME_ERROR",
+                "severity": "error",
+                "count": 1,
+                "root_count": 1,
+                "affected_targets": ['OPERATIONS["revenue", "2024E"]'],
+                "truncated_count": 0,
+                "next_action": {
+                    "kind": "diagnostics",
+                    "codes": ["RUNTIME_ERROR"],
+                    "severity": "error",
+                    "roots_only": True,
+                    "sheets": [],
+                    "tables": [],
+                },
+            }
+        ],
+    }
+
+    t1: TableSpecDict = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+    t2: TableSpecDict = {**t1, "id": "T2"}
+
+    bad_bools: tuple[object, ...] = ("false", 1, 0, [1], None)
+
+    for bad in bad_bools:
+        # EmissionOptions across emit_workbook and save
+        for opt_key in ("strict", "values_only", "omit_formula_cache"):
+            opts = cast(f8.EmissionOptions, cast(object, {opt_key: bad}))
+            with pytest.raises(SpecificationError) as exc_emit:
+                compiled.emit_workbook(opts)
+            assert isinstance(exc_emit.value, F8Error)
+            with pytest.raises(SpecificationError) as exc_save:
+                compiled.save(tmp_path / "bad_opts.xlsx", opts)
+            assert isinstance(exc_save.value, F8Error)
+
+        # SheetSpec.show_gridlines
+        bad_gridlines = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "sheets": [
+                        {
+                            "name": "S1",
+                            "show_gridlines": bad,
+                            "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                        }
+                    ],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_gridlines, [t1])
+
+        # TableSpec.collapsible
+        bad_collapsible = cast(
+            TableInput,
+            cast(object, {**t1, "collapsible": bad}),
+        )
+        ok_manifest: ProjectManifestDict = {
+            "model_name": "M",
+            "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
+        }
+        with pytest.raises(SpecificationError):
+            f8.compile(ok_manifest, [bad_collapsible])
+
+        # BandSpec.page_break_before
+        bad_break = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "sheets": [
+                        {
+                            "name": "S1",
+                            "print": {"paper_size": "a4"},
+                            "bands": [
+                                {"lanes": [{"tables": ["T1"]}]},
+                                {"page_break_before": bad, "lanes": [{"tables": ["T2"]}]},
+                            ],
+                        }
+                    ],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_break, [t1, t2])
+
+        # SheetPrintSpec.center_horizontally
+        bad_center = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "sheets": [
+                        {
+                            "name": "S1",
+                            "print": {"paper_size": "a4", "center_horizontally": bad},
+                            "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                        }
+                    ],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_center, [t1])
+
+        # TypographyConfig.section_header_underline
+        bad_theme = f8.default_theme()
+        typo = cast(dict[str, object], bad_theme["typography"])
+        typo["section_header_underline"] = bad
+        bad_typo_manifest = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "theme": bad_theme,
+                    "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_typo_manifest, [t1])
+
+        # format_cell_value({"Boolean": ...})
+        with pytest.raises(SpecificationError):
+            core_module.format_cell_value(cast(CellValueDict, cast(object, {"Boolean": bad})))
+
+        # render_check_report_markdown (next_action.roots_only)
+        items = cast(list[dict[str, object]], diag_report["items"])
+        next_action = cast(dict[str, object], items[0]["next_action"])
+        bad_report = {
+            **diag_report,
+            "items": [{**items[0], "next_action": {**next_action, "roots_only": bad}}],
+        }
+        with pytest.raises(SpecificationError):
+            core_module.render_check_report_markdown(
+                cast(f8.CheckReportDict, cast(object, bad_report))
+            )
+
+
+def test_strict_depythonize_rejects_bools_for_numeric_fields() -> None:
+    t1: TableSpecDict = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+    t2: TableSpecDict = {**t1, "id": "T2"}
+    base_manifest: ProjectManifestDict = {
+        "model_name": "M",
+        "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
+    }
+
+    base_report: dict[str, object] = {
+        "status": "errors",
+        "error_count": 1,
+        "root_error_count": 1,
+        "warning_count": 0,
+        "items": [
+            {
+                "code": "RUNTIME_ERROR",
+                "severity": "error",
+                "count": 1,
+                "root_count": 1,
+                "affected_targets": ['T1["r1", "c1"]'],
+                "truncated_count": 0,
+                "next_action": {
+                    "kind": "diagnostics",
+                    "codes": ["RUNTIME_ERROR"],
+                    "severity": "error",
+                    "roots_only": True,
+                    "sheets": [],
+                    "tables": [],
+                },
+            }
+        ],
+    }
+
+    for b in (True, False):
+        # freeze_panes row and col
+        for fp in ({"row": b, "col": 0}, {"row": 0, "col": b}):
+            m = cast(
+                ManifestInput,
+                cast(
+                    object,
+                    {
+                        "model_name": "M",
+                        "sheets": [
+                            {
+                                "name": "S1",
+                                "freeze_panes": fp,
+                                "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                            }
+                        ],
+                    },
+                ),
+            )
+            with pytest.raises(SpecificationError, match="boolean"):
+                f8.compile(m, [t1])
+
+        # band.gap, band.lane_gap, lane.table_gap
+        band_manifests: tuple[object, ...] = (
+            {
+                "model_name": "M",
+                "sheets": [
+                    {
+                        "name": "S1",
+                        "bands": [
+                            {"lanes": [{"tables": ["T1"]}]},
+                            {"gap": b, "lanes": [{"tables": ["T2"]}]},
+                        ],
+                    }
+                ],
+            },
+            {
+                "model_name": "M",
+                "sheets": [
+                    {
+                        "name": "S1",
+                        "bands": [
+                            {
+                                "lane_gap": b,
+                                "lanes": [{"tables": ["T1"]}, {"tables": ["T2"]}],
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                "model_name": "M",
+                "sheets": [
+                    {
+                        "name": "S1",
+                        "bands": [{"lanes": [{"tables": ["T1", "T2"], "table_gap": b}]}],
+                    }
+                ],
+            },
+        )
+        for raw_m in band_manifests:
+            with pytest.raises(SpecificationError, match="boolean"):
+                f8.compile(cast(ManifestInput, raw_m), [t1, t2])
+
+        # theme.metrics.min_col_width, typography.data_size, currency_decimals
+        for section, key in (
+            ("metrics", "min_col_width"),
+            ("typography", "data_size"),
+        ):
+            th = f8.default_theme()
+            cast(dict[str, object], th[section])[key] = b
+            m_th = cast(
+                ManifestInput,
+                cast(object, {**base_manifest, "theme": th}),
+            )
+            with pytest.raises(SpecificationError, match="boolean"):
+                f8.compile(m_th, [t1])
+
+        th_dec = f8.default_theme()
+        nf = cast(dict[str, object], th_dec["number_formats"])
+        cast(dict[str, object], nf["defaults"])["currency_decimals"] = b
+        with pytest.raises(SpecificationError, match="boolean"):
+            f8.compile(cast(ManifestInput, cast(object, {**base_manifest, "theme": th_dec})), [t1])
+
+        # format_cell_value: Number, decimals, format_defaults
+        with pytest.raises(SpecificationError, match="boolean"):
+            core_module.format_cell_value(cast(CellValueDict, cast(object, {"Number": b})))
+        with pytest.raises(SpecificationError, match="boolean"):
+            core_module.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, b))
+        with pytest.raises(SpecificationError, match="boolean"):
+            core_module.format_cell_value(
+                {"Number": 1.0},
+                "currency",
+                format_defaults=cast(
+                    f8.FormatDefaults,
+                    cast(
+                        object,
+                        {
+                            "currency_decimals": b,
+                            "number_decimals": 0,
+                            "percentage_decimals": 1,
+                            "multiple_decimals": 1,
+                            "basis_points_decimals": 0,
+                        },
+                    ),
+                ),
+            )
+
+        # render_check_report_markdown integer fields
+        for top_field in ("error_count", "root_error_count", "warning_count"):
+            with pytest.raises(SpecificationError, match="boolean"):
+                core_module.render_check_report_markdown(
+                    cast(f8.CheckReportDict, cast(object, {**base_report, top_field: b}))
+                )
+        base_item = cast(list[dict[str, object]], base_report["items"])[0]
+        for item_field in ("count", "root_count", "truncated_count"):
+            bad_rep = {**base_report, "items": [{**base_item, item_field: b}]}
+            with pytest.raises(SpecificationError, match="boolean"):
+                core_module.render_check_report_markdown(
+                    cast(f8.CheckReportDict, cast(object, bad_rep))
+                )
+
+        # Conditional format numeric thresholds and scale anchors
+        cf_rules: tuple[object, ...] = (
+            {
+                "kind": "cell_compare",
+                "op": "greater_than",
+                "value": {"kind": "number", "value": b},
+                "style": {"tone": "positive"},
+            },
+            {
+                "kind": "two_color_scale",
+                "min": {"kind": "number", "value": b},
+                "max": {"kind": "highest"},
+            },
+            {
+                "kind": "two_color_scale",
+                "min": {"kind": "percentile", "value": b},
+                "max": {"kind": "highest"},
+            },
+        )
+        for cf_rule in cf_rules:
+            cf_tbl = cast(
+                TableInput,
+                cast(
+                    object,
+                    {
+                        **t1,
+                        "conditional_formats": [
+                            {"rows": ["r1"], "cols": ["c1"], "rule": cf_rule},
+                        ],
+                    },
+                ),
+            )
+            with pytest.raises(SpecificationError, match="boolean"):
+                f8.compile(base_manifest, [cf_tbl])
+
+
+def test_strict_depythonize_rejects_bare_strings_sets_unit_maps_and_duck_numerics() -> None:
+    from decimal import Decimal
+
+    class _IndexLike:
+        def __index__(self) -> int:
+            return 1
+
+    class _FloatLike:
+        def __float__(self) -> float:
+            return 1.5
+
+    t1: TableSpecDict = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+    t2: TableSpecDict = {**t1, "id": "T2"}
+    base_manifest: ProjectManifestDict = {
+        "model_name": "M",
+        "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
+    }
+    compiled = f8.compile(base_manifest, [t1])
+
+    # 1. Bare str, bytes, bytearray, set, frozenset rejected for sequence fields
+    for bad_seq in ("T1", b"T1", bytearray(b"T1"), {"T1"}, frozenset({"T1"})):
+        bad_lane_m = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": bad_seq}]}]}],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_lane_m, [t1])
+
+    for bad_seq in ("Sub", b"Sub", bytearray(b"Sub"), {"Sub"}, frozenset({"Sub"})):
+        bad_sub_t = cast(TableInput, cast(object, {**t1, "subtitles": bad_seq}))
+        with pytest.raises(SpecificationError):
+            f8.compile(base_manifest, [bad_sub_t])
+
+    for bad_seq in ("r1", b"r1", bytearray(b"r1"), {"r1"}, frozenset({"r1"})):
+        bad_cf_t = cast(
+            TableInput,
+            cast(
+                object,
+                {
+                    **t1,
+                    "conditional_formats": [
+                        {
+                            "rows": bad_seq,
+                            "cols": ["c1"],
+                            "rule": {
+                                "kind": "cell_compare",
+                                "op": "greater_than",
+                                "value": {"kind": "number", "value": 0.0},
+                                "style": {"tone": "positive"},
+                            },
+                        }
+                    ],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(base_manifest, [bad_cf_t])
+
+    # 2. Dict-wrapped unit variants rejected strictly
+    for payload in ({"Empty": 123}, {"Empty": None}):
+        with pytest.raises(SpecificationError):
+            core_module.format_cell_value(cast(CellValueDict, cast(object, payload)))
+
+    for fmt_payload in ({"currency": 123}, {"currency": None}):
+        with pytest.raises(SpecificationError):
+            core_module.format_cell_value(
+                {"Number": 1.0},
+                format=cast(f8.FormatPreset, cast(object, fmt_payload)),
+            )
+
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(
+            {"Number": 1.0},
+            currency=cast(CurrencyCode, cast(object, {"usd": 123})),
+        )
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(cast(CellValueDict, cast(object, {"Error": {"Div0": 123}})))
+    with pytest.raises(SpecificationError):
+        compiled.diagnostics(severity=cast(f8.DiagnosticSeverity, cast(object, {"error": 123})))
+    with pytest.raises(SpecificationError):
+        compiled.diagnostics(
+            codes=cast(list[f8.DiagnosticCode], cast(object, [{"RUNTIME_ERROR": 123}]))
+        )
+
+    # 3. Duck-typed numeric objects (Decimal, __index__, __float__) rejected strictly
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(cast(CellValueDict, cast(object, {"Number": Decimal("1.5")})))
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(cast(CellValueDict, cast(object, {"Number": _FloatLike()})))
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(
+            {"Number": 1.0},
+            "number",
+            decimals=cast(int, _IndexLike()),
+        )
+
+    dec_theme = f8.default_theme()
+    cast(dict[str, object], dec_theme["metrics"])["min_col_width"] = Decimal("12.5")
+    with pytest.raises(SpecificationError):
+        f8.compile(cast(ManifestInput, cast(object, {**base_manifest, "theme": dec_theme})), [t1])
+
+    idx_gap_manifest = cast(
+        ManifestInput,
+        cast(
+            object,
+            {
+                "model_name": "M",
+                "sheets": [
+                    {
+                        "name": "S1",
+                        "bands": [
+                            {"lanes": [{"tables": ["T1"]}]},
+                            {"gap": _IndexLike(), "lanes": [{"tables": ["T2"]}]},
+                        ],
+                    }
+                ],
+            },
+        ),
+    )
+    with pytest.raises(SpecificationError):
+        f8.compile(idx_gap_manifest, [t1, t2])
+
+    for duck_val in (Decimal("1.5"), _IndexLike(), _FloatLike()):
+        duck_table = cast(
+            TableInput,
+            cast(
+                object,
+                {
+                    **t1,
+                    "rows": [{"kind": "data", "id": "r1", "cells": {"c1": duck_val}}],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(base_manifest, [duck_table])
+
+    # 4. Non-finite PyFloat values are preserved into core formatting (e.g. "#NUM!")
+    assert core_module.format_cell_value({"Number": math.nan}) == "#NUM!"
+    assert core_module.format_cell_value({"Number": math.inf}) == "#NUM!"
+    assert core_module.format_cell_value({"Number": -math.inf}) == "#NUM!"

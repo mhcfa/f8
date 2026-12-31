@@ -2453,3 +2453,151 @@ def test_sheet_print_settings_sdk_cascade_validation_and_e2e_parity() -> None:
         with pytest.raises(SpecificationError) as exc_info:
             f8.compile(cast(ManifestInput, cast(object, bad_manifest)), bad_tables)
         assert exc_info.value.table is None
+
+
+def test_sheet_show_gridlines_and_table_collapsible_eager_bool_validation() -> None:
+    bad_bools: tuple[object, ...] = ("false", 1, 0, None)
+
+    model = Model("BoolValidation")
+    sheet = model.add_sheet("ValidSheet")
+
+    for bad in bad_bools:
+        with pytest.raises(TypeError, match="show_gridlines"):
+            Sheet("DirectBad", show_gridlines=cast(bool, bad))
+        with pytest.raises(TypeError, match="show_gridlines"):
+            model.add_sheet("AddedBad", show_gridlines=cast(bool, bad))
+        assert [s.name for s in model.sheets] == ["ValidSheet"]
+
+        with pytest.raises(TypeError, match="collapsible"):
+            Table("DirectTbl", "Direct", collapsible=cast(bool, bad))
+        with pytest.raises(TypeError, match="collapsible"):
+            sheet.add_table("AddedTbl", "Added", collapsible=cast(bool, bad))
+        assert sheet.tables == []
+
+
+def test_non_string_currency_passes_through_to_rust_specification_error() -> None:
+    # Uppercase and mixed-case strings continue normalizing to lowercase
+    ok_model = Model("ValidCurrencyNorm")
+    ok_sheet = ok_model.add_sheet("S1")
+    ok_tbl = ok_sheet.add_table("T1", "T1", currency="EUR")
+    ok_tbl.add_column(
+        "c1", header="C1", format="currency", currency=cast(f8.CurrencyCodeInput, "Gbp")
+    )
+    ok_tbl.add_row(
+        "r1",
+        cells={"c1": Cell(10.0, format="currency", currency=cast(f8.CurrencyCodeInput, "ChF"))},
+    )
+    _, ok_tables = ok_model.__f8_spec__()
+    assert ok_tables[0].get("currency") == "eur"
+    ok_col = ok_tables[0]["columns"][0]
+    assert ok_col["kind"] == "data" and ok_col.get("currency") == "gbp"
+    ok_compiled = ok_model.compile()
+    assert ok_compiled.inspect_cell("T1", "r1", "c1")["currency"] == "chf"
+
+    # Non-string currency at table, column, row, Cell, and set_cell levels does not raise
+    # AttributeError in __f8_spec__ and fails cleanly with SpecificationError on compile().
+    bad_curr = cast(f8.CurrencyCodeInput, cast(object, 123))
+
+    def _build_bad(level: str) -> Model:
+        m = Model(f"BadCurr_{level}")
+        s = m.add_sheet("S1")
+        t = s.add_table("T1", "T1", currency=bad_curr if level == "table" else None)
+        t.add_column(
+            "c1",
+            header="C1",
+            format="currency",
+            currency=bad_curr if level == "col" else None,
+        )
+        if level == "row":
+            t.add_row("r1", format="currency", currency=bad_curr, cells={"c1": 1.0})
+        elif level == "cell":
+            t.add_row("r1", cells={"c1": Cell(1.0, format="currency", currency=bad_curr)})
+        elif level == "set_cell":
+            t.add_row("r1", cells={"c1": 1.0})
+            t.set_cell("r1", "c1", 1.0, format="currency", currency=bad_curr)
+        else:
+            t.add_row("r1", cells={"c1": 1.0})
+        return m
+
+    for level in ("table", "col", "row", "cell", "set_cell"):
+        bad_model = _build_bad(level)
+        manifest, tables = bad_model.__f8_spec__()
+        assert manifest["model_name"] == f"BadCurr_{level}"
+        assert len(tables) == 1
+        with pytest.raises(SpecificationError):
+            bad_model.compile()
+
+
+def test_detached_sheet_rejects_duplicate_table_ids() -> None:
+    model = Model("ParentModel")
+    registered = model.add_sheet("Registered")
+    registered.add_table("Existing", "Existing Table")
+
+    detached = Sheet("Detached", model=model)
+    first = detached.add_table("T1", "First")
+    assert first.title == "First"
+
+    with pytest.raises(ValueError, match="Table 'T1' already exists in sheet 'Detached'"):
+        detached.add_table("T1", "Second")
+    assert [(t.id, t.title) for t in detached.tables] == [("T1", "First")]
+
+    with pytest.raises(ValueError, match="Table 'Existing' already exists in model 'ParentModel'"):
+        detached.add_table("Existing", "Model Duplicate")
+    assert [(t.id, t.title) for t in detached.tables] == [("T1", "First")]
+
+
+def test_unset_cell_and_model_copy_deepcopy_and_pickle_protocols() -> None:
+    import copy
+    import pickle
+
+    # _UNSET singleton identity preserved across copy, deepcopy, and all pickle protocols
+    unset_sentinel = Cell(expr="1").value
+    assert type(unset_sentinel).__name__ == "_Unset"
+    assert copy.copy(unset_sentinel) is unset_sentinel
+    assert copy.deepcopy(unset_sentinel) is unset_sentinel
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        assert pickle.loads(pickle.dumps(unset_sentinel, protocol=protocol)) is unset_sentinel
+
+    # Formula Cell preserves _UNSET sentinel identity and value equality
+    formula_cell = Cell(expr="1 + 1", format="currency", decimals=2)
+    for cloned_cell in (
+        copy.copy(formula_cell),
+        copy.deepcopy(formula_cell),
+        *(
+            pickle.loads(pickle.dumps(formula_cell, protocol=p))
+            for p in range(pickle.HIGHEST_PROTOCOL + 1)
+        ),
+    ):
+        assert cloned_cell == formula_cell
+        assert cloned_cell.value is unset_sentinel
+
+    # Full Model containing value and formula Cells supports copy, deepcopy, pickle,
+    # subsequent set_cell(..., style="bold") merge, and compile().
+    model = Model("CopyPickleModel")
+    sheet = model.add_sheet("Main")
+    tbl = sheet.add_table("T1", "Table 1")
+    tbl.add_column("c1", header="C1")
+    tbl.add_row("v", cells={"c1": Cell(value=10.0)})
+    tbl.add_row("f", cells={"c1": Cell(expr='T1["v", @col] + 5')})
+
+    base_spec = model.__f8_spec__()
+    base_val = model.compile().num("T1", "f", "c1")
+    assert base_val == pytest.approx(15.0)
+
+    shallow = copy.copy(model)
+    assert shallow.__f8_spec__() == base_spec
+
+    clones: list[Model] = [
+        copy.deepcopy(model),
+        *(
+            pickle.loads(pickle.dumps(model, protocol=p))
+            for p in range(pickle.HIGHEST_PROTOCOL + 1)
+        ),
+    ]
+    for clone in clones:
+        assert clone.__f8_spec__() == base_spec
+        clone_tbl = clone.get_table("T1")
+        clone_tbl.set_cell("f", "c1", style="bold")
+        compiled_clone = clone.compile()
+        assert compiled_clone.num("T1", "f", "c1") == pytest.approx(15.0)
+        assert compiled_clone.num("T1", "v", "c1") == pytest.approx(10.0)

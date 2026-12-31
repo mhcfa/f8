@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+import inspect
+import pickle
 from operator import methodcaller
 from typing import cast
 
@@ -15,6 +18,7 @@ from f8 import (
     DiagnosticCode,
     DiagnosticSeverity,
     EmissionError,
+    F8Error,
     InspectionError,
     Lane,
     Model,
@@ -441,9 +445,58 @@ def test_scenario_9_and_10_dependency_tree_and_strict_python_validation() -> Non
     with pytest.raises(SpecificationError):
         compiled.diagnostics(severity=cast(DiagnosticSeverity, "fatal"))
 
-    # Existing Python conventions on to_markdown and TableAuditor stay intact
-    with pytest.raises(ValueError):
+    # to_markdown aligns with SpecificationError; TableAuditor keeps KeyError/ValueError
+    with pytest.raises(
+        SpecificationError,
+        match=r"Invalid detail mode 'bad_mode'\. Expected one of 'values', 'index', 'layout'\.",
+    ) as exc_bad_mode:
         compiled.to_markdown(cast(ModelMarkdownDetail, "bad_mode"))
+    assert isinstance(exc_bad_mode.value, F8Error)
+
+    for bad_detail in (None, 123, True):
+        with pytest.raises(SpecificationError) as exc_detail_type:
+            compiled.to_markdown(cast(ModelMarkdownDetail, bad_detail))
+        assert isinstance(exc_detail_type.value, F8Error)
+
+    for bad_seq in ("Main", b"Main", bytearray(), bytearray(b"Main"), [123], 123):
+        with pytest.raises(SpecificationError):
+            compiled.to_markdown(sheets=cast(list[str], bad_seq))
+        with pytest.raises(SpecificationError):
+            compiled.to_markdown(tables=cast(list[str], bad_seq))
+
+    for bad_flag in (1, 0, "false", None):
+        with pytest.raises(SpecificationError):
+            compiled.to_markdown(show_ids=cast(bool, bad_flag))
+
+    # Generator iterables are accepted by to_markdown(sheets=..., tables=...)
+    sheet_gen = cast(list[str], cast(object, (s for s in ["Main"])))
+    table_gen = cast(list[str], cast(object, (t for t in ["Dag"])))
+    assert compiled.to_markdown(sheets=sheet_gen) == compiled.to_markdown(sheets=["Main"])
+    assert compiled.to_markdown(tables=table_gen) == compiled.to_markdown(tables=["Dag"])
+
+    # diagnostics(roots_only=...) and bytearray() filters raise SpecificationError on both models
+    recomp_dag = compiled.recompute({})
+    for view in (compiled, recomp_dag):
+        with pytest.raises(SpecificationError):
+            view.diagnostics(codes=cast(list[DiagnosticCode], bytearray()))
+        with pytest.raises(SpecificationError):
+            view.diagnostics(sheets=cast(list[str], bytearray()))
+        with pytest.raises(SpecificationError):
+            view.diagnostics(tables=cast(list[str], bytearray()))
+        with pytest.raises(SpecificationError):
+            view.diagnostics(input_tables=cast(list[str], bytearray()))
+        for bad_roots in (1, 0, "true", None):
+            with pytest.raises(SpecificationError) as exc_roots:
+                view.diagnostics(roots_only=cast(bool, bad_roots))
+            assert isinstance(exc_roots.value, F8Error)
+
+    # inspect.signature defaults remain synced with stubs
+    md_sig = inspect.signature(compiled.to_markdown)
+    assert md_sig.parameters["detail"].default == "values"
+    assert md_sig.parameters["show_ids"].default is True
+    assert inspect.signature(compiled.diagnostics).parameters["roots_only"].default is False
+    assert inspect.signature(recomp_dag.diagnostics).parameters["roots_only"].default is False
+
     auditor = compiled.table("Dag")
     with pytest.raises(KeyError):
         auditor.value("missing_row", "v")
@@ -836,3 +889,41 @@ def test_formula_hardcoded_literal_cross_stack_parity() -> None:
     assert not recomp.has_errors()
     assert recomp.check() == report
     assert recomp.diagnostics(codes=[code]) == diags
+
+
+def test_check_report_copy_deepcopy_and_pickle_protocols() -> None:
+    model = Model("CopyPickleReport")
+    sheet = model.add_sheet("Main")
+    tbl = sheet.add_table("T", "T")
+    tbl.add_column("c1", header="C1")
+    tbl.add_row("err", cells={"c1": Cell(expr="1 / 0")})
+    tbl.add_row("prop", cells={"c1": Cell(expr='T["err", @col] + 1')})
+
+    report = model.compile().check()
+    assert report.status == "errors"
+    expected_dict = report.to_dict()
+    expected_md = report.to_markdown()
+
+    def _assert_report_clone(clone: CheckReport) -> None:
+        assert isinstance(clone, CheckReport)
+        assert clone is not report
+        assert clone == report
+        assert clone.to_dict() == expected_dict
+        assert clone.to_markdown() == expected_md
+        attr_name = "status"
+        with pytest.raises(AttributeError):
+            setattr(clone, attr_name, "clean")
+        with pytest.raises(AttributeError):
+            delattr(clone, attr_name)
+
+    _assert_report_clone(copy.copy(report))
+    _assert_report_clone(copy.deepcopy(report))
+
+    aliased = copy.deepcopy([report, report])
+    assert len(aliased) == 2
+    assert aliased[0] is aliased[1]
+    _assert_report_clone(aliased[0])
+
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        restored = pickle.loads(pickle.dumps(report, protocol=protocol))
+        _assert_report_clone(restored)

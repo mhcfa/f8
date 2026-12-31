@@ -74,13 +74,13 @@ compiled = f8.compile(manifest: ManifestInput, tables: Sequence[TableInput]) -> 
 ```
 
 - `Model`:
-  - `add_sheet(...) -> Sheet`: Appends worksheet (case-insensitive duplicate `name`, wrong-length/negative `freeze_panes`, invalid `layout`, `col_width` with `"auto"`, or `col_width` outside `1.0..=255.0` raises `ValueError`; non-tuple/`bool`/non-int `freeze_panes` or `bool`/non-numeric `col_width` raises `TypeError`).
+  - `add_sheet(...) -> Sheet`: Appends worksheet (case-insensitive duplicate `name`, wrong-length/negative `freeze_panes`, invalid `layout`, `col_width` with `"auto"`, or `col_width` outside `1.0..=255.0` raises `ValueError`; non-`bool` `show_gridlines`, non-tuple/`bool`/non-int `freeze_panes`, or `bool`/non-numeric `col_width` raises `TypeError`).
   - `get_sheet(name) -> Sheet` / `get_table(id) -> Table`: Lookup across model (`KeyError` if absent).
   - `sheets: list[Sheet]` / `tables: list[Table]`: Ordered containers across model.
   - `compile() -> CompiledModel`: Runs all compiler passes and returns inspection/emission facade.
   - `__f8_spec__() -> tuple[ProjectManifestDict, list[TableSpecDict]]`: Raw spec serialization.
 - `Sheet`:
-  - `add_table(...) -> Table`: Appends table (duplicate `id` across model raises `ValueError`).
+  - `add_table(...) -> Table`: Appends table (duplicate `id` across the model or on the same sheet, including detached sheets, raises `ValueError`; non-`bool` `collapsible` raises `TypeError`).
   - `set_bands(bands) -> Sheet` / `bands: list[Band]`: Explicit 2D band/lane placement (defaults to 1-table vertical bands in `add_table` order; see `references/layout-and-styling.md`).
   - `get_table(id) -> Table`: Lookup on sheet (`KeyError` if absent).
   - `tables: list[Table]`: Tables in `add_table` order (compiled outputs follow `bands -> lanes -> tables` order).

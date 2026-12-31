@@ -13,10 +13,11 @@ use f8_core::model::id::{SheetId, TableId};
 use f8_core::model::table::ValueLiteral;
 use f8_core::value::CellValue;
 use indexmap::IndexMap;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyString, PyTuple};
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyString, PyTuple};
 
+use crate::de::depythonize_strict;
 use crate::error::{
     make_emission_error, make_specification_error, map_compiler_error, map_inspection_error,
     map_pythonize_error,
@@ -261,7 +262,10 @@ fn parse_opt_string_seq(
     if obj.is_none() {
         return Ok(None);
     }
-    if obj.is_instance_of::<PyString>() || obj.is_instance_of::<PyBytes>() {
+    if obj.is_instance_of::<PyString>()
+        || obj.is_instance_of::<PyBytes>()
+        || obj.is_instance_of::<PyByteArray>()
+    {
         let msg = format!("Invalid '{name}': expected a sequence of str, not str/bytes");
         return Err(make_specification_error(py, msg.clone(), None, msg)?);
     }
@@ -291,7 +295,10 @@ fn parse_opt_codes(
     if obj.is_none() {
         return Ok(None);
     }
-    if obj.is_instance_of::<PyString>() || obj.is_instance_of::<PyBytes>() {
+    if obj.is_instance_of::<PyString>()
+        || obj.is_instance_of::<PyBytes>()
+        || obj.is_instance_of::<PyByteArray>()
+    {
         let msg = "Invalid 'codes': expected a sequence of DiagnosticCode strings, not str/bytes"
             .to_string();
         return Err(make_specification_error(py, msg.clone(), None, msg)?);
@@ -304,7 +311,7 @@ fn parse_opt_codes(
     for item in iter {
         let elem = item?;
         let code: DiagnosticCode =
-            pythonize::depythonize(&elem).map_err(|e| map_pythonize_error(py, e))?;
+            depythonize_strict(&elem).map_err(|e| map_pythonize_error(py, e))?;
         out.push(code);
     }
     Ok(Some(out))
@@ -321,26 +328,52 @@ fn parse_opt_severity(
         return Ok(None);
     }
     let sev: DiagnosticSeverity =
-        pythonize::depythonize(obj).map_err(|e| map_pythonize_error(py, e))?;
+        depythonize_strict(obj).map_err(|e| map_pythonize_error(py, e))?;
     Ok(Some(sev))
 }
 
-fn parse_opt_bool(
-    py: Python<'_>,
-    arg: Option<&Bound<'_, PyAny>>,
+fn parse_detail_str<'a>(obj: &'a Bound<'_, PyAny>) -> PyResult<&'a str> {
+    let py = obj.py();
+    let Ok(s) = obj.downcast::<PyString>() else {
+        let msg = "Invalid 'detail': expected str ('values', 'index', or 'layout')".to_string();
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
+    };
+    s.to_str()
+}
+
+fn parse_strict_bool_with_expected(
+    obj: &Bound<'_, PyAny>,
     name: &str,
-) -> PyResult<Option<bool>> {
+    expected: &str,
+) -> PyResult<bool> {
+    let py = obj.py();
+    let Ok(b) = obj.downcast::<PyBool>() else {
+        let msg = format!("Invalid '{name}': expected {expected}");
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
+    };
+    Ok(b.is_true())
+}
+
+fn parse_strict_bool(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
+    parse_strict_bool_with_expected(obj, name, "bool")
+}
+
+fn parse_show_ids(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+    parse_strict_bool(obj, "show_ids")
+}
+
+fn parse_roots_only(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+    parse_strict_bool(obj, "roots_only")
+}
+
+fn parse_opt_bool(arg: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<Option<bool>> {
     let Some(obj) = arg else {
         return Ok(None);
     };
     if obj.is_none() {
         return Ok(None);
     }
-    if !obj.is_instance_of::<PyBool>() {
-        let msg = format!("Invalid '{name}': expected bool or None");
-        return Err(make_specification_error(py, msg.clone(), None, msg)?);
-    }
-    Ok(Some(obj.extract::<bool>()?))
+    parse_strict_bool_with_expected(obj, name, "bool or None").map(Some)
 }
 
 fn parse_opt_max_depth(py: Python<'_>, arg: Option<&Bound<'_, PyAny>>) -> PyResult<Option<usize>> {
@@ -374,7 +407,7 @@ fn parse_trace_options(
     max_depth: Option<&Bound<'_, PyAny>>,
     format: &str,
 ) -> PyResult<DependencyTraceOptions> {
-    let parsed_recursive = parse_opt_bool(py, recursive, "recursive")?;
+    let parsed_recursive = parse_opt_bool(recursive, "recursive")?;
     let parsed_max_depth = parse_opt_max_depth(py, max_depth)?;
     let parsed_format = match format {
         "tree" => DependencyTraceFormat::Tree,
@@ -446,7 +479,7 @@ impl PyCompiledModel {
         options: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<()> {
         let opts = match options {
-            Some(opt) if !opt.is_none() => pythonize::depythonize::<EmissionOptions>(opt)
+            Some(opt) if !opt.is_none() => depythonize_strict::<EmissionOptions>(opt)
                 .map_err(|e| map_pythonize_error(py, e))?,
             _ => EmissionOptions::default(),
         };
@@ -496,7 +529,7 @@ impl PyCompiledModel {
         options: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let opts = match options {
-            Some(opt) if !opt.is_none() => pythonize::depythonize::<EmissionOptions>(opt)
+            Some(opt) if !opt.is_none() => depythonize_strict::<EmissionOptions>(opt)
                 .map_err(|e| map_pythonize_error(py, e))?,
             _ => EmissionOptions::default(),
         };
@@ -550,7 +583,7 @@ impl PyCompiledModel {
         severity: Option<&Bound<'py, PyAny>>,
         sheets: Option<&Bound<'py, PyAny>>,
         tables: Option<&Bound<'py, PyAny>>,
-        roots_only: bool,
+        #[pyo3(from_py_with = parse_roots_only)] roots_only: bool,
         input_tables: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
@@ -609,26 +642,32 @@ impl PyCompiledModel {
     pub fn to_markdown(
         &self,
         py: Python<'_>,
-        detail: &str,
-        sheets: Option<Vec<String>>,
-        tables: Option<Vec<String>>,
-        show_ids: bool,
+        #[pyo3(from_py_with = parse_detail_str)] detail: &str,
+        sheets: Option<&Bound<'_, PyAny>>,
+        tables: Option<&Bound<'_, PyAny>>,
+        #[pyo3(from_py_with = parse_show_ids)] show_ids: bool,
     ) -> PyResult<String> {
         let detail_mode = match detail {
             "values" => ModelMarkdownDetail::Values,
             "index" => ModelMarkdownDetail::Index,
             "layout" => ModelMarkdownDetail::Layout,
             other => {
-                return Err(PyValueError::new_err(format!(
+                let msg = format!(
                     "Invalid detail mode '{other}'. Expected one of 'values', 'index', 'layout'."
-                )));
+                );
+                return Err(make_specification_error(py, msg.clone(), None, msg)?);
             }
         };
 
+        let sheet_ids = parse_opt_string_seq(py, sheets, "sheets")?
+            .map(|items| items.into_iter().map(SheetId::from).collect());
+        let table_ids = parse_opt_string_seq(py, tables, "tables")?
+            .map(|items| items.into_iter().map(TableId::from).collect());
+
         let options = ModelMarkdownOptions {
             detail: detail_mode,
-            sheets: sheets.map(|items| items.into_iter().map(SheetId::from).collect()),
-            tables: tables.map(|items| items.into_iter().map(TableId::from).collect()),
+            sheets: sheet_ids,
+            tables: table_ids,
             show_ids,
         };
 
@@ -842,7 +881,7 @@ impl PyRecomputedModel {
         severity: Option<&Bound<'py, PyAny>>,
         sheets: Option<&Bound<'py, PyAny>>,
         tables: Option<&Bound<'py, PyAny>>,
-        roots_only: bool,
+        #[pyo3(from_py_with = parse_roots_only)] roots_only: bool,
         input_tables: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
