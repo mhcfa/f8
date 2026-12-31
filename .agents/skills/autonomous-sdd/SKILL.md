@@ -22,6 +22,8 @@ disable-model-invocation: true
 
 Repeat steps 1 through 5 sequentially for each remaining increment in the design doc.
 
+For direct-execution items, skip steps 1 and 2 and run steps 3 through 5 against the design-doc item using separate fresh Implementer and Reviewer subagents.
+
 ### 1. Probe and draft spec (Spec Drafter subagent)
 
 - Dispatch a fresh-context subagent to read the design doc, inspect target modules, and probe remaining increment assumptions via scratch probes outside the worktree.
