@@ -61,5 +61,5 @@ disable-model-invocation: true
 
 - Mode: `<full-spec | direct-execution>`
 - Goal & scope: What this slice achieves, affected areas, and exclusions.
-- Sequencing & docs: Prerequisite increments or expected updates to `docs/architecture.md` and repo skills (omit if none).
+- Sequencing & docs: Prerequisite increments, `docs/architecture.md` boundary updates, or repo-skill updates (omit if none).
 ```

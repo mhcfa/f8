@@ -49,7 +49,7 @@ For `direct-execution` items, skip steps 1–2 and run steps 3–5 against the p
 
 ### 5. Fold docs and commit (Orchestrator)
 
-- Reconcile lasting architectural, schema, DSL, or API changes into `docs/architecture.md`, and sync durable docs or skills flagged via `references/repo-checks.md`.
+- Update `docs/architecture.md` only when module boundaries, layering, or domain invariants change, distilling concepts instead of appending increment details.
 - Re-run applicable doc or format checks whenever durable docs or skills change, then delete the finished draft spec when one exists.
 - Explicitly stage this increment's code, test, and updated doc or skill paths rather than `git add -A`, leaving any untracked design doc or audit reports unstaged.
 - Create a local Conventional Commit per `AGENTS.md`, advancing only when `git status` is clean aside from untracked design docs or audit reports.

@@ -59,6 +59,7 @@ Read `docs/architecture.md` before planning or modifying code for module boundar
 ## Writing & git
 
 - On agent instructions (`AGENTS.md`, `SKILL.md`, `references/`), write calm, direct imperative sentences (`skill-authoring`), keeping `Key: value` for lookup maps and structured templates.
+- Keep `docs/architecture.md` concept-level and concise (module boundaries, layering, domain invariants, entrypoints) because every task reads it; leave API catalogs, flags, constants, and internal details in code, `README.md`, or skills.
 - On internal docs, specs, and reports (`docs/architecture.md`, `docs/design/`, `docs/specs/drafts/`, `docs/issues/`), use clear headings and one point per bullet with unbolded `Key: value` labels.
 - On reader-facing docs and copy (`README.md`, CLI/UI text, user deliverables), write plain prose calibrated to the reader without internal `Key: value` shorthand.
 - Cite workspace files in backticks (no Markdown links) and omit LaTeX across internal docs and agent instructions unless requested.
