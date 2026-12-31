@@ -3480,6 +3480,32 @@ fn test_formula_complexity_includes_leading_equals_and_syntactic_refs_wording() 
 
 #[test]
 fn test_basis_points_rounded_zero_boundaries_decimals_and_noise() {
+    let mut rates = TableSpec::new("Rates", "Rate Inputs");
+    rates.columns = vec![
+        ColumnSpec::descriptor("item", "Input"),
+        ColumnSpec::new("v").with_header("Value"),
+    ];
+    rates.rows = vec![
+        RowSpec::new("r_hi")
+            .with_cell("item", "High rate")
+            .with_cell("v", 0.055),
+        RowSpec::new("r_lo")
+            .with_cell("item", "Low rate")
+            .with_cell("v", 0.0495),
+        RowSpec::new("p1")
+            .with_cell("item", "Point one")
+            .with_cell("v", 0.1),
+        RowSpec::new("p2")
+            .with_cell("item", "Point two")
+            .with_cell("v", 0.2),
+        RowSpec::new("p3")
+            .with_cell("item", "Point three")
+            .with_cell("v", 0.3),
+        RowSpec::new("bps_scale")
+            .with_cell("item", "Bps scale")
+            .with_cell("v", 10_000.0),
+    ];
+
     let mut tbl = TableSpec::new("BpsAudit", "Basis Points Audit");
     tbl.columns = vec![
         ColumnSpec::descriptor("item", "Metric"),
@@ -3510,7 +3536,10 @@ fn test_basis_points_rounded_zero_boundaries_decimals_and_noise() {
             .with_cell("pct", 0.01),
         RowSpec::new("unscaled_formula")
             .with_cell("item", "Unscaled diff")
-            .with_cell("bps", CellInput::formula("0.055 - 0.0495"))
+            .with_cell(
+                "bps",
+                CellInput::formula(r#"Rates["r_hi", "v"] - Rates["r_lo", "v"]"#),
+            )
             .with_cell("pct", 0.0055),
         // Should NOT warn at decimals=0
         RowSpec::new("exact_half_pos")
@@ -3531,7 +3560,12 @@ fn test_basis_points_rounded_zero_boundaries_decimals_and_noise() {
             .with_cell("pct", 0.0),
         RowSpec::new("fp_noise")
             .with_cell("item", "Float cancellation dust")
-            .with_cell("bps", CellInput::formula("(0.1 + 0.2 - 0.3) * 10000"))
+            .with_cell(
+                "bps",
+                CellInput::formula(
+                    r#"(Rates["p1", "v"] + Rates["p2", "v"] - Rates["p3", "v"]) * Rates["bps_scale", "v"]"#,
+                ),
+            )
             .with_cell("pct", 0.0),
         RowSpec::new("eps_floor")
             .with_cell("item", "At eps floor")
@@ -3539,7 +3573,12 @@ fn test_basis_points_rounded_zero_boundaries_decimals_and_noise() {
             .with_cell("pct", 0.0),
         RowSpec::new("scaled_formula")
             .with_cell("item", "Properly scaled")
-            .with_cell("bps", CellInput::formula("(0.055 - 0.0495) * 10000"))
+            .with_cell(
+                "bps",
+                CellInput::formula(
+                    r#"(Rates["r_hi", "v"] - Rates["r_lo", "v"]) * Rates["bps_scale", "v"]"#,
+                ),
+            )
             .with_cell("pct", 0.0055),
         RowSpec::new("empty_cell")
             .with_cell("item", "Empty")
@@ -3579,8 +3618,31 @@ fn test_basis_points_rounded_zero_boundaries_decimals_and_noise() {
             .with_cell("pct", 0.005506),
     ];
 
-    let manifest = simple_manifest("BpsAuditModel", "Main", &["BpsAudit"]);
-    let compiled = Compiler::compile(&manifest, &[tbl]).unwrap();
+    let manifest = ProjectManifest {
+        model_name: "BpsAuditModel".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "Assumptions".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("Rates")]),
+            },
+            SheetSpec {
+                name: "Main".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("BpsAudit")]),
+            },
+        ],
+    };
+    let compiled = Compiler::compile(&manifest, &[rates, tbl]).unwrap();
 
     // Never an error: has_errors() is false and strict emission succeeds
     assert!(!compiled.has_errors());
@@ -3843,5 +3905,762 @@ fn test_basis_points_rounded_zero_recompute_overlay_and_error_cells() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[test]
+fn test_formula_hardcoded_literal_scenario_1_exempt_math_and_unary_signs() {
+    let mut tbl = TableSpec::new("Math", "Exempt Dimensionless Math");
+    tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+    tbl.rows = vec![
+        RowSpec::new("a").with_cell("v", 12.0),
+        RowSpec::new("b").with_cell("v", 4.0),
+        RowSpec::new("g").with_cell("v", 0.08),
+        RowSpec::new("x").with_cell("v", 9.0),
+        RowSpec::new("one_plus_g").with_cell("v", CellInput::formula(r#"1 + Math["g", @col]"#)),
+        RowSpec::new("growth_rate").with_cell(
+            "v",
+            CellInput::formula(r#"Math["a", @col] / Math["b", @col] - 1"#),
+        ),
+        RowSpec::new("midpoint").with_cell(
+            "v",
+            CellInput::formula(r#"(Math["a", @col] + Math["b", @col]) / 2"#),
+        ),
+        RowSpec::new("sqrt_pow").with_cell("v", CellInput::formula(r#"Math["x", @col] ^ (1 / 2)"#)),
+        RowSpec::new("inv_sq").with_cell("v", CellInput::formula(r#"Math["b", @col] ^ -2"#)),
+        RowSpec::new("max_zero").with_cell("v", CellInput::formula(r#"MAX(0, Math["x", @col])"#)),
+        RowSpec::new("indicator")
+            .with_cell("v", CellInput::formula(r#"IF(Math["x", @col] > 0, 1, 0)"#)),
+        RowSpec::new("double_neg_one").with_cell("v", CellInput::formula("--1")),
+        RowSpec::new("neg_zero").with_cell("v", CellInput::formula(r#"Math["x", @col] + -0.0"#)),
+        RowSpec::new("unary_neg_one").with_cell("v", CellInput::formula(r#"-1 * Math["a", @col]"#)),
+        RowSpec::new("unary_neg_two").with_cell("v", CellInput::formula(r#"-2 * Math["b", @col]"#)),
+        RowSpec::new("triple_neg_two")
+            .with_cell("v", CellInput::formula(r#"---2 + Math["a", @col]"#)),
+    ];
+
+    let manifest = simple_manifest("ExemptMathModel", "Main", &["Math"]);
+    let compiled = Compiler::compile(&manifest, &[tbl]).unwrap();
+
+    assert_eq!(
+        compiled
+            .cell_value(
+                &TableId::from("Math"),
+                &RowId::from("sqrt_pow"),
+                &ColId::from("v"),
+            )
+            .unwrap(),
+        CellValue::Number(3.0)
+    );
+    assert_eq!(
+        compiled
+            .cell_value(
+                &TableId::from("Math"),
+                &RowId::from("double_neg_one"),
+                &ColId::from("v"),
+            )
+            .unwrap(),
+        CellValue::Number(1.0)
+    );
+
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    assert_eq!(report.status, CheckStatus::Clean);
+    assert_eq!(report.error_count, 0);
+    assert_eq!(report.warning_count, 0);
+    assert!(
+        compiled
+            .diagnostics(&DiagnosticFilter {
+                codes: Some(vec![DiagnosticCode::FormulaHardcodedLiteral]),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn test_formula_hardcoded_literal_scenario_2_flagged_constants_negatives_and_dedup() {
+    let mut tbl = TableSpec::new("Flagged", "Flagged Literals");
+    tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+    tbl.rows = vec![
+        RowSpec::new("x").with_cell("v", 100.0),
+        RowSpec::new("y").with_cell("v", 50.0),
+        RowSpec::new("rev").with_cell("v", 750_000.0),
+        RowSpec::new("unit_conv")
+            .with_cell("v", CellInput::formula(r#"Flagged["x", @col] * 2.47105"#)),
+        RowSpec::new("calendar_days")
+            .with_cell("v", CellInput::formula(r#"Flagged["x", @col] / 365"#)),
+        RowSpec::new("bps_scale")
+            .with_cell("v", CellInput::formula(r#"Flagged["x", @col] * 10000"#)),
+        RowSpec::new("tax_rate")
+            .with_cell("v", CellInput::formula(r#"Flagged["x", @col] * 0.21"#)),
+        RowSpec::new("growth_mult")
+            .with_cell("v", CellInput::formula(r#"Flagged["x", @col] * 1.05"#)),
+        RowSpec::new("half_mult")
+            .with_cell("v", CellInput::formula(r#"Flagged["x", @col] * 0.5"#)),
+        RowSpec::new("half_pow")
+            .with_cell("v", CellInput::formula(r#"Flagged["x", @col] ^ 0.5"#)),
+        RowSpec::new("threshold_if")
+            .with_cell("v", CellInput::formula(r#"IF(Flagged["rev", @col] > 500000, 1, 0)"#)),
+        RowSpec::new("unary_neg")
+            .with_cell("v", CellInput::formula(r#"Flagged["x", @col] * -0.21"#)),
+        RowSpec::new("double_neg_five").with_cell("v", CellInput::formula("--5")),
+        RowSpec::new("triple_neg_rate")
+            .with_cell("v", CellInput::formula(r#"Flagged["x", @col] * ---0.15"#)),
+        RowSpec::new("neg_compound")
+            .with_cell("v", CellInput::formula(r#"-(Flagged["x", @col] * 0.35)"#)),
+        RowSpec::new("repeated_dedup").with_cell(
+            "v",
+            CellInput::formula(r#"Flagged["x", @col] * 0.21 + Flagged["y", @col] * 0.21"#),
+        ),
+        RowSpec::new("multi_order_dedup").with_cell(
+            "v",
+            CellInput::formula(
+                r#"Flagged["x", @col] * 365 + Flagged["y", @col] * 0.21 + Flagged["x", @col] * 365"#,
+            ),
+        ),
+        RowSpec::new("zero_ref_const").with_cell("v", CellInput::formula("0.055 - 0.0495")),
+    ];
+
+    let manifest = simple_manifest("FlaggedModel", "Main", &["Flagged"]);
+    let compiled = Compiler::compile(&manifest, &[tbl]).unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::FormulaHardcodedLiteral]),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let expected: Vec<(&str, &str)> = vec![
+        ("unit_conv", "2.47105"),
+        ("calendar_days", "365"),
+        ("bps_scale", "10000"),
+        ("tax_rate", "0.21"),
+        ("growth_mult", "1.05"),
+        ("half_mult", "0.5"),
+        ("half_pow", "0.5"),
+        ("threshold_if", "500000"),
+        ("unary_neg", "-0.21"),
+        ("double_neg_five", "5"),
+        ("triple_neg_rate", "-0.15"),
+        ("neg_compound", "0.35"),
+        ("repeated_dedup", "0.21"),
+        ("multi_order_dedup", "365, 0.21"),
+        ("zero_ref_const", "0.055, 0.0495"),
+    ];
+
+    assert_eq!(diags.len(), expected.len());
+    for (diag, (row, expected_lits)) in diags.iter().zip(&expected) {
+        assert_eq!(diag.code, DiagnosticCode::FormulaHardcodedLiteral);
+        assert_eq!(diag.severity, DiagnosticSeverity::Warning);
+        assert_eq!(diag.origin, None);
+        assert_eq!(diag.excel_error, None);
+        assert_eq!(diag.is_explicit_na, None);
+        assert!(diag.root_causes.is_empty());
+        assert_eq!(diag.sheet, Some(SheetId::from("Main")));
+        assert_eq!(diag.table, Some(TableId::from("Flagged")));
+        assert_eq!(diag.coordinate, Some(CellId::new("Flagged", *row, "v")));
+        assert!(
+            diag.physical_address
+                .as_deref()
+                .is_some_and(|addr| !addr.is_empty())
+        );
+        assert_eq!(
+            diag.message,
+            format!(
+                "Formula contains hardcoded numeric literal(s): {expected_lits}; move constants or assumptions into labeled cells and reference them"
+            ),
+            "message mismatch for row {row}"
+        );
+    }
+}
+
+#[test]
+fn test_formula_hardcoded_literal_scenario_3_exempt_api_slots_and_omission() {
+    let mut inputs = TableSpec::new("Inputs", "API Inputs");
+    inputs.columns = vec![
+        ColumnSpec::new("v").with_header("V"),
+        ColumnSpec::new("c2").with_header("C2"),
+        ColumnSpec::new("c3").with_header("C3"),
+        ColumnSpec::new("c4").with_header("C4"),
+    ];
+    inputs.rows = vec![
+        RowSpec::new("x")
+            .with_cell("v", 1234.5678)
+            .with_cell("c2", 12.0)
+            .with_cell("c3", 13.0)
+            .with_cell("c4", 14.0),
+        RowSpec::new("r")
+            .with_cell("v", 0.05)
+            .with_cell("c2", 22.0)
+            .with_cell("c3", 23.0)
+            .with_cell("c4", 24.0),
+        RowSpec::new("n")
+            .with_cell("v", 10.0)
+            .with_cell("c2", 32.0)
+            .with_cell("c3", 33.0)
+            .with_cell("c4", 34.0),
+        RowSpec::new("pv")
+            .with_cell("v", -1000.0)
+            .with_cell("c2", 0.0)
+            .with_cell("c3", 0.0)
+            .with_cell("c4", 0.0),
+        RowSpec::new("pmt")
+            .with_cell("v", 120.0)
+            .with_cell("c2", 0.0)
+            .with_cell("c3", 0.0)
+            .with_cell("c4", 0.0),
+        RowSpec::new("fv")
+            .with_cell("v", 0.0)
+            .with_cell("c2", 0.0)
+            .with_cell("c3", 0.0)
+            .with_cell("c4", 0.0),
+        RowSpec::new("k")
+            .with_cell("v", 20.0)
+            .with_cell("c2", 0.0)
+            .with_cell("c3", 0.0)
+            .with_cell("c4", 0.0),
+        RowSpec::new("cf1")
+            .with_cell("v", -100.0)
+            .with_cell("c2", 10.0)
+            .with_cell("c3", 30.0)
+            .with_cell("c4", 100.0),
+        RowSpec::new("cf2")
+            .with_cell("v", 60.0)
+            .with_cell("c2", 20.0)
+            .with_cell("c3", 20.0)
+            .with_cell("c4", 200.0),
+        RowSpec::new("cf3")
+            .with_cell("v", 60.0)
+            .with_cell("c2", 30.0)
+            .with_cell("c3", 10.0)
+            .with_cell("c4", 300.0),
+        RowSpec::new("d1")
+            .with_cell("v", CellInput::formula("DATE(2024, 1, 1)"))
+            .with_cell("c2", 0.0)
+            .with_cell("c3", 0.0)
+            .with_cell("c4", 0.0),
+        RowSpec::new("d2")
+            .with_cell("v", CellInput::formula("DATE(2025, 1, 1)"))
+            .with_cell("c2", 0.0)
+            .with_cell("c3", 0.0)
+            .with_cell("c4", 0.0),
+        RowSpec::new("d3")
+            .with_cell("v", CellInput::formula("DATE(2026, 1, 1)"))
+            .with_cell("c2", 0.0)
+            .with_cell("c3", 0.0)
+            .with_cell("c4", 0.0),
+    ];
+
+    let mut api = TableSpec::new("Api", "Exempt API Slots");
+    api.columns = vec![ColumnSpec::new("v").with_header("V")];
+    api.rows = vec![
+        RowSpec::new("round_pos")
+            .with_cell("v", CellInput::formula(r#"ROUND(Inputs["x", "v"], 3)"#)),
+        RowSpec::new("round_neg")
+            .with_cell("v", CellInput::formula(r#"ROUND(Inputs["x", "v"], -3)"#)),
+        RowSpec::new("roundup_pos")
+            .with_cell("v", CellInput::formula(r#"ROUNDUP(Inputs["x", "v"], 4)"#)),
+        RowSpec::new("rounddown_neg")
+            .with_cell("v", CellInput::formula(r#"ROUNDDOWN(Inputs["x", "v"], -4)"#)),
+        RowSpec::new("pmt_omit").with_cell(
+            "v",
+            CellInput::formula(
+                r#"PMT(Inputs["r", "v"], Inputs["n", "v"], Inputs["pv", "v"], _, 1)"#,
+            ),
+        ),
+        RowSpec::new("pv_omit").with_cell(
+            "v",
+            CellInput::formula(
+                r#"PV(Inputs["r", "v"], Inputs["n", "v"], Inputs["pmt", "v"], _, 1)"#,
+            ),
+        ),
+        RowSpec::new("fv_omit").with_cell(
+            "v",
+            CellInput::formula(
+                r#"FV(Inputs["r", "v"], Inputs["n", "v"], Inputs["pmt", "v"], _, 1)"#,
+            ),
+        ),
+        RowSpec::new("nper_omit").with_cell(
+            "v",
+            CellInput::formula(
+                r#"NPER(Inputs["r", "v"], Inputs["pmt", "v"], Inputs["pv", "v"], _, 1)"#,
+            ),
+        ),
+        RowSpec::new("rate_omit_guess").with_cell(
+            "v",
+            CellInput::formula(
+                r#"RATE(Inputs["n", "v"], Inputs["pmt", "v"], Inputs["pv", "v"], _, _, 0.05)"#,
+            ),
+        ),
+        RowSpec::new("rate_type_neg_guess").with_cell(
+            "v",
+            CellInput::formula(
+                r#"RATE(Inputs["n", "v"], Inputs["pmt", "v"], Inputs["pv", "v"], _, 1, -0.05)"#,
+            ),
+        ),
+        RowSpec::new("irr_pos_guess").with_cell(
+            "v",
+            CellInput::formula(r#"IRR(Inputs["cf1".."cf3", "v"], 0.05)"#),
+        ),
+        RowSpec::new("irr_neg_guess").with_cell(
+            "v",
+            CellInput::formula(r#"IRR(Inputs["cf1".."cf3", "v"], -0.2)"#),
+        ),
+        RowSpec::new("xirr_pos_guess").with_cell(
+            "v",
+            CellInput::formula(
+                r#"XIRR(Inputs["cf1".."cf3", "v"], Inputs["d1".."d3", "v"], 0.05)"#,
+            ),
+        ),
+        RowSpec::new("xirr_neg_guess").with_cell(
+            "v",
+            CellInput::formula(
+                r#"XIRR(Inputs["cf1".."cf3", "v"], Inputs["d1".."d3", "v"], -0.2)"#,
+            ),
+        ),
+        RowSpec::new("yf_0").with_cell(
+            "v",
+            CellInput::formula(r#"YEARFRAC(Inputs["d1", "v"], Inputs["d2", "v"], 0)"#),
+        ),
+        RowSpec::new("yf_1").with_cell(
+            "v",
+            CellInput::formula(r#"YEARFRAC(Inputs["d1", "v"], Inputs["d2", "v"], 1)"#),
+        ),
+        RowSpec::new("yf_2").with_cell(
+            "v",
+            CellInput::formula(r#"YEARFRAC(Inputs["d1", "v"], Inputs["d2", "v"], 2)"#),
+        ),
+        RowSpec::new("yf_3").with_cell(
+            "v",
+            CellInput::formula(r#"YEARFRAC(Inputs["d1", "v"], Inputs["d2", "v"], 3)"#),
+        ),
+        RowSpec::new("yf_4").with_cell(
+            "v",
+            CellInput::formula(r#"YEARFRAC(Inputs["d1", "v"], Inputs["d2", "v"], 4)"#),
+        ),
+        RowSpec::new("xlookup_omit_match").with_cell(
+            "v",
+            CellInput::formula(
+                r#"XLOOKUP(Inputs["k", "v"], Inputs["cf1".."cf3", "c2"], Inputs["cf1".."cf3", "c4"], _, -1)"#,
+            ),
+        ),
+        RowSpec::new("xlookup_search_mode").with_cell(
+            "v",
+            CellInput::formula(
+                r#"XLOOKUP(Inputs["k", "v"], Inputs["cf1".."cf3", "c3"], Inputs["cf1".."cf3", "c4"], _, 0, -2)"#,
+            ),
+        ),
+        RowSpec::new("xmatch_both").with_cell(
+            "v",
+            CellInput::formula(r#"XMATCH(Inputs["k", "v"], Inputs["cf1".."cf3", "c2"], -1, 2)"#),
+        ),
+        RowSpec::new("xmatch_omit").with_cell(
+            "v",
+            CellInput::formula(r#"XMATCH(Inputs["k", "v"], Inputs["cf1".."cf3", "c3"], _, -2)"#),
+        ),
+        RowSpec::new("index_1d").with_cell(
+            "v",
+            CellInput::formula(r#"INDEX(Inputs["cf1".."cf3", "c4"], 3)"#),
+        ),
+        RowSpec::new("index_2d").with_cell(
+            "v",
+            CellInput::formula(r#"INDEX(Inputs["x".."n", "v".."c4"], 3, 4)"#),
+        ),
+        RowSpec::new("date_lit").with_cell("v", CellInput::formula("DATE(2025, 12, 31)")),
+        RowSpec::new("pct_25").with_cell(
+            "v",
+            CellInput::formula(r#"PERCENTILE.INC(Inputs["cf1".."cf3", "c4"], 0.25)"#),
+        ),
+        RowSpec::new("pct_75").with_cell(
+            "v",
+            CellInput::formula(r#"PERCENTILE.INC(Inputs["cf1".."cf3", "c4"], 0.75)"#),
+        ),
+    ];
+
+    let manifest = simple_manifest("ExemptApiModel", "Main", &["Inputs", "Api"]);
+    let compiled = Compiler::compile(&manifest, &[inputs.clone(), api]).unwrap();
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    assert_eq!(report.status, CheckStatus::Clean);
+    assert_eq!(report.error_count, 0);
+    assert_eq!(report.warning_count, 0);
+
+    // Direct slot falsification: pass non-{0,1,2,-1,-2} direct numeric literals (3, 4) into
+    // TVM `type` and XLOOKUP/XMATCH `match_mode`/`search_mode` slots (which evaluate to runtime #NUM!)
+    // to prove slot-based exemption does not depend on `{0, 1, 2, -1, -2}` value exemption.
+    let mut slot_probe = TableSpec::new("SlotProbe", "Slot Exemption Falsification");
+    slot_probe.columns = vec![ColumnSpec::new("v").with_header("V")];
+    slot_probe.rows = vec![
+        RowSpec::new("pmt_type_slot").with_cell(
+            "v",
+            CellInput::formula(
+                r#"PMT(Inputs["r", "v"], Inputs["n", "v"], Inputs["pv", "v"], _, 3)"#,
+            ),
+        ),
+        RowSpec::new("pv_type_slot").with_cell(
+            "v",
+            CellInput::formula(
+                r#"PV(Inputs["r", "v"], Inputs["n", "v"], Inputs["pmt", "v"], _, 3)"#,
+            ),
+        ),
+        RowSpec::new("fv_type_slot").with_cell(
+            "v",
+            CellInput::formula(
+                r#"FV(Inputs["r", "v"], Inputs["n", "v"], Inputs["pmt", "v"], _, 3)"#,
+            ),
+        ),
+        RowSpec::new("nper_type_slot").with_cell(
+            "v",
+            CellInput::formula(
+                r#"NPER(Inputs["r", "v"], Inputs["pmt", "v"], Inputs["pv", "v"], _, 3)"#,
+            ),
+        ),
+        RowSpec::new("rate_type_slot").with_cell(
+            "v",
+            CellInput::formula(
+                r#"RATE(Inputs["n", "v"], Inputs["pmt", "v"], Inputs["pv", "v"], _, 3)"#,
+            ),
+        ),
+        RowSpec::new("xlookup_modes").with_cell(
+            "v",
+            CellInput::formula(
+                r#"XLOOKUP(Inputs["k", "v"], Inputs["cf1".."cf3", "c2"], Inputs["cf1".."cf3", "c4"], _, 3, 4)"#,
+            ),
+        ),
+        RowSpec::new("xmatch_modes").with_cell(
+            "v",
+            CellInput::formula(r#"XMATCH(Inputs["k", "v"], Inputs["cf1".."cf3", "c2"], 3, 4)"#),
+        ),
+    ];
+    let probe_manifest = simple_manifest("SlotProbeModel", "Main", &["Inputs", "SlotProbe"]);
+    let probe_compiled = Compiler::compile(&probe_manifest, &[inputs, slot_probe]).unwrap();
+    let probe_hardcoded = probe_compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::FormulaHardcodedLiteral]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        probe_hardcoded.is_empty(),
+        "expected zero FORMULA_HARDCODED_LITERAL warnings on exempt slots, got: {probe_hardcoded:?}"
+    );
+}
+
+#[test]
+fn test_formula_hardcoded_literal_scenario_4_non_exempt_slots_and_compound_subexpressions() {
+    let mut tbl = TableSpec::new("Subexpr", "Non-Exempt & Compound Slots");
+    tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+    tbl.rows = vec![
+        RowSpec::new("d").with_cell("v", CellInput::formula("DATE(2025, 1, 15)")),
+        RowSpec::new("x").with_cell("v", 100.0),
+        RowSpec::new("k").with_cell("v", 0.0),
+        RowSpec::new("rev").with_cell("v", 600_000.0),
+        RowSpec::new("a").with_cell("v", 10.0),
+        RowSpec::new("b").with_cell("v", 20.0),
+        RowSpec::new("c").with_cell("v", 30.0),
+        RowSpec::new("r").with_cell("v", 0.05),
+        RowSpec::new("n").with_cell("v", 10.0),
+        RowSpec::new("pv").with_cell("v", -1000.0),
+        RowSpec::new("pmt").with_cell("v", 120.0),
+        // Compound subexpressions inside exempt slots MUST be scanned
+        RowSpec::new("date_compound").with_cell(
+            "v",
+            CellInput::formula(r#"DATE(YEAR(Subexpr["d", @col]) + 5, 12, 31)"#),
+        ),
+        RowSpec::new("index_compound").with_cell(
+            "v",
+            CellInput::formula(
+                r#"INDEX(Subexpr["a".."c", @col], IF(Subexpr["rev", @col] > 500000, 1, 2))"#,
+            ),
+        ),
+        RowSpec::new("round_arg0_flagged").with_cell(
+            "v",
+            CellInput::formula(r#"ROUND(Subexpr["x", @col] * 1.05, 3)"#),
+        ),
+        RowSpec::new("round_arg1_compound").with_cell(
+            "v",
+            CellInput::formula(r#"ROUND(Subexpr["x", @col], Subexpr["k", @col] + 3)"#),
+        ),
+        RowSpec::new("pmt_fv_non_exempt").with_cell(
+            "v",
+            CellInput::formula(
+                r#"PMT(Subexpr["r", @col], Subexpr["n", @col], Subexpr["pv", @col], 1000, 1)"#,
+            ),
+        ),
+        RowSpec::new("rate_guess_compound").with_cell(
+            "v",
+            CellInput::formula(
+                r#"RATE(Subexpr["n", @col], Subexpr["pmt", @col], Subexpr["pv", @col], _, _, Subexpr["r", @col] + 0.05)"#,
+            ),
+        ),
+        RowSpec::new("pct_k_compound").with_cell(
+            "v",
+            CellInput::formula(r#"PERCENTILE.INC(Subexpr["a".."c", @col], Subexpr["k", @col] + 0.1)"#),
+        ),
+        // Non-exempt API functions and relational date comparisons
+        RowSpec::new("edate_12").with_cell(
+            "v",
+            CellInput::formula(r#"EDATE(Subexpr["d", @col], 12)"#),
+        ),
+        RowSpec::new("eomonth_3").with_cell(
+            "v",
+            CellInput::formula(r#"EOMONTH(Subexpr["d", @col], 3)"#),
+        ),
+        RowSpec::new("choose_3").with_cell(
+            "v",
+            CellInput::formula(
+                r#"CHOOSE(3, Subexpr["a", @col], Subexpr["b", @col], Subexpr["c", @col])"#,
+            ),
+        ),
+        RowSpec::new("norm_s_inv_95").with_cell("v", CellInput::formula("NORM.S.INV(0.95)")),
+        RowSpec::new("month_eq_12").with_cell(
+            "v",
+            CellInput::formula(r#"MONTH(Subexpr["d", @col]) = 12"#),
+        ),
+        // Clean controls via {0, 1, -1}
+        RowSpec::new("eomonth_0").with_cell(
+            "v",
+            CellInput::formula(r#"EOMONTH(Subexpr["d", @col], 0)"#),
+        ),
+        RowSpec::new("eomonth_neg1").with_cell(
+            "v",
+            CellInput::formula(r#"EOMONTH(Subexpr["d", @col], -1)"#),
+        ),
+        RowSpec::new("edate_1").with_cell(
+            "v",
+            CellInput::formula(r#"EDATE(Subexpr["d", @col], 1)"#),
+        ),
+    ];
+
+    let manifest = simple_manifest("SubexprModel", "Main", &["Subexpr"]);
+    let compiled = Compiler::compile(&manifest, &[tbl]).unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::FormulaHardcodedLiteral]),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let expected: Vec<(&str, &str)> = vec![
+        ("date_compound", "5"),
+        ("index_compound", "500000"),
+        ("round_arg0_flagged", "1.05"),
+        ("round_arg1_compound", "3"),
+        ("pmt_fv_non_exempt", "1000"),
+        ("rate_guess_compound", "0.05"),
+        ("pct_k_compound", "0.1"),
+        ("edate_12", "12"),
+        ("eomonth_3", "3"),
+        ("choose_3", "3"),
+        ("norm_s_inv_95", "0.95"),
+        ("month_eq_12", "12"),
+    ];
+
+    let actual: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d.coordinate.as_ref().unwrap().row.as_str(),
+                d.message.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(actual.len(), expected.len(), "unexpected hits: {actual:?}");
+    for ((row, msg), (exp_row, exp_lits)) in actual.into_iter().zip(expected) {
+        assert_eq!(row, exp_row);
+        assert_eq!(
+            msg,
+            format!(
+                "Formula contains hardcoded numeric literal(s): {exp_lits}; move constants or assumptions into labeled cells and reference them"
+            )
+        );
+    }
+}
+
+#[test]
+fn test_formula_hardcoded_literal_scenario_5_literals_non_numeric_and_non_blocking() {
+    let mut clean_tbl = TableSpec::new("Clean", "Literals & Non-Numeric Formula Literals");
+    clean_tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+    clean_tbl.rows = vec![
+        RowSpec::new("days").with_cell("v", 365.0),
+        RowSpec::new("tax").with_cell("v", 0.21),
+        RowSpec::new("cond").with_cell("v", true),
+        RowSpec::new("z").with_cell("v", 1.96),
+        RowSpec::new("str_lit").with_cell(
+            "v",
+            CellInput::formula(r#"IF(Clean["cond", @col], "NM", "N/A")"#),
+        ),
+        RowSpec::new("bool_lit").with_cell(
+            "v",
+            CellInput::formula(r#"NORM.S.DIST(Clean["z", @col], TRUE)"#),
+        ),
+    ];
+
+    let clean_compiled = Compiler::compile(
+        &simple_manifest("CleanNonNum", "Main", &["Clean"]),
+        &[clean_tbl],
+    )
+    .unwrap();
+    assert_eq!(
+        clean_compiled
+            .check(&CheckOptions::default())
+            .unwrap()
+            .status,
+        CheckStatus::Clean
+    );
+    assert!(
+        clean_compiled
+            .diagnostics(&DiagnosticFilter::default())
+            .unwrap()
+            .is_empty()
+    );
+
+    // Model with FORMULA_HARDCODED_LITERAL warnings only: non-blocking & omitted from layout markdown
+    let mut warn_tbl = TableSpec::new("WarnOnly", "Warnings Only");
+    warn_tbl.columns = vec![ColumnSpec::new("v").with_header("V")];
+    warn_tbl.rows = vec![
+        RowSpec::new("rev").with_cell("v", 100.0),
+        RowSpec::new("tax").with_cell("v", CellInput::formula(r#"WarnOnly["rev", @col] * 0.21"#)),
+    ];
+    let warn_compiled = Compiler::compile(
+        &simple_manifest("WarnOnlyModel", "Main", &["WarnOnly"]),
+        &[warn_tbl],
+    )
+    .unwrap();
+
+    assert!(!DiagnosticCode::FormulaHardcodedLiteral.is_layout());
+    assert!(!warn_compiled.has_errors());
+    let bytes = warn_compiled
+        .emit_workbook(&EmissionOptions::default().with_strict(true))
+        .unwrap();
+    assert!(bytes.starts_with(b"PK"));
+
+    let layout_md = warn_compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Layout,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(layout_md.contains("| Errors: 0 | Warnings: 1\n"));
+    assert!(!layout_md.contains("## Diagnostics"));
+    assert!(!layout_md.contains("FORMULA_HARDCODED_LITERAL"));
+}
+
+#[test]
+fn test_formula_hardcoded_literal_scenario_6_check_grouping_summary_and_recompute_parity() {
+    // Verify canonical DiagnosticCode::ALL placement (16 variants)
+    assert_eq!(DiagnosticCode::ALL.len(), 16);
+    assert_eq!(
+        DiagnosticCode::FormulaHardcodedLiteral.as_str(),
+        "FORMULA_HARDCODED_LITERAL"
+    );
+    let v_idx = DiagnosticCode::ALL
+        .iter()
+        .position(|c| *c == DiagnosticCode::VectorLiteralOverride)
+        .unwrap();
+    assert_eq!(
+        DiagnosticCode::ALL[v_idx + 1],
+        DiagnosticCode::FormulaHardcodedLiteral
+    );
+    assert_eq!(
+        DiagnosticCode::ALL[v_idx + 2],
+        DiagnosticCode::BasisPointsRoundedZero
+    );
+
+    // 2 tables x 4 offending cells each = 8 hits (> MAX_CHECK_TARGETS = 5)
+    let mut t1 = TableSpec::new("T1", "Table One");
+    t1.columns = vec![ColumnSpec::new("v").with_header("V")];
+    t1.rows = vec![
+        RowSpec::new("base").with_cell("v", 100.0),
+        RowSpec::new("r1").with_cell("v", CellInput::formula(r#"T1["base", @col] * 0.15"#)),
+        RowSpec::new("r2").with_cell("v", CellInput::formula(r#"T1["base", @col] * 0.21"#)),
+        RowSpec::new("r3").with_cell("v", CellInput::formula(r#"T1["base", @col] * 0.25"#)),
+        RowSpec::new("r4").with_cell("v", CellInput::formula(r#"T1["base", @col] * 0.30"#)),
+    ];
+
+    let mut t2 = TableSpec::new("T2", "Table Two");
+    t2.columns = vec![ColumnSpec::new("v").with_header("V")];
+    t2.rows = vec![
+        RowSpec::new("base").with_cell("v", 200.0),
+        RowSpec::new("r1").with_cell("v", CellInput::formula(r#"T2["base", @col] / 365"#)),
+        RowSpec::new("r2").with_cell("v", CellInput::formula(r#"T2["base", @col] / 360"#)),
+        RowSpec::new("r3").with_cell("v", CellInput::formula(r#"T2["base", @col] * 12"#)),
+        RowSpec::new("r4").with_cell("v", CellInput::formula(r#"T2["base", @col] * 52"#)),
+    ];
+
+    let manifest = simple_manifest("GroupParityModel", "Main", &["T1", "T2"]);
+    let compiled = Arc::new(Compiler::compile(&manifest, &[t1, t2]).unwrap());
+
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+    assert_eq!(report.status, CheckStatus::Warnings);
+    assert_eq!(report.error_count, 0);
+    assert_eq!(report.root_error_count, 0);
+    assert_eq!(report.warning_count, 8);
+    assert_eq!(report.items.len(), 1);
+
+    let item = &report.items[0];
+    assert_eq!(item.code, DiagnosticCode::FormulaHardcodedLiteral);
+    assert_eq!(item.severity, DiagnosticSeverity::Warning);
+    assert_eq!(item.count, 8);
+    assert_eq!(item.root_count, None);
+    assert_eq!(item.truncated_count, 3);
+    assert_eq!(
+        item.affected_targets,
+        vec![
+            r#"T1["r1", "v"]"#,
+            r#"T1["r2", "v"]"#,
+            r#"T1["r3", "v"]"#,
+            r#"T2["r1", "v"]"#,
+            r#"T2["r2", "v"]"#,
+        ]
+    );
+    assert_eq!(
+        item.next_action,
+        NextAction::Diagnostics {
+            codes: vec![DiagnosticCode::FormulaHardcodedLiteral],
+            severity: None,
+            roots_only: false,
+            sheets: Vec::new(),
+            tables: Vec::new(),
+        }
+    );
+
+    // Language-adapted markdown renderers
+    let md_rust = report.to_markdown(ActionSyntax::Rust);
+    let md_py = report.to_markdown(ActionSyntax::Python);
+    let md_ts = report.to_markdown(ActionSyntax::TypeScript);
+    assert!(md_rust.contains("`FORMULA_HARDCODED_LITERAL` x8:"));
+    assert!(md_rust.contains("(+3 more)"));
+    assert!(md_rust.contains("DiagnosticCode::FormulaHardcodedLiteral"));
+    assert!(md_py.contains(r#"model.diagnostics(codes=["FORMULA_HARDCODED_LITERAL"])"#));
+    assert!(md_ts.contains(r#"model.diagnostics({ codes: ["FORMULA_HARDCODED_LITERAL"] })"#));
+
+    // Sparse summary().diagnostics_by_code
+    let summary = compiled.summary();
+    assert_eq!(summary.error_count, 0);
+    assert_eq!(summary.warning_count, 8);
+    assert_eq!(summary.diagnostics_by_code.len(), 1);
+    assert_eq!(
+        summary
+            .diagnostics_by_code
+            .get(&DiagnosticCode::FormulaHardcodedLiteral),
+        Some(&8)
+    );
+
+    // Chained RecomputedModel parity
+    let mut overrides1 = IndexMap::new();
+    overrides1.insert(CellId::new("T1", "base", "v"), ValueLiteral::Number(250.0));
+    let recomp1 = compiled.recompute(&overrides1).unwrap();
+    let mut overrides2 = IndexMap::new();
+    overrides2.insert(CellId::new("T2", "base", "v"), ValueLiteral::Number(500.0));
+    let recomp2 = recomp1.recompute(&overrides2).unwrap();
+
+    assert!(!recomp2.has_errors());
+    assert_eq!(recomp2.check(&CheckOptions::default()).unwrap(), report);
+    assert_eq!(
+        recomp2.diagnostics(&DiagnosticFilter::default()).unwrap(),
+        compiled.diagnostics(&DiagnosticFilter::default()).unwrap()
     );
 }

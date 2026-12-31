@@ -685,6 +685,17 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
 
   it("emits BASIS_POINTS_ROUNDED_ZERO warnings across CompiledModel and RecomputedModel", () => {
     const model = new Model({ name: "BpsWarningModel" })
+    const assump = model.addSheet("Assumptions")
+    const rates = assump.addTable("Rates", "Rate Inputs")
+    rates.addColumn("item", { role: "descriptor", header: "Input" })
+    rates.addColumn("v", { header: "Value" })
+    rates.addRow("r_hi", { cells: { item: "High rate", v: 0.055 } })
+    rates.addRow("r_lo", { cells: { item: "Low rate", v: 0.0495 } })
+    rates.addRow("p1", { cells: { item: "Point one", v: 0.1 } })
+    rates.addRow("p2", { cells: { item: "Point two", v: 0.2 } })
+    rates.addRow("p3", { cells: { item: "Point three", v: 0.3 } })
+    rates.addRow("bps_scale", { cells: { item: "Bps scale", v: 10000 } })
+
     const sheet = model.addSheet("Curve")
     const tbl = sheet.addTable("Spreads", "Credit Spreads")
     tbl.addColumn("item", { role: "descriptor", header: "Metric" })
@@ -694,7 +705,10 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       cells: { item: "Unscaled decimal", val: 0.005506 },
     })
     tbl.addRow("decimal_formula", {
-      cells: { item: "Unscaled diff", val: { expr: "0.055 - 0.0495" } },
+      cells: {
+        item: "Unscaled diff",
+        val: { expr: 'Rates["r_hi", "v"] - Rates["r_lo", "v"]' },
+      },
     })
     tbl.addRow("dec1_clean", {
       decimals: 1,
@@ -707,7 +721,9 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
     tbl.addRow("fp_noise", {
       cells: {
         item: "Float dust",
-        val: { expr: "(0.1 + 0.2 - 0.3) * 10000" },
+        val: {
+          expr: '(Rates["p1", "v"] + Rates["p2", "v"] - Rates["p3", "v"]) * Rates["bps_scale", "v"]',
+        },
       },
     })
     tbl.addRow("exact_zero", { cells: { item: "Zero", val: 0 } })
@@ -774,6 +790,239 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       recompClean.dispose()
       recomp.dispose()
       compiled.dispose()
+    }
+  })
+
+  it("emits FORMULA_HARDCODED_LITERAL warnings with cross-stack parity and recompute symmetry", () => {
+    const code: DiagnosticCode = "FORMULA_HARDCODED_LITERAL"
+
+    const cleanModel = new Model({ name: "CleanHardcodedTS" })
+    const cleanSheet = cleanModel.addSheet("Main")
+    const inp = cleanSheet.addTable("Inputs", "Inputs")
+    inp.addColumn("v", { header: "V" })
+    inp.addColumn("c2", { header: "C2" })
+    inp.addColumn("c3", { header: "C3" })
+    inp.addRow("x", { cells: { v: 100, c2: 10, c3: 100 } })
+    inp.addRow("y", { cells: { v: 50, c2: 20, c3: 200 } })
+    inp.addRow("z", { cells: { v: 1.96, c2: 30, c3: 300 } })
+    inp.addRow("g", { cells: { v: 0.05, c2: 0, c3: 0 } })
+    inp.addRow("n", { cells: { v: 10, c2: 0, c3: 0 } })
+    inp.addRow("pv", { cells: { v: -1000, c2: 0, c3: 0 } })
+    inp.addRow("pmt", { cells: { v: 120, c2: 0, c3: 0 } })
+    inp.addRow("k", { cells: { v: 20, c2: 0, c3: 0 } })
+    inp.addRow("cond", { cells: { v: true, c2: 0, c3: 0 } })
+    inp.addRow("d1", {
+      cells: { v: new Cell({ expr: "DATE(2024, 1, 1)" }), c2: 0, c3: 0 },
+    })
+    inp.addRow("d2", {
+      cells: { v: new Cell({ expr: "DATE(2025, 12, 31)" }), c2: 0, c3: 0 },
+    })
+
+    const ok = cleanSheet.addTable("CleanFormulas", "Clean Formulas")
+    ok.addColumn("v", { header: "V" })
+    ok.addRow("one_plus_g", {
+      cells: { v: new Cell({ expr: '1 + Inputs["g", "v"]' }) },
+    })
+    ok.addRow("midpoint", {
+      cells: {
+        v: new Cell({ expr: '(Inputs["x", "v"] + Inputs["y", "v"]) / 2' }),
+      },
+    })
+    ok.addRow("sqrt_pow", {
+      cells: { v: new Cell({ expr: 'Inputs["x", "v"] ^ (1 / 2)' }) },
+    })
+    ok.addRow("inv_sq", {
+      cells: { v: new Cell({ expr: 'Inputs["y", "v"] ^ -2' }) },
+    })
+    ok.addRow("double_neg_one", { cells: { v: new Cell({ expr: "--1" }) } })
+    ok.addRow("neg_zero", {
+      cells: { v: new Cell({ expr: 'Inputs["x", "v"] + -0.0' }) },
+    })
+    ok.addRow("round_pos", {
+      cells: { v: new Cell({ expr: 'ROUND(Inputs["x", "v"], 3)' }) },
+    })
+    ok.addRow("round_neg", {
+      cells: { v: new Cell({ expr: 'ROUND(Inputs["x", "v"], -3)' }) },
+    })
+    ok.addRow("pmt_omit", {
+      cells: {
+        v: new Cell({
+          expr: 'PMT(Inputs["g", "v"], Inputs["n", "v"], Inputs["pv", "v"], _, 1)',
+        }),
+      },
+    })
+    ok.addRow("rate_omit_guess", {
+      cells: {
+        v: new Cell({
+          expr: 'RATE(Inputs["n", "v"], Inputs["pmt", "v"], Inputs["pv", "v"], _, _, 0.05)',
+        }),
+      },
+    })
+    ok.addRow("yearfrac_basis3", {
+      cells: {
+        v: new Cell({
+          expr: 'YEARFRAC(Inputs["d1", "v"], Inputs["d2", "v"], 3)',
+        }),
+      },
+    })
+    ok.addRow("xlookup_omit", {
+      cells: {
+        v: new Cell({
+          expr: 'XLOOKUP(Inputs["k", "v"], Inputs["x".."z", "c2"], Inputs["x".."z", "c3"], _, -1)',
+        }),
+      },
+    })
+    ok.addRow("index_3", {
+      cells: { v: new Cell({ expr: 'INDEX(Inputs["x".."z", "c3"], 3)' }) },
+    })
+    ok.addRow("pct_75", {
+      cells: {
+        v: new Cell({ expr: 'PERCENTILE.INC(Inputs["x".."z", "c3"], 0.75)' }),
+      },
+    })
+    ok.addRow("eomonth_0", {
+      cells: { v: new Cell({ expr: 'EOMONTH(Inputs["d1", "v"], 0)' }) },
+    })
+    ok.addRow("edate_1", {
+      cells: { v: new Cell({ expr: 'EDATE(Inputs["d1", "v"], 1)' }) },
+    })
+    ok.addRow("str_lit", {
+      cells: {
+        v: new Cell({ expr: 'IF(Inputs["cond", "v"], "NM", "N/A")' }),
+      },
+    })
+    ok.addRow("bool_lit", {
+      cells: { v: new Cell({ expr: 'NORM.S.DIST(Inputs["z", "v"], TRUE)' }) },
+    })
+
+    const warnModel = new Model({ name: "FlaggedHardcodedTS" })
+    const warnSheet = warnModel.addSheet("Main")
+
+    const t1 = warnSheet.addTable("T1", "Constants & Assumptions")
+    t1.addColumn("v", { header: "V" })
+    t1.addRow("x", { cells: { v: 100 } })
+    t1.addRow("y", { cells: { v: 50 } })
+    t1.addRow("rev", { cells: { v: 600000 } })
+    t1.addRow("d", { cells: { v: new Cell({ expr: "DATE(2025, 1, 15)" }) } })
+    t1.addRow("unit_conv", {
+      cells: { v: new Cell({ expr: 'T1["x", @col] * 2.47105' }) },
+    })
+    t1.addRow("unary_neg", {
+      cells: { v: new Cell({ expr: 'T1["x", @col] * -0.21' }) },
+    })
+    t1.addRow("dedup_tax", {
+      cells: {
+        v: new Cell({ expr: 'T1["x", @col] * 0.21 + T1["y", @col] * 0.21' }),
+      },
+    })
+    t1.addRow("half_assump", {
+      cells: { v: new Cell({ expr: 'T1["x", @col] * 0.5' }) },
+    })
+
+    const t2 = warnSheet.addTable("T2", "Nested & Non-Exempt Slots")
+    t2.addColumn("v", { header: "V" })
+    t2.addRow("date_nested", {
+      cells: {
+        v: new Cell({ expr: 'DATE(YEAR(T1["d", @col]) + 5, 12, 31)' }),
+      },
+    })
+    t2.addRow("index_nested", {
+      cells: {
+        v: new Cell({
+          expr: 'INDEX(T1["x".."rev", @col], IF(T1["rev", @col] > 500000, 1, 2))',
+        }),
+      },
+    })
+    t2.addRow("round_nested", {
+      cells: { v: new Cell({ expr: 'ROUND(T1["x", @col] * 1.05, 3)' }) },
+    })
+    t2.addRow("edate_12", {
+      cells: { v: new Cell({ expr: 'EDATE(T1["d", @col], 12)' }) },
+    })
+    t2.addRow("norm_inv", {
+      cells: { v: new Cell({ expr: "NORM.S.INV(0.95)" }) },
+    })
+
+    const cleanCompiled = cleanModel.compile()
+    const compiled = warnModel.compile()
+    const recomp = compiled.recompute({ 'T1["x", "v"]': 250 })
+    try {
+      expect(cleanCompiled.check().status).toBe("clean")
+      expect(cleanCompiled.diagnostics({ codes: [code] })).toEqual([])
+
+      expect(compiled.hasErrors()).toBe(false)
+      expect(compiled.emitWorkbook({ strict: true })[0]).toBe(0x50)
+
+      const diags = compiled.diagnostics({ codes: [code] })
+      expect(diags.map((d) => [d.table, d.coordinate?.row ?? null])).toEqual([
+        ["T1", "unit_conv"],
+        ["T1", "unary_neg"],
+        ["T1", "dedup_tax"],
+        ["T1", "half_assump"],
+        ["T2", "date_nested"],
+        ["T2", "index_nested"],
+        ["T2", "round_nested"],
+        ["T2", "edate_12"],
+        ["T2", "norm_inv"],
+      ])
+      expect(diags[0]?.message).toContain("2.47105")
+      expect(diags[1]?.message).toContain(": -0.21;")
+      expect(diags[2]?.message).toContain(": 0.21;")
+      expect(diags[3]?.message).toContain(": 0.5;")
+      expect(diags[4]?.message).toContain(": 5;")
+      expect(diags[5]?.message).toContain(": 500000;")
+      expect(diags[6]?.message).toContain(": 1.05;")
+      expect(diags[7]?.message).toContain(": 12;")
+      expect(diags[8]?.message).toContain(": 0.95;")
+
+      const report = compiled.check()
+      expect(report.status).toBe("warnings")
+      expect(report.errorCount).toBe(0)
+      expect(report.warningCount).toBe(9)
+      expect(report.items).toHaveLength(1)
+      const item = report.items[0]
+      expect(item?.code).toBe(code)
+      expect(item?.severity).toBe("warning")
+      expect(item?.count).toBe(9)
+      expect(item?.rootCount).toBeNull()
+      expect(item?.truncatedCount).toBe(4)
+      expect(item?.affectedTargets).toEqual([
+        'T1["unit_conv", "v"]',
+        'T1["unary_neg", "v"]',
+        'T1["dedup_tax", "v"]',
+        'T2["date_nested", "v"]',
+        'T2["index_nested", "v"]',
+      ])
+      expect(item?.nextAction).toEqual({
+        kind: "diagnostics",
+        codes: [code],
+        severity: null,
+        rootsOnly: false,
+        sheets: [],
+        tables: [],
+      })
+      expect(report.toMarkdown()).toContain(
+        'model.diagnostics({ codes: ["FORMULA_HARDCODED_LITERAL"] })'
+      )
+      expect(report.toMarkdown()).toContain("(+4 more)")
+
+      const summary = compiled.summary()
+      expect(summary.warningCount).toBe(9)
+      expect(summary.diagnosticsByCode).toEqual({
+        FORMULA_HARDCODED_LITERAL: 9,
+      })
+
+      const layoutMd = compiled.toMarkdown("layout")
+      expect(layoutMd).toContain("| Errors: 0 | Warnings: 9\n")
+      expect(layoutMd).not.toContain("FORMULA_HARDCODED_LITERAL")
+
+      expect(recomp.hasErrors()).toBe(false)
+      expect(recomp.check().toJSON()).toEqual(report.toJSON())
+      expect(recomp.diagnostics({ codes: [code] })).toEqual(diags)
+    } finally {
+      recomp.dispose()
+      compiled.dispose()
+      cleanCompiled.dispose()
     }
   })
 })

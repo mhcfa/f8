@@ -118,6 +118,11 @@ def test_scenario_1_in_memory_compilation_and_emission(
     assert f8.compile is core_compile
     default_theme = f8.default_theme()
     assert default_theme["name"] == "corporate_navy"
+    palette = default_theme["palette"]
+    assert isinstance(palette, dict)
+    assert palette["table_title_fill"] == "#0B1F36"
+    assert palette["total_border_color"] == "#0B1F36"
+    assert palette["input_text"] == "#0F40FF"
     assert default_theme["borders"] == {
         "table_title_border_bottom": "none",
         "super_header_border_bottom": "none",

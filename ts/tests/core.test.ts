@@ -28,6 +28,11 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
     const theme = defaultTheme()
     expect(theme).toBeTypeOf("object")
     expect(theme["name"]).toBe("corporate_navy")
+    expect(theme["palette"]).toMatchObject({
+      table_title_fill: "#0B1F36",
+      total_border_color: "#0B1F36",
+      input_text: "#0F40FF",
+    })
     expect(theme["borders"]).toMatchObject({
       subtotal_border_top: "thin",
       total_border_top: "thin",

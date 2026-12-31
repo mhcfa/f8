@@ -719,7 +719,7 @@ function buildParityModel(): CompiledModel {
 
 const EXPECTED_PARITY_VALUES_MD = [
   "# ParityModel",
-  "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2",
+  "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 3",
   "",
   "## Runtime Errors",
   "",
@@ -766,7 +766,7 @@ const EXPECTED_PARITY_VALUES_MD = [
 
 const EXPECTED_PARITY_INDEX_MD = [
   "# ParityModel",
-  "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2",
+  "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 3",
   "",
   "## Runtime Errors",
   "",
@@ -813,7 +813,7 @@ const EXPECTED_PARITY_INDEX_MD = [
 
 const EXPECTED_PARITY_LAYOUT_MD = [
   "# ParityModel",
-  "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2",
+  "Sheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 3",
   "",
   "## Diagnostics",
   "",
@@ -956,13 +956,13 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
 
     // Filtered runtime errors & empty sheet
     const mdValOnly = compiled.toMarkdown({ sheets: ["Valuation"] })
-    expect(mdValOnly).toContain("| Errors: 2 | Warnings: 2\n")
+    expect(mdValOnly).toContain("| Errors: 2 | Warnings: 3\n")
     expect(mdValOnly).toContain("## Runtime Errors")
     expect(mdValOnly).toContain('Comps["msft_row", "ev"]')
     expect(mdValOnly).not.toContain("IncomeStatement")
 
     const mdNotesOnly = compiled.toMarkdown({ sheets: ["Notes"] })
-    expect(mdNotesOnly).toContain("| Errors: 2 | Warnings: 2\n")
+    expect(mdNotesOnly).toContain("| Errors: 2 | Warnings: 3\n")
     expect(mdNotesOnly).not.toContain("## Runtime Errors")
     expect(mdNotesOnly).toContain("## Sheet: Notes\n\n_(no tables)_\n")
 
@@ -980,7 +980,7 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
 
     // Empty allowlists emit only the model header
     const expectedHeaderOnly =
-      "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 2\n"
+      "# ParityModel\nSheets: 3 | Tables: 3 | Cells: 25 (9 inputs, 6 formulas, 9 descriptors, 1 empty) | Errors: 2 | Warnings: 3\n"
     expect(compiled.toMarkdown({ sheets: [] })).toBe(expectedHeaderOnly)
     expect(compiled.toMarkdown({ tables: [] })).toBe(expectedHeaderOnly)
     expect(compiled.toMarkdown({ sheets: [], tables: [] })).toBe(
