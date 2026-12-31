@@ -725,4 +725,123 @@ describe("Value-Only In-Memory Recompute (WASM + TypeScript SDK)", () => {
     recomputed.dispose()
     compiled.dispose()
   })
+
+  it("Scenario 13: RecomputedModel rejects non-string FFI string arguments before WASM while preserving disposal precedence", () => {
+    const m = new Model({ name: "RecompFfiSafety" })
+    const t = m.addSheet("S1").addTable("T", "T")
+    t.addColumn("c1", { header: "C1" })
+    t.addRow("r1", { cells: { c1: 10.0 } })
+    const compiled = m.compile()
+    const recomputed = compiled.recompute({ 'T["r1", "c1"]': 25.0 })
+
+    const untyped = recomputed as unknown as {
+      value(target: unknown, row?: unknown, col?: unknown): unknown
+      num(target: unknown, row?: unknown, col?: unknown): unknown
+      formatted(
+        target: unknown,
+        arg2?: unknown,
+        arg3?: unknown,
+        arg4?: unknown
+      ): unknown
+    }
+
+    const catchErr = (fn: () => unknown): unknown => {
+      try {
+        fn()
+      } catch (err: unknown) {
+        return err
+      }
+      throw new Error("Expected call to throw")
+    }
+
+    const expectSpecNullTable = (fn: () => unknown, label: string): void => {
+      const err = catchErr(fn)
+      expect(err, label).toBeInstanceOf(SpecificationError)
+      expect(err, label).not.toBeInstanceOf(WebAssembly.RuntimeError)
+      expect(err, label).not.toBeInstanceOf(TypeError)
+      if (err instanceof SpecificationError) {
+        expect(err.table, label).toBeNull()
+      }
+    }
+
+    try {
+      for (const bad of [
+        123,
+        null,
+        undefined,
+        { length: 10 },
+        new String("T"),
+        Symbol("x"),
+      ]) {
+        const kind = String(typeof bad)
+        expectSpecNullTable(() => untyped.value(bad), `value(${kind})`)
+        expectSpecNullTable(() => untyped.num(bad), `num(${kind})`)
+        expectSpecNullTable(() => untyped.formatted(bad), `formatted(${kind})`)
+      }
+
+      for (const bad of [
+        2024,
+        null,
+        { length: 10 },
+        new String("c1"),
+        Symbol("c"),
+      ]) {
+        const kind = String(typeof bad)
+        expectSpecNullTable(
+          () => untyped.value("T", bad, "c1"),
+          `value row ${kind}`
+        )
+        expectSpecNullTable(
+          () => untyped.value("T", "r1", bad),
+          `value col ${kind}`
+        )
+        expectSpecNullTable(
+          () => untyped.num("T", bad, "c1"),
+          `num row ${kind}`
+        )
+        expectSpecNullTable(
+          () => untyped.num("T", "r1", bad),
+          `num col ${kind}`
+        )
+        expectSpecNullTable(
+          () => untyped.formatted("T", bad, "c1"),
+          `formatted row ${kind}`
+        )
+        expectSpecNullTable(
+          () => untyped.formatted("T", "r1", bad),
+          `formatted col ${kind}`
+        )
+      }
+
+      // Partial undefined coordinates
+      expect(() => untyped.value("T", undefined, "c1")).toThrow(InspectionError)
+      expect(() => untyped.value("T", "r1", undefined)).toThrow(InspectionError)
+      expect(() => untyped.num("T", undefined, "c1")).toThrow(InspectionError)
+      expect(() => untyped.num("T", "r1", undefined)).toThrow(InspectionError)
+      expect(() => untyped.formatted("T", undefined, "c1")).toThrow(
+        SpecificationError
+      )
+      expect(() => untyped.formatted("T", "r1", undefined)).toThrow(
+        InspectionError
+      )
+
+      // Both models remain healthy afterward
+      expect(recomputed.num("T", "r1", "c1")).toBe(25.0)
+      expect(compiled.num("T", "r1", "c1")).toBe(10.0)
+    } finally {
+      recomputed.dispose()
+      compiled.dispose()
+    }
+
+    // Disposed RecomputedModel throws F8Error before argument validation
+    for (const fn of [
+      () => untyped.value(123),
+      () => untyped.num(null),
+      () => untyped.formatted({ length: 10 }),
+    ]) {
+      const err = catchErr(fn)
+      expect(err).toBeInstanceOf(F8Error)
+      expect(err).not.toBeInstanceOf(SpecificationError)
+    }
+  })
 })

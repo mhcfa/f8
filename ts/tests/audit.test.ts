@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   Cell,
   type CellError,
+  compile,
   type CompiledModel,
   defaultTheme,
   F8Error,
@@ -1744,5 +1745,195 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
     } finally {
       compiled.dispose()
     }
+  })
+
+  it("rejects non-finite decimals and non-finite or undefined formatDefaults in TableAuditor.formatted", () => {
+    const makeSynthetic = (
+      decimals: number | null,
+      formatDefaults: {
+        readonly currencyDecimals: number
+        readonly numberDecimals: number
+        readonly percentageDecimals: number
+        readonly multipleDecimals: number
+        readonly basisPointsDecimals: number
+      }
+    ) => ({
+      tableId: "T",
+      title: "T",
+      subtitles: [],
+      sheet: "S1",
+      formatDefaults,
+      columns: [
+        {
+          id: "c1",
+          group: null,
+          headers: ["C1"],
+          isGutter: false,
+          isDescriptor: false,
+          style: "data" as const,
+          shade: null,
+        },
+      ],
+      rows: [
+        {
+          id: "r1",
+          sectionTitle: null,
+          isSectionHeader: false,
+          isGutter: false,
+          indent: 0,
+          style: "data" as const,
+          shade: null,
+          note: null,
+        },
+      ],
+      cells: {
+        'T["r1", "c1"]': {
+          row: "r1",
+          col: "c1",
+          value: { Number: 12.34 },
+          formattedValue: null,
+          isFormula: false,
+          formulaExpr: null,
+          excelFormula: null,
+          physicalA1: "B2",
+          format: "currency" as const,
+          decimals,
+          currency: "usd" as const,
+          note: null,
+        },
+      },
+    })
+
+    const validDefaults = {
+      currencyDecimals: 2,
+      numberDecimals: 0,
+      percentageDecimals: 1,
+      multipleDecimals: 1,
+      basisPointsDecimals: 0,
+    }
+
+    for (const badDec of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
+      const auditor = new TableAuditor(makeSynthetic(badDec, validDefaults))
+      expect(() => auditor.formatted("r1", "c1", { unit: "M" })).toThrow(
+        SpecificationError
+      )
+    }
+
+    for (const badDefaults of [
+      { ...validDefaults, currencyDecimals: Number.NaN },
+      { ...validDefaults, numberDecimals: Number.POSITIVE_INFINITY },
+      {
+        ...validDefaults,
+        percentageDecimals: undefined as unknown as number,
+      },
+    ]) {
+      const auditor = new TableAuditor(makeSynthetic(null, badDefaults))
+      expect(() => auditor.formatted("r1", "c1", { unit: "M" })).toThrow(
+        SpecificationError
+      )
+    }
+  })
+
+  it("exports '__proto__' row and column IDs safely across all TableAuditor.toDict() orients without prototype pollution", () => {
+    const verifyAuditor = (compiled: CompiledModel): void => {
+      const auditor = compiled.table("T")
+
+      const records = auditor.toDict("records")
+      expect(records).toHaveLength(2)
+      const rec0 = records[0]
+      expect(rec0).toBeDefined()
+      if (rec0 !== undefined) {
+        expect(Object.getPrototypeOf(rec0)).toBe(Object.prototype)
+        expect(Object.hasOwn(rec0, "__proto__")).toBe(true)
+        expect(Object.keys(rec0)).toEqual(["__proto__", "other"])
+        expect(rec0["__proto__"]).toBe(42.0)
+        expect(rec0.other).toBe(7.0)
+      }
+
+      const colDict = auditor.toDict("dict")
+      expect(Object.getPrototypeOf(colDict)).toBe(Object.prototype)
+      expect(Object.hasOwn(colDict, "__proto__")).toBe(true)
+      expect(Object.keys(colDict)).toEqual(["__proto__", "other"])
+      expect(colDict["__proto__"]).toEqual([42.0, 99.0])
+      expect(colDict.other).toEqual([7.0, 8.0])
+
+      const indexDict = auditor.toDict("index")
+      expect(Object.getPrototypeOf(indexDict)).toBe(Object.prototype)
+      expect(Object.hasOwn(indexDict, "__proto__")).toBe(true)
+      expect(Object.keys(indexDict)).toEqual(["__proto__", "r2"])
+      const protoRow = indexDict["__proto__"]
+      expect(protoRow).toBeDefined()
+      if (protoRow !== undefined) {
+        expect(Object.getPrototypeOf(protoRow)).toBe(Object.prototype)
+        expect(Object.hasOwn(protoRow, "__proto__")).toBe(true)
+        expect(Object.keys(protoRow)).toEqual(["__proto__", "other"])
+        expect(protoRow["__proto__"]).toBe(42.0)
+        expect(protoRow.other).toBe(7.0)
+      }
+
+      const split = auditor.toDict("split")
+      expect(split.columns).toEqual(["__proto__", "other"])
+      expect(split.index).toEqual(["__proto__", "r2"])
+      expect(split.data).toEqual([
+        [42.0, 7.0],
+        [99.0, 8.0],
+      ])
+    }
+
+    // Via Table builder
+    const model = new Model({ name: "ProtoAuditBuilder" })
+    const tbl = model.addSheet("S1").addTable("T", "Proto")
+    tbl.addColumn("__proto__", { header: "Proto" })
+    tbl.addColumn("other", { header: "Other" })
+    tbl.addRow("__proto__", { cells: { ["__proto__"]: 42.0, other: 7.0 } })
+    tbl.addRow("r2", { cells: { ["__proto__"]: 99.0, other: 8.0 } })
+    const fromBuilder = model.compile()
+    try {
+      expect(fromBuilder.num("T", "__proto__", "__proto__")).toBe(42.0)
+      verifyAuditor(fromBuilder)
+    } finally {
+      fromBuilder.dispose()
+    }
+
+    // Via raw compile()
+    const fromRaw = compile(
+      {
+        modelName: "ProtoAuditRaw",
+        sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T"] }] }] }],
+      },
+      [
+        {
+          id: "T",
+          title: "Proto",
+          columns: [
+            { kind: "data", id: "__proto__", headers: ["Proto"] },
+            { kind: "data", id: "other", headers: ["Other"] },
+          ],
+          rows: [
+            {
+              kind: "data",
+              id: "__proto__",
+              cells: { ["__proto__"]: 42.0, other: 7.0 },
+            },
+            {
+              kind: "data",
+              id: "r2",
+              cells: { ["__proto__"]: 99.0, other: 8.0 },
+            },
+          ],
+        },
+      ]
+    )
+    try {
+      expect(fromRaw.num("T", "__proto__", "__proto__")).toBe(42.0)
+      verifyAuditor(fromRaw)
+    } finally {
+      fromRaw.dispose()
+    }
+    expect(Object.hasOwn(Object.prototype, "other")).toBe(false)
   })
 })

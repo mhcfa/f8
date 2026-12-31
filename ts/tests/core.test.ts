@@ -3474,5 +3474,1001 @@ describe("WebAssembly Core Bindings and TypeScript SDK", () => {
         compiled.dispose()
       }
     })
+
+    it("rejects non-string FFI string arguments before WASM boundary on CompiledModel while preserving disposal precedence and partial undefined semantics", () => {
+      const m = new Model({ name: "FfiSafety" })
+      const t = m.addSheet("Main").addTable("T", "Table")
+      t.addColumn("c1", { header: "C1" })
+      t.addRow("r1", { cells: { c1: 10.0 } })
+      t.addRow("r2", { expr: 'T["r1", @col] * 2' })
+      const compiled = m.compile()
+
+      const untyped = compiled as unknown as {
+        value(target: unknown, row?: unknown, col?: unknown): unknown
+        num(target: unknown, row?: unknown, col?: unknown): unknown
+        formatted(
+          target: unknown,
+          arg2?: unknown,
+          arg3?: unknown,
+          arg4?: unknown
+        ): unknown
+        inspectCell(target: unknown, row?: unknown, col?: unknown): unknown
+        inspectTable(table: unknown): unknown
+        table(table: unknown): unknown
+        inspectSheet(sheet: unknown): unknown
+        precedentsOf(
+          target: unknown,
+          arg2?: unknown,
+          arg3?: unknown,
+          arg4?: unknown
+        ): unknown
+        dependentsOf(
+          target: unknown,
+          arg2?: unknown,
+          arg3?: unknown,
+          arg4?: unknown
+        ): unknown
+      }
+
+      const catchErr = (fn: () => unknown): unknown => {
+        try {
+          fn()
+        } catch (err: unknown) {
+          return err
+        }
+        throw new Error("Expected call to throw")
+      }
+
+      const expectSpecNullTable = (fn: () => unknown, label: string): void => {
+        const err = catchErr(fn)
+        expect(err, label).toBeInstanceOf(SpecificationError)
+        expect(err, label).not.toBeInstanceOf(WebAssembly.RuntimeError)
+        expect(err, label).not.toBeInstanceOf(TypeError)
+        if (err instanceof SpecificationError) {
+          expect(err.table, label).toBeNull()
+        }
+      }
+
+      try {
+        const badRequiredStrings: readonly unknown[] = [
+          123,
+          null,
+          undefined,
+          { length: 10 },
+          new String("T"),
+          Symbol("x"),
+        ]
+        for (const bad of badRequiredStrings) {
+          const kind = String(typeof bad)
+          expectSpecNullTable(() => untyped.value(bad), `value(${kind})`)
+          expectSpecNullTable(() => untyped.num(bad), `num(${kind})`)
+          expectSpecNullTable(
+            () => untyped.formatted(bad),
+            `formatted(${kind})`
+          )
+          expectSpecNullTable(
+            () => untyped.inspectCell(bad),
+            `inspectCell(${kind})`
+          )
+          expectSpecNullTable(
+            () => untyped.inspectTable(bad),
+            `inspectTable(${kind})`
+          )
+          expectSpecNullTable(() => untyped.table(bad), `table(${kind})`)
+          expectSpecNullTable(
+            () => untyped.inspectSheet(bad),
+            `inspectSheet(${kind})`
+          )
+          expectSpecNullTable(
+            () => untyped.precedentsOf(bad),
+            `precedentsOf(${kind})`
+          )
+          expectSpecNullTable(
+            () => untyped.dependentsOf(bad),
+            `dependentsOf(${kind})`
+          )
+        }
+
+        const badDefinedCoords: readonly unknown[] = [
+          2024,
+          null,
+          { length: 10 },
+          new String("r1"),
+          Symbol("coord"),
+        ]
+        for (const bad of badDefinedCoords) {
+          const kind = String(typeof bad)
+          expectSpecNullTable(
+            () => untyped.value("T", bad, "c1"),
+            `value row ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.value("T", "r1", bad),
+            `value col ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.num("T", bad, "c1"),
+            `num row ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.num("T", "r1", bad),
+            `num col ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.inspectCell("T", bad, "c1"),
+            `inspectCell row ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.inspectCell("T", "r1", bad),
+            `inspectCell col ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.formatted("T", bad, "c1"),
+            `formatted row ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.formatted("T", "r1", bad),
+            `formatted col ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.precedentsOf("T", bad, "c1"),
+            `precedentsOf row ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.precedentsOf("T", "r1", bad),
+            `precedentsOf col ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.dependentsOf("T", bad, "c1"),
+            `dependentsOf row ${kind}`
+          )
+          expectSpecNullTable(
+            () => untyped.dependentsOf("T", "r1", bad),
+            `dependentsOf col ${kind}`
+          )
+        }
+
+        // Partial undefined coordinates on value/num/inspectCell pass None to WASM -> InspectionError (zero UB)
+        expect(() => untyped.value("T", undefined, "c1")).toThrow(
+          InspectionError
+        )
+        expect(() => untyped.value("T", "r1", undefined)).toThrow(
+          InspectionError
+        )
+        expect(() => untyped.num("T", undefined, "c1")).toThrow(InspectionError)
+        expect(() => untyped.num("T", "r1", undefined)).toThrow(InspectionError)
+        expect(() => untyped.inspectCell("T", undefined, "c1")).toThrow(
+          InspectionError
+        )
+        expect(() => untyped.inspectCell("T", "r1", undefined)).toThrow(
+          InspectionError
+        )
+
+        // formatted/precedentsOf/dependentsOf keep SpecificationError for ("T", undefined, "c1") and InspectionError for ("T", "r1", undefined)
+        expect(() => untyped.formatted("T", undefined, "c1")).toThrow(
+          SpecificationError
+        )
+        expect(() => untyped.precedentsOf("T", undefined, "c1")).toThrow(
+          SpecificationError
+        )
+        expect(() => untyped.dependentsOf("T", undefined, "c1")).toThrow(
+          SpecificationError
+        )
+        expect(() => untyped.formatted("T", "r1", undefined)).toThrow(
+          InspectionError
+        )
+        expect(() => untyped.precedentsOf("T", "r1", undefined)).toThrow(
+          InspectionError
+        )
+        expect(() => untyped.dependentsOf("T", "r1", undefined)).toThrow(
+          InspectionError
+        )
+
+        // Model stays healthy and usable after rejected FFI inputs
+        expect(compiled.num("T", "r2", "c1")).toBe(20.0)
+        expect(compiled.inspectTable("T").tableId).toBe("T")
+        expect(compiled.inspectSheet("Main").sheetId).toBe("Main")
+      } finally {
+        compiled.dispose()
+      }
+
+      // Disposed handle throws F8Error before argument validation across all entrypoints
+      const expectDisposedFirst = (fn: () => unknown, label: string): void => {
+        const err = catchErr(fn)
+        expect(err, label).toBeInstanceOf(F8Error)
+        expect(err, label).not.toBeInstanceOf(SpecificationError)
+        if (err instanceof F8Error) {
+          expect(err.message, label).toContain("disposed")
+        }
+      }
+      expectDisposedFirst(() => untyped.value(123), "disposed value")
+      expectDisposedFirst(() => untyped.num(null), "disposed num")
+      expectDisposedFirst(
+        () => untyped.formatted({ length: 10 }),
+        "disposed formatted"
+      )
+      expectDisposedFirst(() => untyped.inspectCell(123), "disposed cell")
+      expectDisposedFirst(() => untyped.inspectTable(123), "disposed tableRaw")
+      expectDisposedFirst(() => untyped.table(123), "disposed table")
+      expectDisposedFirst(() => untyped.inspectSheet(123), "disposed sheet")
+      expectDisposedFirst(
+        () => untyped.precedentsOf(123),
+        "disposed precedentsOf"
+      )
+      expectDisposedFirst(
+        () => untyped.dependentsOf(123),
+        "disposed dependentsOf"
+      )
+    })
+
+    it("enforces strict recursive serialization across compile, emitWorkbook, and toMarkdown while preserving DAG refs, null prototypes, and non-function toJSON keys", async () => {
+      const publicApi = await import("../src/index.js")
+      expect("assertPlainObjectForJson" in publicApi).toBe(false)
+      expect("assertPlainArrayForJson" in publicApi).toBe(false)
+      expect("defineDataProperty" in publicApi).toBe(false)
+
+      const makeManifest = (): ProjectManifestInput => ({
+        modelName: "StrictJson",
+        sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+      })
+      const makeTable = (): TableSpecInput => ({
+        id: "T1",
+        title: "Table 1",
+        columns: [{ kind: "data", id: "c1", headers: ["C1"] }],
+        rows: [{ kind: "data", id: "r1", cells: { c1: 10.0 } }],
+      })
+
+      const expectCompileSpecErr = (
+        manifest: unknown,
+        tables: unknown,
+        expectedTable: string | null,
+        substr?: string
+      ): SpecificationError => {
+        try {
+          compile(
+            manifest as ProjectManifestInput,
+            tables as readonly TableSpecInput[]
+          )
+          expect.unreachable("Expected SpecificationError")
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(SpecificationError)
+          const specErr = err as SpecificationError
+          expect(specErr.table).toBe(expectedTable)
+          if (substr !== undefined) {
+            expect(specErr.message.toLowerCase()).toContain(
+              substr.toLowerCase()
+            )
+          }
+          return specErr
+        }
+      }
+
+      const withNonEnumToJson = <T extends object>(obj: T): T => {
+        Object.defineProperty(obj, "toJSON", {
+          value: () => ({ spoofed: true }),
+          enumerable: false,
+          configurable: true,
+        })
+        return obj
+      }
+
+      const withGetterToJson = <T extends object>(
+        obj: T,
+        getter: () => unknown
+      ): T => {
+        Object.defineProperty(obj, "toJSON", {
+          get: getter,
+          enumerable: false,
+          configurable: true,
+        })
+        return obj
+      }
+
+      // 1. Custom toJSON (enumerable, non-enumerable, getter-backed, throwing getter) across containers
+      expectCompileSpecErr(
+        withNonEnumToJson({ ...makeManifest() }),
+        [makeTable()],
+        null,
+        "tojson"
+      )
+      expectCompileSpecErr(
+        {
+          modelName: "M",
+          sheets: [
+            withNonEnumToJson({
+              name: "S1",
+              bands: [{ lanes: [{ tables: ["T1"] }] }],
+            }),
+          ],
+        },
+        [makeTable()],
+        null,
+        "tojson"
+      )
+      expectCompileSpecErr(
+        {
+          modelName: "M",
+          sheets: [
+            {
+              name: "S1",
+              layout: withNonEnumToJson({ kind: "auto" }),
+              bands: [{ lanes: [{ tables: ["T1"] }] }],
+            },
+          ],
+        },
+        [makeTable()],
+        null,
+        "tojson"
+      )
+      expectCompileSpecErr(
+        {
+          modelName: "M",
+          sheets: [
+            {
+              name: "S1",
+              print: withNonEnumToJson({ paperSize: "letter" }),
+              bands: [{ lanes: [{ tables: ["T1"] }] }],
+            },
+          ],
+        },
+        [makeTable()],
+        null,
+        "tojson"
+      )
+      expectCompileSpecErr(
+        {
+          modelName: "M",
+          sheets: [
+            {
+              name: "S1",
+              bands: [withNonEnumToJson({ lanes: [{ tables: ["T1"] }] })],
+            },
+          ],
+        },
+        [makeTable()],
+        null,
+        "tojson"
+      )
+      expectCompileSpecErr(
+        {
+          modelName: "M",
+          sheets: [
+            {
+              name: "S1",
+              bands: [{ lanes: [withNonEnumToJson({ tables: ["T1"] })] }],
+            },
+          ],
+        },
+        [makeTable()],
+        null,
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        withNonEnumToJson([makeTable()]),
+        null,
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [withNonEnumToJson({ ...makeTable() })],
+        "T1",
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [{ ...makeTable(), subtitles: withNonEnumToJson([] as string[]) }],
+        "T1",
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [{ ...makeTable(), subtitles: withNonEnumToJson(["Sub"]) }],
+        "T1",
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            rows: [
+              withNonEnumToJson({ kind: "sectionHeader", title: "Sec" }),
+              { kind: "data", id: "r1", cells: { c1: 10 } },
+            ],
+          },
+        ],
+        "T1",
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            rows: [
+              withNonEnumToJson({ kind: "data", id: "r1", cells: { c1: 10 } }),
+            ],
+          },
+        ],
+        "T1",
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            rows: [
+              {
+                kind: "data",
+                id: "r1",
+                cells: withNonEnumToJson({ c1: 10 }),
+              },
+            ],
+          },
+        ],
+        "T1",
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            conditionalFormats: [
+              withNonEnumToJson({
+                rows: ["r1"],
+                cols: ["c1"],
+                rule: {
+                  kind: "cell_compare",
+                  op: "greater_than",
+                  value: { kind: "number", value: 0 },
+                  style: { tone: "positive" },
+                },
+              }),
+            ],
+          },
+        ],
+        "T1",
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            conditionalFormats: [
+              {
+                rows: ["r1"],
+                cols: ["c1"],
+                rule: withNonEnumToJson({
+                  kind: "cell_compare",
+                  op: "greater_than",
+                  value: { kind: "number", value: 0 },
+                  style: { tone: "positive" },
+                }),
+              },
+            ],
+          },
+        ],
+        "T1",
+        "tojson"
+      )
+      // Enumerable & getter-backed toJSON on cell payload
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            rows: [
+              {
+                kind: "data",
+                id: "r1",
+                cells: { c1: { value: 10, toJSON: () => 10 } },
+              },
+            ],
+          },
+        ],
+        "T1",
+        "tojson"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            rows: [
+              {
+                kind: "data",
+                id: "r1",
+                cells: {
+                  c1: withGetterToJson({ value: 10 }, () => () => 10),
+                },
+              },
+            ],
+          },
+        ],
+        "T1",
+        "tojson"
+      )
+      const boom = new Error("toJSON getter boom")
+      const boomErr = expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            rows: [
+              {
+                kind: "data",
+                id: "r1",
+                cells: {
+                  c1: withGetterToJson({ value: 10 }, () => {
+                    throw boom
+                  }),
+                },
+              },
+            ],
+          },
+        ],
+        "T1",
+        "tojson getter boom"
+      )
+      expect(boomErr.cause).toBe(boom)
+
+      // 2. Non-plain prototypes (WeakMap, WeakSet, Error, URL, custom class, Object.create({a:1}), Object.create(Number.prototype))
+      class CustomBox {
+        readonly value = 10
+      }
+      const protoBadValues: readonly [unknown, string][] = [
+        [new WeakMap(), "weakmap"],
+        [new WeakSet(), "weakset"],
+        [new Error("boom"), "error"],
+        [new URL("https://example.com"), "url"],
+        [new CustomBox(), "custombox"],
+        [Object.create({ a: 1 }) as unknown, "non-plain object"],
+        [Object.create(Number.prototype) as unknown, "boxed number"],
+        [new Number(Number.POSITIVE_INFINITY), "finite"],
+      ]
+      for (const [badVal, expectedSubstr] of protoBadValues) {
+        expectCompileSpecErr(
+          makeManifest(),
+          [
+            {
+              ...makeTable(),
+              rows: [{ kind: "data", id: "r1", cells: { c1: badVal } }],
+            },
+          ],
+          "T1",
+          expectedSubstr
+        )
+      }
+
+      // 3. Array subclasses and anonymous array-prototype subclasses
+      class SubArray<T> extends Array<T> {}
+      const anonSubArray = Object.setPrototypeOf(
+        ["Sub"],
+        Object.create(Array.prototype) as object
+      ) as unknown[]
+
+      expectCompileSpecErr(
+        {
+          modelName: "M",
+          sheets: new SubArray({
+            name: "S1",
+            bands: [{ lanes: [{ tables: ["T1"] }] }],
+          }),
+        },
+        [makeTable()],
+        null,
+        "subarray"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        new SubArray(makeTable()),
+        null,
+        "subarray"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [{ ...makeTable(), subtitles: new SubArray<string>() }],
+        "T1",
+        "subarray"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [{ ...makeTable(), subtitles: anonSubArray }],
+        "T1",
+        "array subclass"
+      )
+
+      // 4. Own enumerable Symbol keys on plain objects (including null-prototype) and arrays
+      const sym = Symbol("hidden")
+      const nullProtoWithSym = Object.create(null) as Record<
+        PropertyKey,
+        unknown
+      >
+      nullProtoWithSym.c1 = 10
+      nullProtoWithSym[sym] = 99
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            rows: [{ kind: "data", id: "r1", cells: nullProtoWithSym }],
+          },
+        ],
+        "T1",
+        "symbol"
+      )
+      const arrWithSym = Object.assign(["Sub"], { [sym]: 1 })
+      expectCompileSpecErr(
+        makeManifest(),
+        [{ ...makeTable(), subtitles: arrWithSym }],
+        "T1",
+        "symbol"
+      )
+      expectCompileSpecErr(
+        Object.assign(makeManifest(), { [sym]: 1 }),
+        [makeTable()],
+        null,
+        "symbol"
+      )
+
+      // 5. Nested array undefined, sparse holes, and DataRowSpecInput.cells undefined entries
+      const sparseSubtitles: string[] = []
+      sparseSubtitles[0] = "First"
+      sparseSubtitles.length = 2
+      expectCompileSpecErr(
+        makeManifest(),
+        [{ ...makeTable(), subtitles: sparseSubtitles }],
+        "T1",
+        "undefined"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            subtitles: ["First", undefined as unknown as string],
+          },
+        ],
+        "T1",
+        "undefined"
+      )
+      const sparseRows: unknown[] = []
+      sparseRows[0] = { kind: "data", id: "r1", cells: { c1: 10 } }
+      sparseRows.length = 2
+      expectCompileSpecErr(
+        makeManifest(),
+        [{ ...makeTable(), rows: sparseRows }],
+        "T1",
+        "undefined"
+      )
+      expectCompileSpecErr(
+        makeManifest(),
+        [
+          {
+            ...makeTable(),
+            rows: [{ kind: "data", id: "r1", cells: { c1: undefined } }],
+          },
+        ],
+        "T1",
+        "undefined"
+      )
+
+      // 6. CompiledModel.toMarkdown rejects Array subclasses, toJSON, symbol keys, and sparse holes on sheets/tables
+      const valid = compile(makeManifest(), [makeTable()])
+      try {
+        const sheetsToJson = withNonEnumToJson(["S1"])
+        const tablesToJson = withNonEnumToJson(["T1"])
+        const sheetsSym = Object.assign(["S1"], { [sym]: 1 })
+        const tablesSym = Object.assign(["T1"], { [sym]: 1 })
+        const sparseSheets: string[] = []
+        sparseSheets[0] = "S1"
+        sparseSheets.length = 2
+        const subSheets = new SubArray("S1")
+        const subTables = new SubArray("T1")
+
+        for (const badOpts of [
+          { sheets: sheetsToJson },
+          { tables: tablesToJson },
+          { sheets: sheetsSym },
+          { tables: tablesSym },
+          { sheets: sparseSheets },
+          { sheets: subSheets },
+          { tables: subTables },
+          { sheets: anonSubArray as string[] },
+        ]) {
+          expect(() => valid.toMarkdown(badOpts)).toThrow(SpecificationError)
+        }
+      } finally {
+        valid.dispose()
+      }
+
+      // 7. Positive contracts: shared non-circular DAG refs, Object.create(null), non-function toJSON column key
+      const sharedCell = { value: 42.0, format: "number" as const }
+      const nullProtoCells = Object.create(null) as Record<string, unknown>
+      nullProtoCells.toJSON = sharedCell
+      nullProtoCells.c2 = sharedCell
+      const nullProtoManifest = Object.assign(
+        Object.create(null) as Record<string, unknown>,
+        {
+          modelName: "NullProtoDag",
+          sheets: [
+            Object.assign(Object.create(null) as Record<string, unknown>, {
+              name: "S1",
+              bands: [{ lanes: [{ tables: ["T1"] }] }],
+            }),
+          ],
+        }
+      )
+      const okCompiled = compile(
+        nullProtoManifest as unknown as ProjectManifestInput,
+        [
+          {
+            id: "T1",
+            title: "DAG & Null Proto",
+            columns: [
+              { kind: "data", id: "toJSON", headers: ["toJSON"] },
+              { kind: "data", id: "c2", headers: ["C2"] },
+            ],
+            rows: [
+              {
+                kind: "data",
+                id: "r1",
+                cells: nullProtoCells as Record<string, number>,
+              },
+              {
+                kind: "data",
+                id: "r2",
+                cells: {
+                  toJSON: { value: undefined, expr: "18.5" },
+                  c2: sharedCell,
+                },
+              },
+            ],
+          },
+        ]
+      )
+      try {
+        expect(okCompiled.num("T1", "r1", "toJSON")).toBe(42.0)
+        expect(okCompiled.num("T1", "r1", "c2")).toBe(42.0)
+        expect(okCompiled.num("T1", "r2", "toJSON")).toBe(18.5)
+        expect(okCompiled.num("T1", "r2", "c2")).toBe(42.0)
+      } finally {
+        okCompiled.dispose()
+      }
+    })
+
+    it("handles explicit undefined snake_case/camelCase aliases symmetrically in compile() renameKey", () => {
+      const baseTable: TableSpecInput = {
+        id: "T1",
+        title: "T1",
+        columns: [{ kind: "data", id: "c1", headers: ["C1"] }],
+        rows: [{ kind: "data", id: "r1", cells: { c1: 10.0 } }],
+      }
+      const cfRule = {
+        rows: ["r1"],
+        cols: ["c1"],
+        rule: {
+          kind: "cell_compare",
+          op: "greater_than",
+          value: { kind: "number", value: 0 },
+          style: { tone: "positive" },
+        },
+      }
+
+      // Valid symmetric undefined alias pairs compile cleanly
+      const validCases: readonly {
+        readonly label: string
+        readonly manifest: unknown
+        readonly table: unknown
+        readonly expectedName: string
+      }[] = [
+        {
+          label: "modelName defined + model_name undefined",
+          manifest: {
+            modelName: "M_Camel",
+            model_name: undefined,
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          table: baseTable,
+          expectedName: "M_Camel",
+        },
+        {
+          label: "modelName undefined + model_name defined",
+          manifest: {
+            modelName: undefined,
+            model_name: "M_Snake",
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          table: baseTable,
+          expectedName: "M_Snake",
+        },
+        {
+          label: "tabColor defined + tab_color undefined",
+          manifest: {
+            modelName: "M_Tab1",
+            sheets: [
+              {
+                name: "S1",
+                tabColor: "#111111",
+                tab_color: undefined,
+                bands: [{ lanes: [{ tables: ["T1"] }] }],
+              },
+            ],
+          },
+          table: baseTable,
+          expectedName: "M_Tab1",
+        },
+        {
+          label: "tabColor undefined + tab_color undefined",
+          manifest: {
+            modelName: "M_Tab2",
+            sheets: [
+              {
+                name: "S1",
+                tabColor: undefined,
+                tab_color: undefined,
+                bands: [{ lanes: [{ tables: ["T1"] }] }],
+              },
+            ],
+          },
+          table: baseTable,
+          expectedName: "M_Tab2",
+        },
+        {
+          label:
+            "conditionalFormats defined + conditional_formats undefined + stopIfTrue defined + stop_if_true undefined",
+          manifest: {
+            modelName: "M_CF1",
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          table: {
+            ...baseTable,
+            conditionalFormats: [
+              {
+                ...cfRule,
+                rule: {
+                  ...cfRule.rule,
+                  stopIfTrue: true,
+                  stop_if_true: undefined,
+                },
+              },
+            ],
+            conditional_formats: undefined,
+          },
+          expectedName: "M_CF1",
+        },
+        {
+          label:
+            "conditionalFormats undefined + conditional_formats defined + stopIfTrue undefined + stop_if_true defined",
+          manifest: {
+            modelName: "M_CF2",
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          table: {
+            ...baseTable,
+            conditionalFormats: undefined,
+            conditional_formats: [
+              {
+                ...cfRule,
+                rule: {
+                  ...cfRule.rule,
+                  stopIfTrue: undefined,
+                  stop_if_true: true,
+                },
+              },
+            ],
+          },
+          expectedName: "M_CF2",
+        },
+        {
+          label: "conditionalFormats undefined + conditional_formats undefined",
+          manifest: {
+            modelName: "M_CF3",
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          table: {
+            ...baseTable,
+            conditionalFormats: undefined,
+            conditional_formats: undefined,
+          },
+          expectedName: "M_CF3",
+        },
+      ]
+
+      for (const tc of validCases) {
+        const compiled = compile(
+          tc.manifest as ProjectManifestInput,
+          [tc.table] as unknown as readonly TableSpecInput[]
+        )
+        try {
+          expect(compiled.summary().modelName, tc.label).toBe(tc.expectedName)
+        } finally {
+          compiled.dispose()
+        }
+      }
+
+      // Dual defined values (including null on `to` or `from`) must remain intact and fail with SpecificationError
+      const duplicateCases: readonly [string, unknown, unknown][] = [
+        [
+          "modelName + model_name both strings",
+          {
+            modelName: "A",
+            model_name: "B",
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          baseTable,
+        ],
+        [
+          "modelName string + model_name null",
+          {
+            modelName: "A",
+            model_name: null,
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          baseTable,
+        ],
+        [
+          "tabColor string + tab_color null",
+          {
+            modelName: "M",
+            sheets: [
+              {
+                name: "S1",
+                tabColor: "#111111",
+                tab_color: null,
+                bands: [{ lanes: [{ tables: ["T1"] }] }],
+              },
+            ],
+          },
+          baseTable,
+        ],
+        [
+          "conditionalFormats [] + conditional_formats null",
+          {
+            modelName: "M",
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          {
+            ...baseTable,
+            conditionalFormats: [],
+            conditional_formats: null,
+          },
+        ],
+        [
+          "stopIfTrue true + stop_if_true null",
+          {
+            modelName: "M",
+            sheets: [{ name: "S1", bands: [{ lanes: [{ tables: ["T1"] }] }] }],
+          },
+          {
+            ...baseTable,
+            conditionalFormats: [
+              {
+                ...cfRule,
+                rule: {
+                  ...cfRule.rule,
+                  stopIfTrue: true,
+                  stop_if_true: null,
+                },
+              },
+            ],
+          },
+        ],
+      ]
+      for (const [label, manifest, table] of duplicateCases) {
+        expect(
+          () =>
+            compile(
+              manifest as ProjectManifestInput,
+              [table] as unknown as readonly TableSpecInput[]
+            ),
+          label
+        ).toThrow(SpecificationError)
+      }
+    })
   })
 })

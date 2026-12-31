@@ -1,4 +1,5 @@
 import { F8Error, toF8Error } from "./errors.js"
+import { stringifyStrict } from "./json.js"
 import type { WasmCompiledModelBinding } from "./model.js"
 import type {
   CellValueDict,
@@ -148,11 +149,7 @@ export function compileWasm(
 
 export function formatCellValue(req: CellFormatRequest): string {
   ensureInitSync()
-  const payload = {
-    value: req.value,
-    format: req.format,
-    decimals: req.decimals,
-    currency: req.currency,
+  const payload: Record<string, unknown> = {
     unit: req.unit,
     format_defaults:
       req.formatDefaults !== null && req.formatDefaults !== undefined
@@ -165,8 +162,20 @@ export function formatCellValue(req: CellFormatRequest): string {
           }
         : null,
   }
+  if (req.value !== undefined) {
+    payload.value = req.value
+  }
+  if (req.format !== undefined) {
+    payload.format = req.format
+  }
+  if (req.decimals !== undefined) {
+    payload.decimals = req.decimals
+  }
+  if (req.currency !== undefined) {
+    payload.currency = req.currency
+  }
   try {
-    return wasmFormatCellValue(JSON.stringify(payload))
+    return wasmFormatCellValue(stringifyStrict(payload))
   } catch (err: unknown) {
     throw toF8Error(err)
   }

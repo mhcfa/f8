@@ -2,6 +2,19 @@ import { SpecificationError } from "./errors.js"
 
 const ALLOWED_FORMATTED_OPTION_KEYS: ReadonlySet<string> = new Set(["unit"])
 
+export function defineDataProperty<T>(
+  obj: Record<string, T>,
+  key: string,
+  value: T
+): void {
+  Object.defineProperty(obj, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+}
+
 export function isPlainObject(
   value: unknown
 ): value is Readonly<Record<string, unknown>> {

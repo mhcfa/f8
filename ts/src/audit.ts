@@ -1,4 +1,5 @@
 import { InspectionError, SpecificationError } from "./errors.js"
+import { stringifyStrict } from "./json.js"
 import type {
   CellScalarValue,
   CheckItem,
@@ -17,6 +18,7 @@ import type {
   TableViewMode,
 } from "./types.js"
 import {
+  defineDataProperty,
   describeValueKind,
   isPlainObject,
   parseFormattedOptions,
@@ -254,7 +256,7 @@ export class CheckReport {
         next_action: serializeNextActionWire(item.nextAction),
       })),
     }
-    return renderCheckReportMarkdown(JSON.stringify(wire))
+    return renderCheckReportMarkdown(stringifyStrict(wire))
   }
 
   toJSON(): CheckReportData {
@@ -470,25 +472,32 @@ export class TableAuditor {
           const rowDict: Record<string, CellScalarValue> = {}
           for (const c of this.#columns) {
             const cellInfo = this.#getCell(r, c)
-            rowDict[c] =
+            defineDataProperty(
+              rowDict,
+              c,
               cellInfo !== undefined ? unboxCellValue(cellInfo.value) : null
+            )
           }
           records.push(rowDict)
         }
         return records
       }
       case "dict": {
-        const colDict: Record<string, CellScalarValue[]> = {}
+        const colMap = new Map<string, CellScalarValue[]>()
         for (const c of this.#columns) {
-          colDict[c] = []
+          colMap.set(c, [])
         }
         for (const r of this.#rows) {
           for (const c of this.#columns) {
             const cellInfo = this.#getCell(r, c)
             const val =
               cellInfo !== undefined ? unboxCellValue(cellInfo.value) : null
-            colDict[c]?.push(val)
+            colMap.get(c)?.push(val)
           }
+        }
+        const colDict: Record<string, CellScalarValue[]> = {}
+        for (const [c, vals] of colMap.entries()) {
+          defineDataProperty(colDict, c, vals)
         }
         return colDict
       }
@@ -498,10 +507,13 @@ export class TableAuditor {
           const rowDict: Record<string, CellScalarValue> = {}
           for (const c of this.#columns) {
             const cellInfo = this.#getCell(r, c)
-            rowDict[c] =
+            defineDataProperty(
+              rowDict,
+              c,
               cellInfo !== undefined ? unboxCellValue(cellInfo.value) : null
+            )
           }
-          indexDict[r] = rowDict
+          defineDataProperty(indexDict, r, rowDict)
         }
         return indexDict
       }

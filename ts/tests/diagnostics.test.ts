@@ -1025,4 +1025,135 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       cleanCompiled.dispose()
     }
   })
+
+  it("enforces strict JSON serialization in CheckReport.toMarkdown() on non-finite and undefined fields", () => {
+    const baseItem = {
+      code: "RUNTIME_ERROR" as const,
+      severity: "error" as const,
+      count: 2,
+      rootCount: 1 as number | null,
+      affectedTargets: ['T["r1", "c1"]'],
+      truncatedCount: 0,
+      nextAction: {
+        kind: "diagnostics" as const,
+        codes: ["RUNTIME_ERROR" as const],
+        severity: "error" as const,
+        rootsOnly: true,
+        sheets: [],
+        tables: [],
+      },
+    }
+
+    const validReport = new CheckReport({
+      status: "errors",
+      errorCount: 2,
+      rootErrorCount: 1,
+      warningCount: 0,
+      items: [{ ...baseItem, rootCount: null }],
+    })
+    expect(validReport.toMarkdown()).toContain("RUNTIME_ERROR")
+
+    const invalidReports: readonly [string, CheckReport, string][] = [
+      [
+        "errorCount Infinity",
+        new CheckReport({
+          status: "errors",
+          errorCount: Number.POSITIVE_INFINITY,
+          rootErrorCount: 1,
+          warningCount: 0,
+          items: [baseItem],
+        }),
+        "finite",
+      ],
+      [
+        "rootErrorCount NaN",
+        new CheckReport({
+          status: "errors",
+          errorCount: 2,
+          rootErrorCount: Number.NaN,
+          warningCount: 0,
+          items: [baseItem],
+        }),
+        "finite",
+      ],
+      [
+        "warningCount -Infinity",
+        new CheckReport({
+          status: "errors",
+          errorCount: 2,
+          rootErrorCount: 1,
+          warningCount: Number.NEGATIVE_INFINITY,
+          items: [baseItem],
+        }),
+        "finite",
+      ],
+      [
+        "errorCount undefined",
+        new CheckReport({
+          status: "errors",
+          errorCount: undefined as unknown as number,
+          rootErrorCount: 1,
+          warningCount: 0,
+          items: [baseItem],
+        }),
+        "undefined",
+      ],
+      [
+        "item rootCount NaN",
+        new CheckReport({
+          status: "errors",
+          errorCount: 2,
+          rootErrorCount: 1,
+          warningCount: 0,
+          items: [{ ...baseItem, rootCount: Number.NaN }],
+        }),
+        "finite",
+      ],
+      [
+        "item rootCount undefined",
+        new CheckReport({
+          status: "errors",
+          errorCount: 2,
+          rootErrorCount: 1,
+          warningCount: 0,
+          items: [{ ...baseItem, rootCount: undefined as unknown as null }],
+        }),
+        "undefined",
+      ],
+      [
+        "item count Infinity",
+        new CheckReport({
+          status: "errors",
+          errorCount: 2,
+          rootErrorCount: 1,
+          warningCount: 0,
+          items: [{ ...baseItem, count: Number.POSITIVE_INFINITY }],
+        }),
+        "finite",
+      ],
+      [
+        "item truncatedCount NaN",
+        new CheckReport({
+          status: "errors",
+          errorCount: 2,
+          rootErrorCount: 1,
+          warningCount: 0,
+          items: [{ ...baseItem, truncatedCount: Number.NaN }],
+        }),
+        "finite",
+      ],
+    ]
+
+    for (const [label, report, expectedSubstr] of invalidReports) {
+      try {
+        report.toMarkdown()
+        expect.unreachable(`Expected SpecificationError for ${label}`)
+      } catch (err: unknown) {
+        expect(err, label).toBeInstanceOf(SpecificationError)
+        if (err instanceof SpecificationError) {
+          expect(err.message.toLowerCase(), label).toContain(expectedSubstr)
+        }
+      }
+    }
+  })
 })
