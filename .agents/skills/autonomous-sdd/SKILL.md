@@ -14,6 +14,8 @@ disable-model-invocation: true
 
 - Keep the Orchestrator thin so context stays on loop state; delegate code reading, probing, spec work, implementation, and review to fresh-context subagents in the same workspace.
 - Direct Spec Drafter and Spec Prober to apply their strongest codebase-grounded recommendation on local design choices instead of asking the Orchestrator.
+- Scope each increment to the simplest clean design satisfying its design-doc contracts and `AGENTS.md` invariants, omitting future-increment scaffolding and guards for unproven edge cases.
+- Keep contract soundness, real boundary handling, and needed origin-level reshapes intact; escalate instead of bolting on workarounds if a clean reshape contradicts the design doc.
 - Pause and escalate to the user only on a fundamental architectural contradiction with the design doc, an architectural review `Flag`, or repeated review cycle failures.
 - Keep subagents out of git mutations and design-doc edits; handle draft-spec deletion and local commits solely in the Orchestrator, leaving pushes to the user.
 - Before starting the first increment, verify via `git status --porcelain -uall` that no unrelated edits exist aside from an untracked design doc so every increment diff stays isolated.

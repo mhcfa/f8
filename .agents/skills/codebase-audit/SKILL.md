@@ -1,7 +1,7 @@
 ---
 name: codebase-audit
 description: >-
-  Manual-only multi-subagent codebase audit writing verified issue reports to `docs/issues/`.
+  Manual-only multi-subagent codebase audit writing verified issue reports and a phased fix plan to `docs/issues/`.
   Invoke explicitly (`/codebase-audit`) to probe an existing repository for bugs, code quality issues,
   architecture smells, and test gaps; do not use for feature design (`spec-driven-development`),
   implementation loops (`autonomous-sdd`), or diff reviews (`review-implementation`).
@@ -13,7 +13,7 @@ disable-model-invocation: true
 ## Core rules
 
 - Focus on improving existing code, maintainability, architecture, and tests rather than proposing new features or style churn.
-- Keep tracked source files, tests, and git state untouched so parallel subagents never collide; write only each subagent's assigned report under `docs/issues/`.
+- Keep tracked source files, tests, and git state untouched; write only assigned reports and the fix plan under `docs/issues/` so parallel runs never collide.
 - Verify every candidate with concrete probes run outside the worktree (such as the scratch directory) against real code, leaving no scratch files in the repository.
 - Drop speculative findings lacking a reproduced failure, an executed behavior probe, or a concrete code trace, and log vetted non-issues under `Probed & Dismissed`.
 - Recommend the minimal architecturally clean fix at the origin per `AGENTS.md`, avoiding heavy abstractions or sprawling guards for minor edge cases.
@@ -35,12 +35,15 @@ disable-model-invocation: true
 - When a lens yields no verified findings worth fixing, instruct the subagent to write a brief report listing what it probed and dismissed.
 - Done when all four subagents finish and every assigned report exists under `docs/issues/`.
 
-### 3. Synthesize and verify cleanliness (Orchestrator)
+### 3. Synthesize and plan fixes (Orchestrator)
 
-- Inspect `git status --porcelain -uall` to confirm subagents modified no files outside `docs/issues/` and left no scratch artifacts in the repository.
-- Read all four reports and present a brief deduplicated summary in chat listing report paths, top findings, and issues flagged across multiple lenses.
-- Leave the generated `docs/issues/` files uncommitted for the user to triage, commit, or delete.
-- Done when working tree integrity is verified and the consolidated summary is reported to the user.
+- Inspect `git status --porcelain -uall` to confirm subagents touched nothing outside `docs/issues/` and left no scratch artifacts in the repository.
+- Read all four reports, group related findings by shared root cause, and decide how to attack each root cause at its origin.
+- When verified findings warrant changes, write `docs/issues/YYYY-MM-DD-fix-plan.md` organizing root-cause fixes and mapped findings into ordered, independently verifiable implementation phases.
+- Make design and sequencing decisions aligned with `AGENTS.md` principles and `docs/architecture.md`, recording the rationale in the fix plan.
+- When an issue has no clean fix or exposes a fundamental architectural tension, escalate it in the fix plan and chat summary instead of deciding silently.
+- Present a concise summary in chat listing report paths, the fix plan path, planned phases, and any escalations, leaving `docs/issues/` files uncommitted for user triage.
+- Done when working tree integrity is verified, the fix plan maps every actionable finding to a phase or escalation when findings exist, and the summary is reported.
 
 ## Audit lenses
 
