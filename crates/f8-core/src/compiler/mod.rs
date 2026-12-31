@@ -46,6 +46,7 @@ fn validate_workbook_specs(
     let theme = manifest.resolve_theme()?;
     manifest.validate_print_with_theme(&theme)?;
     validate_tables(tables)?;
+    manifest.validate_with_tables(tables)?;
     Ok(theme)
 }
 

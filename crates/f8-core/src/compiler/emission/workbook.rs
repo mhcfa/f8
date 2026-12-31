@@ -4,6 +4,8 @@
 //! applying sheet settings, layout dimensions, deduplicated format caches,
 //! structural headers, hierarchical row outlines, formula caching, and values-only freezing.
 
+use std::borrow::Cow;
+
 use rust_xlsxwriter::{
     ConditionalFormat2ColorScale, ConditionalFormat3ColorScale, ConditionalFormatCell,
     ConditionalFormatCellRule, ConditionalFormatType, DocProperties, ExcelDateTime, Format,
@@ -16,11 +18,12 @@ use super::format::{CellFormatKey, FormatCache, SpanEdge, parse_hex_color};
 use crate::compiler::eval::EvaluatedModel;
 use crate::compiler::ir::cell::{CellGrid, CellPayload};
 use crate::compiler::ir::id::CellId;
+use crate::compiler::ir::symbol::SymbolTable;
 use crate::compiler::layout::{
     HeaderCellContent, HeaderTierPosition, LayoutMap, StyleRole, col_to_excel_col,
     resolve_header_tiers,
 };
-use crate::compiler::lowering::LoweredFormulaMap;
+use crate::compiler::lowering::{FormulaLowerer, LoweredFormulaMap, has_xlfn_future_function};
 use crate::expr::ast::format_number_literal;
 use crate::model::conditional_format::{
     CellComparisonOp, ConditionalFormatRule, ConditionalFormatSpec, ScaleAnchor, ScaleAnchorSlot,
@@ -43,9 +46,16 @@ use crate::value::{CellValue, normalize_zero};
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EmissionOptions {
-    /// When true, emits evaluated values instead of formulas (frozen audit workbook).
+    /// When true, emits evaluated values instead of live formulas (frozen audit workbook).
+    /// Note: `rust_xlsxwriter` has no static error-cell API, so frozen runtime Excel errors
+    /// are emitted as literal text strings (e.g. `"#DIV/0!"`, `t="s"`), which Excel numeric
+    /// conditional-formatting operators can match as strings.
     pub values_only: bool,
-    /// When true, emits formulas without cached evaluation result tags (<v>).
+    /// When true, skips populating evaluated Pass 4 results into formula cells, emitting
+    /// `rust_xlsxwriter`'s default `<v>0</v>` placeholder so Excel recalculates on open.
+    /// When false (default), writes evaluated results into `<v>` tags (except ambiguous string
+    /// formula results such as `""`, `"42"`, `"TRUE"`, or `"#N/A"`, which emit `t="str"` with an
+    /// empty `<v></v>` cache to avoid `rust_xlsxwriter` type misclassification).
     pub omit_formula_cache: bool,
     /// Document title metadata in docProps/core.xml.
     pub title: Option<String>,
@@ -69,7 +79,7 @@ impl EmissionOptions {
         self
     }
 
-    /// Builder method enabling or disabling formula result caching.
+    /// Builder method skipping cached Pass 4 formula results (emits default `<v>0</v>` placeholders).
     #[must_use]
     pub const fn with_omit_formula_cache(mut self, omit_formula_cache: bool) -> Self {
         self.omit_formula_cache = omit_formula_cache;
@@ -112,6 +122,7 @@ impl WorkbookEmitter {
     pub fn emit_to_buffer(
         manifest: &ProjectManifest,
         tables: &[TableSpec],
+        symbol_table: &SymbolTable,
         grid: &CellGrid,
         layout_map: &LayoutMap,
         lowered_formulas: &LoweredFormulaMap,
@@ -122,6 +133,7 @@ impl WorkbookEmitter {
         let mut workbook = Self::assemble_workbook(
             manifest,
             tables,
+            symbol_table,
             grid,
             layout_map,
             lowered_formulas,
@@ -138,6 +150,7 @@ impl WorkbookEmitter {
     fn assemble_workbook(
         manifest: &ProjectManifest,
         tables: &[TableSpec],
+        symbol_table: &SymbolTable,
         grid: &CellGrid,
         layout_map: &LayoutMap,
         lowered_formulas: &LoweredFormulaMap,
@@ -601,13 +614,25 @@ impl WorkbookEmitter {
                                                 &cell_format,
                                             )?;
                                         }
-                                        CellPayload::Formula(_) => {
+                                        CellPayload::Formula(expr) => {
                                             let formula_str = lowered_formulas
                                                 .get(&cell_id)
                                                 .ok_or_else(|| EmissionError::MissingFormula {
                                                     cell: cell_id.clone(),
                                                 })?;
-                                            let mut formula = Formula::new(formula_str);
+                                            let openxml_formula = if has_xlfn_future_function(expr)
+                                            {
+                                                Cow::Owned(FormulaLowerer::lower_cell_openxml(
+                                                    &cell_id,
+                                                    expr,
+                                                    symbol_table,
+                                                    layout_map,
+                                                )?)
+                                            } else {
+                                                Cow::Borrowed(formula_str)
+                                            };
+                                            let mut formula =
+                                                Formula::new(openxml_formula.as_ref());
                                             let mut force_empty_str_cache = false;
                                             if let Some(eval_model) = evaluated {
                                                 let val =

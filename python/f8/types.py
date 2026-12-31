@@ -393,7 +393,26 @@ class SheetInspection(TypedDict):
 
 
 class EmissionOptions(TypedDict, total=False):
-    """Options controlling OpenXML workbook emission."""
+    """Options controlling OpenXML workbook emission.
+
+    Attributes:
+        values_only: Emit evaluated literals instead of live formulas (frozen audit
+            workbook). Frozen runtime Excel errors are written as literal text
+            strings (e.g. ``"#DIV/0!"``, ``t="s"``) because ``rust_xlsxwriter``
+            has no static error-cell API; numeric conditional-formatting rules can
+            match those strings in Excel.
+        omit_formula_cache: Skip populating Pass 4 formula results, emitting
+            ``rust_xlsxwriter``'s default ``<v>0</v>`` placeholder so Excel
+            recalculates on open. When ``False`` (default), evaluated results are
+            written into ``<v>`` tags except for ambiguous string results (such as
+            ``""``, ``"42"``, ``"TRUE"``, or ``"#N/A"``), which emit ``t="str"``
+            with an empty ``<v></v>`` cache.
+        strict: Abort emission with ``EmissionError`` if ``has_errors()`` is
+            ``True``.
+        title: Document title metadata in ``docProps/core.xml``.
+        author: Document author metadata in ``docProps/core.xml`` (default
+            ``"f8 Compiler"``).
+    """
 
     values_only: bool
     omit_formula_cache: bool

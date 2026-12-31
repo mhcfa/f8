@@ -322,6 +322,7 @@ impl CompilerError {
                 EmissionError::Xlsx(_)
                 | EmissionError::InvalidColor { .. }
                 | EmissionError::Model(_)
+                | EmissionError::Lowering(_)
                 | EmissionError::MissingSheet { .. }
                 | EmissionError::MissingTable { .. }
                 | EmissionError::MissingCell { .. }
@@ -356,6 +357,7 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::EmptyRows { table }
         | ModelError::StringTooLong { table, .. }
         | ModelError::DuplicateSheetTable { table, .. }
+        | ModelError::CollapsibleTableInMultiLaneBand { table, .. }
         | ModelError::EmptyConditionalFormatRows { table, .. }
         | ModelError::EmptyConditionalFormatCols { table, .. }
         | ModelError::UnknownConditionalFormatRow { table, .. }
@@ -384,6 +386,7 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::ThemeNotFound { .. }
         | ModelError::InvalidThemeColor { .. }
         | ModelError::InvalidThemeMetric { .. }
+        | ModelError::InvalidThemeFontFamily { .. }
         | ModelError::InvalidColWidthBounds { .. }
         | ModelError::MissingDecimalPlaceholder { .. }
         | ModelError::MissingCurrencySymbolPlaceholder

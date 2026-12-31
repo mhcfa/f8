@@ -16,7 +16,7 @@ table.addColumnGutter(): this
 - Title banners, subtitles & collapsing:
   - `title`: Non-empty (non-whitespace) `title` emits a banner spanning from the table's start column to the sheet's rightmost column if in the last lane of any band (including single-lane bands), or to that lane's rightmost column in non-last lanes. Subtitles, headers, section headers, body borders, and widths stay bounded to the table's own columns.
   - `subtitle`: Single `string` or `readonly string[]` (normalized to `table.subtitles: readonly string[]`), emitting 1 row per entry beneath `title` (empty/whitespace entries throw `SpecificationError`; omit or pass `[]` when unused). Presence of `title` or `subtitle` inserts a 1-row blank buffer before headers/body; blank/whitespace `title` with no `subtitle` omits both banner and buffer.
-  - `collapsible: true`: Groups rows below the table's first physical row in an Excel outline with summary symbols above.
+  - `collapsible: true`: Groups rows below the table's first physical row in an Excel outline with summary symbols above. Valid only in single-lane bands (`band.lanes.length === 1`, single or vertically stacked tables); multi-lane bands reject `collapsible: true` with `SpecificationError`.
 - Table dimensions & Excel string bounds (`SpecificationError`): Every table must declare at least one data column (`role: "measure"` or `"descriptor"`) and at least one data row (gutter-only or section-header-only tables are rejected). Emitted table strings (`title`, `subtitles`, column `group`/`headers`, section-header `title`, and cell string literals) are capped at `32,767` UTF-16 code units; cell and section-header `note` strings are capped at `32,713` UTF-16 code units.
 
 ## 2. 2D Worksheet Placement (`BandInput`, `LaneInput`, `setBands`)
@@ -39,7 +39,7 @@ sheet.setBands(bands: readonly BandInputItem[]): this
 - Canvas & defaults: Row 1 and Column A are reserved blank margins; Band `0` starts at `B2`. Without `setBands`, each table gets its own 1-lane, 1-table vertical band in `addTable` order. Default spacing: `gap = 2` rows between bands, `laneGap = 1` column between lanes, `tableGap = 2` rows between tables in a lane.
 - Bare `TableRef` shorthand: Pass a `Table` or `string` ID directly in `setBands([...])` for a 1-table band or inside `lanes: [...]` for a 1-table lane (`{ lanes: [left, right] }`, `{ lanes: [{ tables: [tl, bl] }, tr] }`, `{ lanes: [card], gap: 1 }`). Multi-table vertical lanes require explicit `{ tables: [...] }` objects (nested `TableRef[]` arrays are rejected).
 - Non-overlap & ordering: Tables cannot overlap; each lane's width is the max end column across its tables, shifting subsequent lanes right automatically. Compiled outputs (`summary()`, `inspectSheet()`, `toMarkdown()`, and canonical tie-breaking in `diagnostics()` / `errors()`) follow `bands -> lanes -> tables` order.
-- Validation: Enforces exact partition of all tables on the sheet (re-validated on `toSpec()` if `addTable` follows `setBands`). Throws `Error` on empty `lanes`/`tables`, nested arrays or invalid items, negative/non-integer gaps, unused gaps (`gap` on Band `0`, `laneGap` on 1-lane band, `tableGap` on 1-table lane), foreign/duplicate/missing tables, and `pageBreakBefore: true` on Band `0`. `setBands([])` is valid on an empty sheet; calling `setBands` again replaces the layout.
+- Validation: Enforces exact partition of all tables on the sheet (re-validated on `toSpec()` if `addTable` follows `setBands`). Throws `Error` on empty `lanes`/`tables`, nested arrays or invalid items, negative/non-integer gaps, unused gaps (`gap` on Band `0`, `laneGap` on 1-lane band, `tableGap` on 1-table lane), foreign/duplicate/missing tables, and `pageBreakBefore: true` on Band `0`, and throws `SpecificationError` on `collapsible: true` tables in multi-lane bands at compile time. `setBands([])` is valid on an empty sheet; calling `setBands` again replaces the layout.
 
 ```ts
 sheet.setBands([
@@ -142,7 +142,7 @@ sheet.setBands([
 
 - `string` (default `"corporate_navy"`): Built-in preset name (does not read disk; unknown preset throws `SpecificationError`).
 - `URL` (e.g. `pathToFileURL("theme.json")` or `new URL("./theme.json", import.meta.url)`): Reads JSON theme file via `node:fs` into `model.theme`. Scaffold or inspect the default schema via `f8 theme init` or `defaultTheme()`.
-- `Readonly<Record<string, unknown>>`: Inline theme object validated for hex colors (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, plus `"none"`/`"transparent"` on palette fills; `conditional_formats` requires strict hex on every tone fill, tone text, and scale stop and defaults to `corporate_navy` tokens when omitted), positive finite typography sizes and layout metrics (`> 0`, except `col_padding >= 0`, and `min_col_width <= max_col_width`), `{dec}`/`{sym}` templates, and default `decimals <= 14`.
+- `Readonly<Record<string, unknown>>`: Inline theme object validated for hex colors (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, plus `"none"`/`"transparent"` on palette fills; `conditional_formats` requires strict hex on every tone fill, tone text, and scale stop and defaults to `corporate_navy` tokens when omitted), valid `font_family` (non-empty/non-whitespace, no control characters, `<= 31` UTF-16 code units), finite Excel-safe typography sizes (`1.0..=409.0`) and layout metrics (`gutter_col_width`/`min_col_width`/`max_col_width` in `0.5..=255.0` with `min_col_width <= max_col_width`, `char_width_multiplier` in `0.1..=10.0`, `col_padding` in `0.0..=255.0`), `{dec}`/`{sym}` templates, and default `decimals <= 14`.
 
 ## 6. Conditional Formatting (`addConditionalFormat`, `cf`)
 
@@ -190,7 +190,7 @@ cf.colorScale(options?: {
 - Color-scale targets: `colorScale` requires numeric static types and allows `null` and error cells, which Excel ignores natively.
 - Multi-range packing: Non-contiguous target selections pack into sorted physical A1 rectangles skipping gutters, section headers, and intervening spanned `grid` descriptor columns while keeping one shared distribution for color scales.
 - Layer 2 presentation only: Conditional formatting never alters `CompiledModel`, `RecomputedModel`, or `TableAuditor` outputs.
-- `valuesOnly` caveat: Emitted workbooks preserve all conditional formatting XML under `valuesOnly: true`. Because `valuesOnly: true` writes runtime Excel errors as literal text strings (such as `"#DIV/0!"`), numeric `greater_than`, `greater_than_or_equal`, and `not_equal` rules can match frozen error strings in Excel even though live formula workbooks ignore error cells.
+- `valuesOnly` caveat: Emitted workbooks preserve all conditional formatting XML under `valuesOnly: true`. Because `valuesOnly: true` writes runtime Excel errors as literal text strings (`t="s"`, such as `"#DIV/0!"`) due to upstream `rust_xlsxwriter` lacking a static error-cell API, numeric `greater_than`, `greater_than_or_equal`, and `not_equal` rules can match frozen error strings in Excel even though live formula workbooks ignore error cells.
 
 ```ts
 table.addConditionalFormat({

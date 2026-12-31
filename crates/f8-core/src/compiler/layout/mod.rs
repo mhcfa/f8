@@ -429,6 +429,7 @@ impl LayoutPlanner {
         theme.validate()?;
         manifest.validate_print_with_theme(theme)?;
         validate_tables(tables)?;
+        manifest.validate_with_tables(tables)?;
         Self::plan_validated(manifest, tables, grid, theme, evaluated)
     }
 
@@ -1709,7 +1710,7 @@ fn measure_text_segments(
     });
     let indent_chars = usize::from(indent) * 2;
     let mut max_chars = 0;
-    let mut total_lines = 0;
+    let mut total_lines: usize = 0;
 
     for raw_segment in s.split('\n') {
         let segment = raw_segment.strip_suffix('\r').unwrap_or(raw_segment);
@@ -1727,7 +1728,7 @@ fn measure_text_segments(
                 (seg_chars as f64) * metrics.char_width_multiplier + metrics.col_padding;
             ((seg_width / metrics.max_col_width).ceil() as usize).max(1)
         };
-        total_lines += seg_lines;
+        total_lines = total_lines.saturating_add(seg_lines);
     }
 
     (max_chars, total_lines)
@@ -1810,4 +1811,29 @@ fn formatted_number_estimate(
         NumericRightEdge::OpenForTrailingPad | NumericRightEdge::Closed => 0,
     };
     display_width(&formatted.text) + trailing_pad
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_measure_text_segments_saturates_extreme_multiline_wrap() {
+        let metrics = MetricsConfig {
+            gutter_col_width: 2.0,
+            char_width_multiplier: 1.0,
+            col_padding: 0.0,
+            min_col_width: 1e-300,
+            max_col_width: 1e-300,
+        };
+        let (max_chars, total_lines) = measure_text_segments(
+            "line1\nline2\nline3",
+            AxisRole::Descriptor,
+            None,
+            0,
+            &metrics,
+        );
+        assert_eq!(max_chars, 5);
+        assert_eq!(total_lines, usize::MAX);
+    }
 }

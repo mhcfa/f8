@@ -6,6 +6,7 @@ pub mod manifest;
 pub mod print;
 pub mod table;
 pub mod theme;
+pub(crate) mod xlfn;
 
 use unicode_width::UnicodeWidthStr;
 
@@ -34,8 +35,11 @@ pub use table::{
     ValueLiteral, validate_tables,
 };
 pub use theme::{
-    BorderStyle, BordersConfig, ConditionalFormatThemeConfig, FormatDefaults, MetricsConfig,
-    NumberFormatsConfig, PaletteConfig, Theme, ThemeSpec, ToneStyle, TypographyConfig,
+    BorderStyle, BordersConfig, ConditionalFormatThemeConfig, FormatDefaults,
+    MAX_CHAR_WIDTH_MULTIPLIER, MAX_COL_PADDING, MAX_EXCEL_FONT_FAMILY_UTF16, MAX_THEME_COL_WIDTH,
+    MAX_THEME_FONT_SIZE, MIN_CHAR_WIDTH_MULTIPLIER, MIN_COL_PADDING, MIN_THEME_COL_WIDTH,
+    MIN_THEME_FONT_SIZE, MetricsConfig, NumberFormatsConfig, PaletteConfig, Theme, ThemeSpec,
+    ToneStyle, TypographyConfig,
 };
 
 /// Returns the Unicode display width of `s` in Excel character units (UAX #11),

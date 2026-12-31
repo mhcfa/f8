@@ -2515,3 +2515,361 @@ fn test_i128_u128_deserialization_for_value_literal_cell_input_and_row_spec() {
         assert!(RowSpec::deserialize(row_val).is_err());
     }
 }
+
+#[test]
+fn test_sheet_name_rejects_control_quotes_and_future_function_call_tokens() {
+    use f8_core::compiler::{Compiler, CompilerError, ErrorDiagnostic};
+
+    let make_table = || {
+        let mut t = TableSpec::new("T1", "Table 1");
+        t.columns.push(ColumnSpec::new("c1"));
+        t.rows.push(RowSpec::new("r1").with_cell("c1", 1.0));
+        t
+    };
+
+    let invalid_names = [
+        "Model\0A",
+        "Model\x01A",
+        "Model\nA",
+        "Model\rA",
+        "Model\tA",
+        "Model\x7FA",
+        "Model\u{0085}A",
+        "10\" Pipe",
+        "Tax BASE(2024)",
+        "Scenario FILTER(A)",
+        "Sheet STDEV.S(1)",
+        "aBASE(1)",
+        "foo_SORT(1)",
+        ".FILTER(A)",
+        "a.XLOOKUP(1)",
+        "RésuméBASE(1)",
+        "Tax PY(1)",
+    ];
+
+    for bad_name in invalid_names {
+        let manifest = ProjectManifest {
+            model_name: "SheetNameHardening".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: bad_name.to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("T1")]),
+            }],
+        };
+
+        let val_err = manifest.validate().unwrap_err();
+        assert!(
+            matches!(val_err, ModelError::InvalidSheetName { ref sheet, .. } if sheet == bad_name),
+            "expected validate() InvalidSheetName for {bad_name:?}, got {val_err:?}"
+        );
+
+        let compile_err = Compiler::compile(&manifest, &[make_table()]).unwrap_err();
+        assert!(
+            matches!(
+                compile_err,
+                CompilerError::Model(ModelError::InvalidSheetName { ref sheet, .. })
+                    if sheet == bad_name
+            ),
+            "expected Compiler::compile() InvalidSheetName for {bad_name:?}, got {compile_err:?}"
+        );
+        assert!(
+            matches!(
+                compile_err.diagnostic(),
+                ErrorDiagnostic::SpecificationError { table: None, .. }
+            ),
+            "expected SpecificationError(table: None) for {bad_name:?}"
+        );
+    }
+
+    // Valid parenthesized, mixed-case, and non-calling names pass Pass 1 validation
+    let valid_names = [
+        "Summary (Base)",
+        "Summary (BASE)",
+        "Summary (PY)",
+        "Tax Base(2024)",
+        "2024BASE(1)",
+        "A.BASE(1)",
+        "O'Brien (PY)",
+        "My _xlfn. Sheet",
+    ];
+    for good_name in valid_names {
+        let manifest = ProjectManifest {
+            model_name: "ValidSheetNames".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: good_name.to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("T1")]),
+            }],
+        };
+        manifest
+            .validate()
+            .unwrap_or_else(|e| panic!("expected valid sheet name {good_name:?}, got {e:?}"));
+        Compiler::compile(&manifest, &[make_table()])
+            .unwrap_or_else(|e| panic!("expected compile ok for {good_name:?}, got {e:?}"));
+    }
+}
+
+#[test]
+fn test_multi_lane_collapsible_rejected_across_all_pass1_entrypoints() {
+    use f8_core::compiler::ir::{self, IrError};
+    use f8_core::compiler::layout::{LayoutError, LayoutPlanner};
+    use f8_core::compiler::{Compiler, CompilerError, ErrorDiagnostic};
+    use f8_core::model::Theme;
+
+    let make_table = |id: &str, title: &str, collapsible: bool| {
+        let mut t = TableSpec::new(id, title).with_collapsible(collapsible);
+        t.columns.push(ColumnSpec::new("c1"));
+        t.rows.push(RowSpec::new("r1").with_cell("c1", 1.0));
+        t
+    };
+
+    // 1. 2-lane band where lane 1 has a 1-row untitled collapsible table fails across all 4 entrypoints
+    let tables_2lane = vec![
+        make_table("T_left", "Left", false),
+        make_table("T_right", "", true), // 1-row untitled table, still rejected
+        make_table("T_later", "Later", true),
+    ];
+    let manifest_2lane = ProjectManifest {
+        model_name: "MultiLaneCollapsible".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Dashboard".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: Default::default(),
+            print: None,
+            bands: vec![
+                BandSpec::new([LaneSpec::new(["T_left"]), LaneSpec::new(["T_right"])]),
+                BandSpec::new([LaneSpec::new(["T_later"])]),
+            ],
+        }],
+    };
+
+    // Entrypoint 1: manifest.validate_with_tables
+    let err_manifest = manifest_2lane
+        .validate_with_tables(&tables_2lane)
+        .unwrap_err();
+    assert!(matches!(
+        err_manifest,
+        ModelError::CollapsibleTableInMultiLaneBand {
+            ref sheet,
+            band_index: 0,
+            lane_index: 1,
+            ref table,
+        } if sheet == "Dashboard" && table.as_str() == "T_right"
+    ));
+
+    // Entrypoint 2: Compiler::compile (and SpecificationError { table: Some(...) })
+    let err_compile = Compiler::compile(&manifest_2lane, &tables_2lane).unwrap_err();
+    assert!(matches!(
+        err_compile,
+        CompilerError::Model(ModelError::CollapsibleTableInMultiLaneBand {
+            ref sheet,
+            band_index: 0,
+            lane_index: 1,
+            ref table,
+        }) if sheet == "Dashboard" && table.as_str() == "T_right"
+    ));
+    assert!(matches!(
+        err_compile.diagnostic(),
+        ErrorDiagnostic::SpecificationError { table: Some(ref t), .. } if t == "T_right"
+    ));
+
+    // Entrypoint 3: ir::expand_workbook
+    let err_expand = ir::expand_workbook(&manifest_2lane, &tables_2lane).unwrap_err();
+    assert!(matches!(
+        err_expand,
+        IrError::Model(ModelError::CollapsibleTableInMultiLaneBand {
+            ref sheet,
+            band_index: 0,
+            lane_index: 1,
+            ref table,
+        }) if sheet == "Dashboard" && table.as_str() == "T_right"
+    ));
+
+    // Entrypoint 4: LayoutPlanner::plan
+    let empty_grid = ir::CellGrid::new();
+    let theme = Theme::corporate_navy();
+    let err_layout =
+        LayoutPlanner::plan(&manifest_2lane, &tables_2lane, &empty_grid, &theme, None).unwrap_err();
+    assert!(matches!(
+        err_layout,
+        LayoutError::Model(ModelError::CollapsibleTableInMultiLaneBand {
+            ref sheet,
+            band_index: 0,
+            lane_index: 1,
+            ref table,
+        }) if sheet == "Dashboard" && table.as_str() == "T_right"
+    ));
+
+    // 2. Canonical ordering: multiple offending lanes/bands report the first offending coordinate
+    let tables_multi_offend = vec![
+        make_table("A1", "A1", false),
+        make_table("B1", "B1", true),
+        make_table("C1", "C1", true),
+        make_table("D1", "D1", true),
+    ];
+    let manifest_multi_offend = ProjectManifest {
+        model_name: "CanonicalOrder".to_string(),
+        theme: Default::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "S1".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout: Default::default(),
+                print: None,
+                bands: vec![BandSpec::new([
+                    LaneSpec::new(["A1"]),
+                    LaneSpec::new(["B1", "C1"]),
+                ])],
+            },
+            SheetSpec {
+                name: "S2".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout: Default::default(),
+                print: None,
+                bands: vec![BandSpec::new([
+                    LaneSpec::new(["D1"]),
+                    LaneSpec::new(["E1"]),
+                ])],
+            },
+        ],
+    };
+    let err_canon = manifest_multi_offend
+        .validate_with_tables(&tables_multi_offend)
+        .unwrap_err();
+    assert!(matches!(
+        err_canon,
+        ModelError::CollapsibleTableInMultiLaneBand {
+            ref sheet,
+            band_index: 0,
+            lane_index: 1,
+            ref table,
+        } if sheet == "S1" && table.as_str() == "B1"
+    ));
+
+    // 3. 8-lane band with collapsible tables fails in Pass 1 (before MaxGroupLevelExceeded in Pass 6b)
+    let tables_8lane: Vec<TableSpec> = (0..8)
+        .map(|i| make_table(&format!("L{i}"), &format!("Lane {i}"), true))
+        .collect();
+    let manifest_8lane = ProjectManifest {
+        model_name: "EightLanes".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Wide".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: Default::default(),
+            print: None,
+            bands: vec![BandSpec::new(
+                (0..8).map(|i| LaneSpec::new([format!("L{i}")])),
+            )],
+        }],
+    };
+    let err_8 = Compiler::compile(&manifest_8lane, &tables_8lane).unwrap_err();
+    assert!(matches!(
+        err_8,
+        CompilerError::Model(ModelError::CollapsibleTableInMultiLaneBand {
+            ref sheet,
+            band_index: 0,
+            lane_index: 0,
+            ref table,
+        }) if sheet == "Wide" && table.as_str() == "L0"
+    ));
+
+    // 4. Unknown table IDs are ignored by validate_with_tables so Pass 2/5 UnknownTable remains intact
+    let manifest_unknown = ProjectManifest {
+        model_name: "UnknownPreserved".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "S1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: Default::default(),
+            print: None,
+            bands: vec![BandSpec::new([
+                LaneSpec::new(["Known"]),
+                LaneSpec::new(["Missing"]),
+            ])],
+        }],
+    };
+    let known_table = make_table("Known", "Known", false);
+    assert!(
+        manifest_unknown
+            .validate_with_tables(std::slice::from_ref(&known_table))
+            .is_ok()
+    );
+    assert!(matches!(
+        ir::expand_workbook(&manifest_unknown, std::slice::from_ref(&known_table)).unwrap_err(),
+        IrError::UnknownTable { ref table, .. } if table.as_str() == "Missing"
+    ));
+
+    // 5. Duplicate TableIds do not mask a collapsible: true entry on direct validate_with_tables call
+    let dup_tables = vec![
+        make_table("Dup", "Dup", false),
+        make_table("Dup", "Dup", true),
+        make_table("Other", "Other", false),
+    ];
+    let manifest_dup = ProjectManifest {
+        model_name: "DupNonMask".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "S1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: Default::default(),
+            print: None,
+            bands: vec![BandSpec::new([
+                LaneSpec::new(["Dup"]),
+                LaneSpec::new(["Other"]),
+            ])],
+        }],
+    };
+    assert!(matches!(
+        manifest_dup.validate_with_tables(&dup_tables).unwrap_err(),
+        ModelError::CollapsibleTableInMultiLaneBand { ref table, .. } if table.as_str() == "Dup"
+    ));
+
+    // 6. Single-lane bands (1 table or vertically stacked tables) allow collapsible: true
+    let tables_single_lane = vec![
+        make_table("Top", "Top Table", true),
+        make_table("Bottom", "Bottom Table", true),
+    ];
+    let manifest_single_lane = ProjectManifest {
+        model_name: "SingleLaneCollapsible".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Model".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: Default::default(),
+            print: None,
+            bands: vec![BandSpec::new([LaneSpec::new(["Top", "Bottom"])])],
+        }],
+    };
+    assert!(
+        manifest_single_lane
+            .validate_with_tables(&tables_single_lane)
+            .is_ok()
+    );
+    assert!(Compiler::compile(&manifest_single_lane, &tables_single_lane).is_ok());
+}

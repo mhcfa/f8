@@ -432,6 +432,7 @@ pub fn expand_workbook(
 ) -> Result<(SymbolTable, CellGrid), IrError> {
     manifest.validate()?;
     crate::model::table::validate_tables(tables)?;
+    manifest.validate_with_tables(tables)?;
     expand_validated_workbook(manifest, tables)
 }
 

@@ -287,7 +287,7 @@ fn test_models_emit_in_memory() {
         );
     }
 
-    // Verify uncached formula emission (<f> present, <v> omitted for formulas)
+    // Verify uncached formula emission (<f> present, default <v>0</v> placeholder instead of evaluated Pass 4 result)
     let uncached_options = EmissionOptions {
         title: Some("Excel Parity Verification (Uncached)".to_string()),
         author: Some("f8 Parity Engine".to_string()),
@@ -331,8 +331,9 @@ fn test_models_emit_in_memory() {
         "Parity check formulas must grade error cases via ISERROR"
     );
     assert!(
-        !uncached_sheet_xml.contains("<f>ABS(-42.5)</f><v>42.5</v>"),
-        "Uncached mode must not write evaluated value into formula result tag"
+        !uncached_sheet_xml.contains("<f>ABS(-42.5)</f><v>42.5</v>")
+            && uncached_sheet_xml.contains("<f>ABS(-42.5)</f><v>0</v>"),
+        "Uncached mode must emit default <v>0</v> placeholder instead of evaluated Pass 4 result"
     );
 
     // Verify cached formula emission (<f> present with cached <v> tag)
@@ -760,8 +761,9 @@ fn test_export_xlsx_to_disk() {
         "Formulas must be emitted in parity export"
     );
     assert!(
-        !parity_sheet_xml.contains("<f>ABS(-42.5)</f><v>42.5</v>"),
-        "Uncached mode must not cache formula results"
+        !parity_sheet_xml.contains("<f>ABS(-42.5)</f><v>42.5</v>")
+            && parity_sheet_xml.contains("<f>ABS(-42.5)</f><v>0</v>"),
+        "Uncached mode must emit default <v>0</v> placeholder instead of cached Pass 4 result"
     );
 
     // 5. Export Public Trading Comparables Model

@@ -82,7 +82,7 @@ Cell methods (`value`, `num`, `formatted`, `inspectCell`, `precedentsOf`, `depen
 - Opt-in:
   - `UNREFERENCED_INPUT`: Non-null `measure` literal with zero downstream dependents; emitted only when `inputTables` is provided.
 
-- `EmissionOptions`: Optional object passed to `save` / `emitWorkbook`: `valuesOnly?: boolean` (default `false`, literals instead of formulas), `omitFormulaCache?: boolean` (default `false`, omit `<v>` tags), `strict?: boolean` (default `false`, throw `EmissionError` before workbook assembly if `hasErrors()` is `true`), `title?: string`, `author?: string` (default `"f8 Compiler"`).
+- `EmissionOptions`: Optional object passed to `save` / `emitWorkbook`: `valuesOnly?: boolean` (default `false`, literals instead of live formulas; frozen runtime Excel errors emit as literal text strings `t="s"` such as `"#DIV/0!"` because `rust_xlsxwriter` lacks a static error-cell API), `omitFormulaCache?: boolean` (default `false`, skip populating Pass 4 results, emitting `rust_xlsxwriter`'s default `<v>0</v>` placeholder so Excel recalculates on open; when `false`, evaluated results populate `<v>` except ambiguous string formula outputs such as `""`, `"42"`, `"TRUE"`, or `"#N/A"`, which emit `t="str"` with an empty `<v></v>` cache), `strict?: boolean` (default `false`, throw `EmissionError` before workbook assembly if `hasErrors()` is `true`), `title?: string`, `author?: string` (default `"f8 Compiler"`).
 
 ## 2. `TableAuditor` API and Exports
 

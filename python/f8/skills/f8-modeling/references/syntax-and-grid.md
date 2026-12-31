@@ -87,7 +87,7 @@ compiled = f8.compile(manifest: ManifestInput, tables: Sequence[TableInput]) -> 
   - `__f8_spec__() -> SheetSpecDict`: Serializes sheet (re-validates band partition if `add_table` followed `set_bands`).
 - `Table`:
   - `__f8_spec__() -> TableSpecDict`: Serializes table; `table.subtitles: list[str]` stores normalized subtitle lines.
-- Sheet options: `name` follows Excel sheet rules (`1..=31` UTF-16 code units, no `: \ / ? * [ ]`, no leading/trailing `'`, not `"History"`, case-insensitive unique; else `SpecificationError`). `tab_color` accepts `#RGB`/`#RRGGBB`/`#RRGGBBAA`; `freeze_panes=(row, col)` uses 0-indexed coordinates. For `layout`, `col_width`, `print`, `theme`, banners, and bands see `references/layout-and-styling.md`.
+- Sheet options: `name` follows Excel sheet rules (`1..=31` UTF-16 code units, no `: \ / ? * [ ]`, no control characters or `"`, no leading/trailing `'`, not `"History"`, no uppercase Excel future-function call tokens such as `BASE(` or `FILTER(`, case-insensitive unique; mixed-case and non-calling names such as `Summary (Base)` or `Summary (PY)` remain valid; else `SpecificationError`). `tab_color` accepts `#RGB`/`#RRGGBB`/`#RRGGBBAA`; `freeze_panes=(row, col)` uses 0-indexed coordinates. For `layout`, `col_width`, `print`, `theme`, banners, and bands see `references/layout-and-styling.md`.
 
 ## 3. Columns and Rows (`add_column`, `add_row`)
 

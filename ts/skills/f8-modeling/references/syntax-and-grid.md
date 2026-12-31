@@ -85,7 +85,7 @@ const compiled = compile(manifest: ProjectManifestInput, tables: readonly TableS
   - `toSpec() -> SheetSpecInput`: Serializes sheet (re-validates band partition if `addTable` followed `setBands`).
 - `Table`:
   - `toSpec() -> TableSpecInput`: Serializes table; `table.subtitles: readonly string[]` stores normalized subtitle lines.
-- Sheet options: `name` follows Excel sheet rules (`1..=31` UTF-16 code units, no `: \ / ? * [ ]`, no leading/trailing `'`, not `"History"`, case-insensitive unique; else `SpecificationError`). `tabColor` accepts `#RGB`/`#RRGGBB`/`#RRGGBBAA`; `freezePanes: { row, col }` uses 0-indexed integer coordinates. For `layout`, `colWidth`, `print`, `theme`, banners, and bands see `references/layout-and-styling.md`.
+- Sheet options: `name` follows Excel sheet rules (`1..=31` UTF-16 code units, no `: \ / ? * [ ]`, no control characters or `"`, no leading/trailing `'`, not `"History"`, no uppercase Excel future-function call tokens such as `BASE(` or `FILTER(`, case-insensitive unique; mixed-case and non-calling names such as `Summary (Base)` or `Summary (PY)` remain valid; else `SpecificationError`). `tabColor` accepts `#RGB`/`#RRGGBB`/`#RRGGBBAA`; `freezePanes: { row, col }` uses 0-indexed integer coordinates. For `layout`, `colWidth`, `print`, `theme`, banners, and bands see `references/layout-and-styling.md`.
 
 ## 3. Columns and Rows (`addColumn`, `addRow`)
 

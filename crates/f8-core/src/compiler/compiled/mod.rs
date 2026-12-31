@@ -92,6 +92,7 @@ impl CompiledModel {
         let buffer = WorkbookEmitter::emit_to_buffer(
             &self.manifest,
             &tables_vec,
+            &self.symbol_table,
             &self.grid,
             &self.layout_map,
             &self.lowered_map,

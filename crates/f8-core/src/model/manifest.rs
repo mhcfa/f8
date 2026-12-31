@@ -7,7 +7,9 @@ use super::print::{
     HeaderFooterSection, MAX_EXCEL_PAGE_BREAKS, PrintFitMode, SheetPrintSpec,
     compile_header_footer, validate_header_footer_spec,
 };
+use super::table::TableSpec;
 use super::theme::{Theme, ThemeSpec, is_valid_hex_color};
+use super::xlfn::contains_future_function_call_token;
 
 /// Maximum column count supported by OpenXML / Excel (columns 0..=16,383, i.e. A..XFD).
 pub const MAX_EXCEL_COLUMNS: u32 = 16_384;
@@ -46,6 +48,18 @@ fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
             reason: "sheet name must not start or end with a single quote",
         });
     }
+    if name.chars().any(char::is_control) {
+        return Err(ModelError::InvalidSheetName {
+            sheet: name.to_string(),
+            reason: "sheet name must not contain control characters",
+        });
+    }
+    if name.contains('"') {
+        return Err(ModelError::InvalidSheetName {
+            sheet: name.to_string(),
+            reason: "sheet name must not contain double quotes ('\"')",
+        });
+    }
     if name
         .chars()
         .any(|c| matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']'))
@@ -59,6 +73,12 @@ fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
         return Err(ModelError::InvalidSheetName {
             sheet: name.to_string(),
             reason: "sheet name 'History' is reserved by Excel",
+        });
+    }
+    if contains_future_function_call_token(name) {
+        return Err(ModelError::InvalidSheetName {
+            sheet: name.to_string(),
+            reason: "sheet name must not contain uppercase Excel future-function call tokens such as 'BASE(' or 'FILTER('",
         });
     }
     Ok(())
@@ -230,6 +250,43 @@ impl ProjectManifest {
                     count: page_break_count,
                     max: MAX_EXCEL_PAGE_BREAKS,
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates cross-entity manifest and table placement invariants.
+    ///
+    /// # Errors
+    /// Returns [`ModelError::CollapsibleTableInMultiLaneBand`] if any table with
+    /// `collapsible: true` is placed inside a band containing more than one lane.
+    pub fn validate_with_tables(&self, tables: &[TableSpec]) -> Result<(), ModelError> {
+        let collapsible_tables: IndexSet<&TableId> = tables
+            .iter()
+            .filter(|table| table.collapsible)
+            .map(|table| &table.id)
+            .collect();
+        if collapsible_tables.is_empty() {
+            return Ok(());
+        }
+
+        for sheet in &self.sheets {
+            for (band_index, band) in sheet.bands.iter().enumerate() {
+                if band.lanes.len() <= 1 {
+                    continue;
+                }
+                for (lane_index, lane) in band.lanes.iter().enumerate() {
+                    for table_id in &lane.tables {
+                        if collapsible_tables.contains(table_id) {
+                            return Err(ModelError::CollapsibleTableInMultiLaneBand {
+                                sheet: sheet.name.clone(),
+                                band_index,
+                                lane_index,
+                                table: table_id.clone(),
+                            });
+                        }
+                    }
+                }
             }
         }
         Ok(())
