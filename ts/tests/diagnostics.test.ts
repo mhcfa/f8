@@ -1156,4 +1156,92 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       }
     }
   })
+
+  it("fences backticks and normalizes newlines in CheckReport.toMarkdown and CompiledModel.toMarkdown", () => {
+    const model = new Model({ name: "BacktickAndNewline" })
+    const s1 = model.addSheet("P&L `24")
+    const t1 = s1.addTable("T1", "Backtick Table", {
+      subtitle:
+        "Intentionally very long subtitle to trigger SUBTITLE_OVERFLOW on a backtick sheet",
+    })
+    t1.addColumn("item", { role: "descriptor", header: "Item" })
+    t1.addColumn("c\r\n1", { role: "measure", header: "C1" })
+    t1.addColumn(" c2 ", { role: "measure", header: "C2" })
+    t1.addRow("rev\n1", {
+      cells: {
+        item: "Err",
+        "c\r\n1": new Cell({ expr: 'IF("`" = "`", 1 / 0, 0)' }),
+        " c2 ": 1,
+      },
+    })
+    t1.addRow("a``b", {
+      style: "total",
+      cells: { item: "Double", "c\r\n1": 2, " c2 ": 3 },
+    })
+
+    const s2 = model.addSheet("`24")
+    const t2 = s2.addTable("T2", "Edge Sheet", {
+      subtitle:
+        "Another intentionally very long subtitle to trigger SUBTITLE_OVERFLOW on edge backtick sheet",
+    })
+    t2.addColumn("v", { header: "V" })
+    t2.addRow(" rev ", { cells: { v: 1 } })
+
+    const compiled = model.compile()
+    try {
+      const report = compiled.check()
+      const rtItem = report.items.find((item) => item.code === "RUNTIME_ERROR")
+      expect(rtItem?.affectedTargets).toEqual(['T1["rev\n1", "c\r\n1"]'])
+
+      const reportLines = report.toMarkdown().trimEnd().split("\n")
+      expect(reportLines).toHaveLength(4)
+      expect(reportLines[2]).toContain('`T1["rev 1", "c 1"]`')
+      expect(reportLines[3]).toContain(
+        'next: ``model.toMarkdown("layout", { sheets: ["P&L `24", "`24"] })``'
+      )
+
+      const valuesMd = compiled.toMarkdown("values")
+      expect(valuesMd).toContain(
+        '- `T1["rev 1", "c 1"]` (``\'P&L `24\'!C6``): `#DIV/0!` (``=IF("`"="`",1/0,0)``)'
+      )
+
+      const indexMd = compiled.toMarkdown("index")
+      expect(indexMd).toContain("`c 1` (C1), `  c2  ` (C2)")
+      expect(indexMd).toContain("- **```a``b```**: Double (total)")
+      expect(indexMd).toContain("- `  rev  `")
+
+      const layoutMd = compiled.toMarkdown("layout")
+      expect(layoutMd).toContain(
+        "- [warning] `SUBTITLE_OVERFLOW` `T1` (sheet ``P&L `24``):"
+      )
+      expect(layoutMd).toContain(
+        "- [warning] `SUBTITLE_OVERFLOW` `T2` (sheet `` `24 ``):"
+      )
+    } finally {
+      compiled.dispose()
+    }
+
+    const synthetic = new CheckReport({
+      status: "warnings",
+      errorCount: 0,
+      rootErrorCount: 0,
+      warningCount: 3,
+      items: [
+        {
+          code: "PRINT_LOW_SCALE",
+          severity: "warning",
+          count: 3,
+          rootCount: null,
+          affectedTargets: ["Line1\r\nLine2", "`tick`", " rev "],
+          truncatedCount: 0,
+          nextAction: { kind: "layout", sheets: ["P&L `24"] },
+        },
+      ],
+    })
+    expect(synthetic.items[0]?.affectedTargets[0]).toBe("Line1\r\nLine2")
+    expect(synthetic.toMarkdown().trimEnd().split("\n")[2]).toBe(
+      "- [warning] `PRINT_LOW_SCALE` x3: `Line1 Line2`, `` `tick` ``, `  rev  ` | " +
+        'next: ``model.toMarkdown("layout", { sheets: ["P&L `24"] })``'
+    )
+  })
 })

@@ -927,3 +927,93 @@ def test_check_report_copy_deepcopy_and_pickle_protocols() -> None:
     for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
         restored = pickle.loads(pickle.dumps(report, protocol=protocol))
         _assert_report_clone(restored)
+
+
+def test_check_report_and_model_markdown_code_span_fencing_and_newlines() -> None:
+    model = Model("BacktickAndNewline")
+    s1 = model.add_sheet("P&L `24")
+    t1 = s1.add_table(
+        "T1",
+        "Backtick Table",
+        subtitle=(
+            "Intentionally very long subtitle to trigger SUBTITLE_OVERFLOW on a backtick sheet"
+        ),
+    )
+    t1.add_column("item", role="descriptor", header="Item")
+    t1.add_column("c\r\n1", role="measure", header="C1")
+    t1.add_column(" c2 ", role="measure", header="C2")
+    t1.add_row(
+        "rev\n1",
+        cells={
+            "item": "Err",
+            "c\r\n1": Cell(expr='IF("`" = "`", 1 / 0, 0)'),
+            " c2 ": 1.0,
+        },
+    )
+    t1.add_row("a``b", style="total", cells={"item": "Double", "c\r\n1": 2.0, " c2 ": 3.0})
+
+    s2 = model.add_sheet("`24")
+    t2 = s2.add_table(
+        "T2",
+        "Edge Sheet",
+        subtitle=(
+            "Another intentionally very long subtitle to trigger SUBTITLE_OVERFLOW "
+            "on edge backtick sheet"
+        ),
+    )
+    t2.add_column("v", header="V")
+    t2.add_row(" rev ", cells={"v": 1.0})
+
+    compiled = model.compile()
+    report = compiled.check()
+    rt_item = next(item for item in report.items if item["code"] == "RUNTIME_ERROR")
+    assert rt_item["affected_targets"] == ['T1["rev\n1", "c\r\n1"]']
+
+    report_md = report.to_markdown()
+    report_lines = report_md.splitlines()
+    assert len(report_lines) == 4
+    assert '`T1["rev 1", "c 1"]`' in report_lines[2]
+    assert 'next: ``model.to_markdown("layout", sheets=["P&L `24", "`24"])``' in report_lines[3]
+
+    values_md = compiled.to_markdown("values")
+    assert (
+        '- `T1["rev 1", "c 1"]` (``\'P&L `24\'!C6``): `#DIV/0!` (``=IF("`"="`",1/0,0)``)'
+        in values_md
+    )
+
+    index_md = compiled.to_markdown("index")
+    assert "`c 1` (C1), `  c2  ` (C2)" in index_md
+    assert "- **```a``b```**: Double (total)" in index_md
+    assert "- `  rev  `" in index_md
+
+    layout_md = compiled.to_markdown("layout")
+    assert "- [warning] `SUBTITLE_OVERFLOW` `T1` (sheet ``P&L `24``):" in layout_md
+    assert "- [warning] `SUBTITLE_OVERFLOW` `T2` (sheet `` `24 ``):" in layout_md
+
+    synthetic = CheckReport(
+        {
+            "status": "warnings",
+            "error_count": 0,
+            "root_error_count": 0,
+            "warning_count": 3,
+            "items": [
+                {
+                    "code": "PRINT_LOW_SCALE",
+                    "severity": "warning",
+                    "count": 3,
+                    "root_count": None,
+                    "affected_targets": ["Line1\r\nLine2", "`tick`", " rev "],
+                    "truncated_count": 0,
+                    "next_action": {
+                        "kind": "layout",
+                        "sheets": ["P&L `24"],
+                    },
+                }
+            ],
+        }
+    )
+    assert synthetic.items[0]["affected_targets"][0] == "Line1\r\nLine2"
+    assert synthetic.to_markdown().splitlines()[2] == (
+        "- [warning] `PRINT_LOW_SCALE` x3: `Line1 Line2`, `` `tick` ``, `  rev  ` | "
+        'next: ``model.to_markdown("layout", sheets=["P&L `24"])``'
+    )

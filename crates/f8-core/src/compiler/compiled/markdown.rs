@@ -10,8 +10,8 @@ use crate::compiler::compiled::diagnostics::{
 use crate::compiler::compiled::error::InspectionError;
 use crate::compiler::compiled::layout_metrics::{
     PlacedTable, PrintFitMetrics, SheetGeometry, WIDTH_EPS, build_sheet_geometry, col_width_at,
-    collect_wrap_counts, compute_sheet_print_metrics, normalize_inline_text, range_width,
-    subtitle_required_width,
+    collect_wrap_counts, compute_sheet_print_metrics, format_code_span, normalize_inline_text,
+    range_width, subtitle_required_width,
 };
 use crate::compiler::compiled::model::{ModelMarkdownDetail, ModelMarkdownOptions};
 use crate::compiler::ir::id::CellId;
@@ -154,7 +154,37 @@ fn format_table_structure(
 }
 
 fn escape_markdown_cell(text: &str) -> String {
-    normalize_inline_text(text).replace('|', r"\|")
+    let normalized = normalize_inline_text(text);
+    if !normalized.contains('|') {
+        return normalized;
+    }
+    let mut out = String::with_capacity(normalized.len() + 4);
+    let mut backslash_run = 0usize;
+    for ch in normalized.chars() {
+        match ch {
+            '\\' => {
+                backslash_run += 1;
+            }
+            '|' => {
+                for _ in 0..(backslash_run * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('|');
+                backslash_run = 0;
+            }
+            other => {
+                for _ in 0..backslash_run {
+                    out.push('\\');
+                }
+                backslash_run = 0;
+                out.push(other);
+            }
+        }
+    }
+    for _ in 0..backslash_run {
+        out.push('\\');
+    }
+    out
 }
 
 fn format_compact_gfm_row(cells: &[String]) -> String {
@@ -214,62 +244,58 @@ const fn semantic_style_tag(style: Option<SemanticStyle>) -> Option<&'static str
 }
 
 fn render_runtime_error_line(model: &CompiledModel, diag: &Diagnostic) -> String {
-    let coord_str = diag
-        .coordinate
-        .as_ref()
-        .map(|c| normalize_inline_text(&c.to_string()))
-        .unwrap_or_default();
-    let addr = diag
-        .physical_address
-        .as_deref()
-        .map(normalize_inline_text)
-        .unwrap_or_default();
-    let code = diag
-        .excel_error
-        .map_or("#ERROR!", crate::value::ExcelError::as_str);
+    let coord_span = format_code_span(
+        &diag
+            .coordinate
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+    );
+    let addr_span = format_code_span(diag.physical_address.as_deref().unwrap_or_default());
+    let code_span = format_code_span(
+        diag.excel_error
+            .map_or("#ERROR!", crate::value::ExcelError::as_str),
+    );
     let excel_formula = diag
         .coordinate
         .as_ref()
         .and_then(|c| model.lowered_map.get(c));
     match excel_formula {
         Some(formula) => {
-            let norm_formula = normalize_inline_text(formula);
-            format!("- `{coord_str}` (`{addr}`): `{code}` (`{norm_formula}`)")
+            let formula_span = format_code_span(formula);
+            format!("- {coord_span} ({addr_span}): {code_span} ({formula_span})")
         }
-        None => format!("- `{coord_str}` (`{addr}`): `{code}`"),
+        None => format!("- {coord_span} ({addr_span}): {code_span}"),
     }
 }
 
 fn render_diagnostic_line(diag: &Diagnostic) -> String {
     let severity = diag.severity.as_str();
-    let code = diag.code.as_str();
+    let code_span = format_code_span(diag.code.as_str());
     let msg = normalize_inline_text(&diag.message);
     if let Some(coord) = &diag.coordinate {
-        let coord_s = normalize_inline_text(&coord.to_string());
-        let addr = diag
-            .physical_address
-            .as_deref()
-            .map(normalize_inline_text)
-            .unwrap_or_default();
-        if addr.is_empty() {
-            format!("- [{severity}] `{code}` `{coord_s}`: {msg}")
+        let coord_span = format_code_span(&coord.to_string());
+        let addr_raw = diag.physical_address.as_deref().unwrap_or_default();
+        if addr_raw.is_empty() {
+            format!("- [{severity}] {code_span} {coord_span}: {msg}")
         } else {
-            format!("- [{severity}] `{code}` `{coord_s}` (`{addr}`): {msg}")
+            let addr_span = format_code_span(addr_raw);
+            format!("- [{severity}] {code_span} {coord_span} ({addr_span}): {msg}")
         }
     } else if let Some(table) = &diag.table {
-        let table_s = normalize_inline_text(table.as_str());
+        let table_span = format_code_span(table.as_str());
         match &diag.sheet {
             Some(sheet) => {
-                let sheet_s = normalize_inline_text(sheet.as_str());
-                format!("- [{severity}] `{code}` `{table_s}` (sheet `{sheet_s}`): {msg}")
+                let sheet_span = format_code_span(sheet.as_str());
+                format!("- [{severity}] {code_span} {table_span} (sheet {sheet_span}): {msg}")
             }
-            None => format!("- [{severity}] `{code}` `{table_s}`: {msg}"),
+            None => format!("- [{severity}] {code_span} {table_span}: {msg}"),
         }
     } else if let Some(sheet) = &diag.sheet {
-        let sheet_s = normalize_inline_text(sheet.as_str());
-        format!("- [{severity}] `{code}` sheet `{sheet_s}`: {msg}")
+        let sheet_span = format_code_span(sheet.as_str());
+        format!("- [{severity}] {code_span} sheet {sheet_span}: {msg}")
     } else {
-        format!("- [{severity}] `{code}`: {msg}")
+        format!("- [{severity}] {code_span}: {msg}")
     }
 }
 
@@ -277,10 +303,11 @@ fn render_table_heading(table: &TableSpec) -> String {
     let norm_title = normalize_inline_text(&table.title);
     let trimmed_title = norm_title.trim();
     let table_id = table.id.as_str();
+    let id_span = format_code_span(table_id);
     if !trimmed_title.is_empty() && trimmed_title.to_lowercase() != table_id.to_lowercase() {
-        format!("### `{table_id}` — {trimmed_title}")
+        format!("### {id_span} — {trimmed_title}")
     } else {
-        format!("### `{table_id}`")
+        format!("### {id_span}")
     }
 }
 
@@ -554,9 +581,15 @@ impl CompiledModel {
             match row {
                 RowSpec::Gutter => continue,
                 RowSpec::SectionHeader(section) => {
-                    let title = escape_markdown_cell(&section.title);
+                    let norm_title = normalize_inline_text(&section.title);
+                    let trimmed = norm_title.trim();
+                    let first_cell = if trimmed.is_empty() {
+                        String::new()
+                    } else {
+                        format!("**{}**", escape_markdown_cell(trimmed))
+                    };
                     let mut cells = Vec::with_capacity(render_cols.len());
-                    cells.push(format!("**{title}**"));
+                    cells.push(first_cell);
                     cells.resize(render_cols.len(), String::new());
                     lines.push(format_compact_gfm_row(&cells));
                 }
@@ -607,12 +640,17 @@ impl CompiledModel {
                                             trimmed_val.to_string()
                                         };
                                         let escaped = escape_markdown_cell(&label);
+                                        let pad = if *is_first_descriptor {
+                                            indent_pad.as_str()
+                                        } else {
+                                            ""
+                                        };
                                         if escaped.is_empty() {
                                             String::new()
                                         } else if is_bold_row {
-                                            format!("{indent_pad}**{escaped}**")
+                                            format!("{pad}**{escaped}**")
                                         } else {
-                                            format!("{indent_pad}{escaped}")
+                                            format!("{pad}{escaped}")
                                         }
                                     }
                                     AxisRole::Measure => {
@@ -664,6 +702,7 @@ impl CompiledModel {
             .iter()
             .map(|col| {
                 let norm_id = normalize_inline_text(col.id.as_str());
+                let id_span = format_code_span(col.id.as_str());
                 let header = flattened_column_header(col);
                 let distinct_header = (!header.is_empty()
                     && header.to_lowercase() != norm_id.to_lowercase())
@@ -673,10 +712,10 @@ impl CompiledModel {
                     AxisRole::Measure => false,
                 };
                 match (distinct_header, is_descriptor) {
-                    (Some(h), true) => format!("`{norm_id}` ({h}, descriptor)"),
-                    (Some(h), false) => format!("`{norm_id}` ({h})"),
-                    (None, true) => format!("`{norm_id}` (descriptor)"),
-                    (None, false) => format!("`{norm_id}`"),
+                    (Some(h), true) => format!("{id_span} ({h}, descriptor)"),
+                    (Some(h), false) => format!("{id_span} ({h})"),
+                    (None, true) => format!("{id_span} (descriptor)"),
+                    (None, false) => id_span,
                 }
             })
             .collect();
@@ -688,18 +727,24 @@ impl CompiledModel {
             match row {
                 RowSpec::Gutter => continue,
                 RowSpec::SectionHeader(section) => {
-                    in_section = true;
-                    let title = normalize_inline_text(&section.title);
-                    lines.push(format!("- **{}**", title.trim()));
+                    let norm_title = normalize_inline_text(&section.title);
+                    let trimmed = norm_title.trim();
+                    if trimmed.is_empty() {
+                        in_section = false;
+                    } else {
+                        in_section = true;
+                        lines.push(format!("- **{trimmed}**"));
+                    }
                 }
                 RowSpec::Data(row_spec) => {
                     let prefix = if in_section { "  - " } else { "- " };
                     let norm_row_id = normalize_inline_text(row_spec.id.as_str());
+                    let row_id_span = format_code_span(row_spec.id.as_str());
                     let is_summary = is_summary_style(row_spec.style);
                     let id_token = if is_summary {
-                        format!("**`{norm_row_id}`**")
+                        format!("**{row_id_span}**")
                     } else {
-                        format!("`{norm_row_id}`")
+                        row_id_span
                     };
 
                     let desc_labels: Vec<String> = descriptor_cols
@@ -972,9 +1017,9 @@ impl CompiledModel {
         );
         let col_runs = self.format_col_runs(sheet_layout, layout, table, p);
 
+        let table_id_span = format_code_span(table.id.as_str());
         let mut line = format!(
-            "`{}`{context} [{start_a1}:{end_a1}] {rows}r x {cols}c (w:{table_w}) | {structure_str} | cols: {col_runs}",
-            table.id
+            "{table_id_span}{context} [{start_a1}:{end_a1}] {rows}r x {cols}c (w:{table_w}) | {structure_str} | cols: {col_runs}"
         );
         if let Some(&wrap_count) = wrap_counts.get(&table.id)
             && wrap_count > 0

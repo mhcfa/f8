@@ -92,7 +92,7 @@ auditor = compiled.table("Operations")
   - `auditor[row, col] -> CellScalarValue`: Alias for `value(row, col)` (non-2-tuple or non-`str` raises `TypeError`).
   - `value(row, col) -> CellScalarValue` / `num(row, col) -> float` (`TypeError` if non-numeric).
   - `formatted(row, col, *, unit: str = "") -> str`: Formatted display string with optional `unit`.
-  - `row_values(row, cols: Sequence[str] | None = None) -> list[CellScalarValue]` / `row_nums(row, cols: Sequence[str] | None = None) -> list[float]`: Defaults to `measure_columns`.
+  - `row_values(row, cols: Sequence[str] | None = None) -> list[CellScalarValue]` / `row_nums(row, cols: Sequence[str] | None = None) -> list[float]`: Defaults to `measure_columns` (`TypeError` on bare `str`/`bytes`/`bytearray`/`memoryview`, non-`Sequence` containers, or non-`str` `cols` items).
   - `formula(row, col) -> str | None` (lowered Excel) / `expr(row, col) -> str | None` (`f8` source) / `address(row, col) -> str` (sheet-local A1) / `cell(row, col) -> TableCellInfo`.
 
 ### Table Markdown (`auditor.to_markdown`)
@@ -109,8 +109,8 @@ md: MarkdownTable = auditor.to_markdown(
 )
 ```
 
-- `view` (`TableViewMode`; invalid raises `ValueError`; `descriptor` columns always show indented labels falling back to `row_id`): `"values"` (`"—"` for empty), `"formulas"` (lowered Excel or literal), `"expr"` (`f8` source or literal), `"addresses"` (A1).
-- Subsetting & formatting: `cols` auto-prepends unlisted `descriptor` columns in declaration order (`KeyError` on unknown). `include_section_headers` defaults to `True` when `rows=None` and `False` when `rows` is passed (`True` with `rows` emits matching rows in declaration order with non-empty section headers). `show_ids=True` appends `[id]` when differing; `compact=True` disables column padding. Summary rows (`bold`/`subtotal`/`total`) are bolded; `TableAuditor` and `MarkdownTable` (`str` subclass) implement `_repr_markdown_()`.
+- `view` (`TableViewMode`; invalid raises `ValueError`; only the first rendered `descriptor` column applies row indentation, empty-cell `row_id` fallback, and `[row_id]` suffixing, while secondary `descriptor` columns render trimmed values or blank): `"values"` (`"—"` for empty), `"formulas"` (lowered Excel or literal), `"expr"` (`f8` source or literal), `"addresses"` (A1).
+- Subsetting & formatting: `rows`/`cols` reject bare `str`/`bytes`/`bytearray`/`memoryview`, non-`Sequence` containers, and non-`str` items with `TypeError` before key lookup (`KeyError` on unknown IDs); `cols` auto-prepends unlisted `descriptor` columns in declaration order. `include_section_headers` defaults to `True` when `rows=None` and `False` when `rows` is passed (`True` with `rows` preserves caller `rows` order and duplicates, emitting each row's owning section header on section transitions while omitting unmatched headers). `show_ids=True` appends `[id]` when normalized display text differs case-insensitively; `compact=True` disables column padding. Summary rows (`bold`/`subtotal`/`total`) are bolded; `TableAuditor` and `MarkdownTable` (`str` subclass) implement `_repr_markdown_()`.
 
 ### Dictionary Export (`auditor.to_dict`)
 

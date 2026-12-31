@@ -2,6 +2,7 @@
 //!
 //! Single source of truth consumed by both `diagnostics` and `markdown.rs` (`to_markdown("layout")`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
@@ -166,6 +167,58 @@ pub(crate) struct StackedColumnMisalignmentMetric<'a> {
 #[must_use]
 pub(crate) fn normalize_inline_text(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
+/// Formats `content` as a CommonMark 0.31.2 Section 6.1 inline code span.
+///
+/// Normalizes `\r\n`, `\r`, and `\n` to single ASCII spaces first, selects a backtick fence
+/// strictly longer than the longest internal backtick run, and applies symmetric single-space
+/// padding iff the normalized text starts/ends with `` ` `` or has paired leading and trailing
+/// ASCII spaces around non-space content.
+#[must_use]
+pub(crate) fn format_code_span(content: &str) -> String {
+    let normalized: Cow<'_, str> = if contains_line_break(content) {
+        Cow::Owned(normalize_inline_text(content))
+    } else {
+        Cow::Borrowed(content)
+    };
+
+    let mut max_run = 0usize;
+    let mut cur_run = 0usize;
+    for byte in normalized.bytes() {
+        if byte == b'`' {
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 0;
+        }
+    }
+
+    let fence_len = max_run + 1;
+    let needs_padding = normalized.starts_with('`')
+        || normalized.ends_with('`')
+        || (normalized.starts_with(' ')
+            && normalized.ends_with(' ')
+            && normalized.bytes().any(|b| b != b' '));
+
+    let extra = usize::from(needs_padding) * 2;
+    let mut out = String::with_capacity(fence_len * 2 + normalized.len() + extra);
+    for _ in 0..fence_len {
+        out.push('`');
+    }
+    if needs_padding {
+        out.push(' ');
+    }
+    out.push_str(&normalized);
+    if needs_padding {
+        out.push(' ');
+    }
+    for _ in 0..fence_len {
+        out.push('`');
+    }
+    out
 }
 
 #[must_use]
@@ -1100,5 +1153,25 @@ mod tests {
         assert_eq!(inflations[0].cell_id, CellId::new("T1", "long_txt", "m1"));
         assert!(inflations[0].non_text_floor_width > 8.0);
         assert!(inflations[0].required_width > inflations[0].non_text_floor_width);
+    }
+
+    #[test]
+    fn test_format_code_span_commonmark_rules() {
+        assert_eq!(format_code_span(""), "``");
+        assert_eq!(format_code_span(" "), "` `");
+        assert_eq!(format_code_span("  "), "`  `");
+        assert_eq!(format_code_span("a"), "`a`");
+        assert_eq!(format_code_span(" a"), "` a`");
+        assert_eq!(format_code_span("a "), "`a `");
+        assert_eq!(format_code_span(" a "), "`  a  `");
+        assert_eq!(format_code_span("`"), "`` ` ``");
+        assert_eq!(format_code_span("``"), "``` `` ```");
+        assert_eq!(format_code_span("`a`"), "`` `a` ``");
+        assert_eq!(format_code_span("a`b"), "``a`b``");
+        assert_eq!(format_code_span("a``b"), "```a``b```");
+        assert_eq!(format_code_span(" `a` "), "``  `a`  ``");
+        assert_eq!(format_code_span("a\r\nb"), "`a b`");
+        assert_eq!(format_code_span("\na\n"), "`  a  `");
+        assert_eq!(format_code_span("a\n\nb"), "`a  b`");
     }
 }

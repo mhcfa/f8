@@ -94,7 +94,7 @@ const auditor = compiled.table("Operations")
 - Lookups (throws `InspectionError` if absent):
   - `value(row, col): CellScalarValue` / `num(row, col): number` (`TypeError` if non-numeric).
   - `formatted(row, col, opts?: FormattedOptions): string`: Formatted display string with optional `opts?.unit`.
-  - `rowValues(row, cols?: readonly string[]): CellScalarValue[]` / `rowNums(row, cols?: readonly string[]): number[]`: Defaults to `measureColumns`.
+  - `rowValues(row, cols?: readonly string[]): CellScalarValue[]` / `rowNums(row, cols?: readonly string[]): number[]`: Defaults to `measureColumns` (`SpecificationError` on non-array, sparse, or non-string `cols` before row lookup).
   - `formula(row, col): string | null` (lowered Excel) / `expr(row, col): string | null` (`f8` source) / `address(row, col): string` (sheet-local A1) / `cell(row, col): TableCellInfo`.
 
 ### Table Markdown (`auditor.toMarkdown`)
@@ -112,8 +112,8 @@ const md = auditor.toMarkdown(options?: TableMarkdownOptions)
 const mdView = auditor.toMarkdown(view: TableViewMode, options?: Omit<TableMarkdownOptions, "view">)
 ```
 
-- `view` (`TableViewMode`; invalid throws `SpecificationError`; `descriptor` columns always show indented labels falling back to `rowId`): `"values"` (`"—"` for empty), `"formulas"` (lowered Excel or literal), `"expr"` (`f8` source or literal), `"addresses"` (A1).
-- Subsetting & formatting: `cols` auto-prepends unlisted `descriptor` columns in declaration order (`InspectionError` on unknown row/col). `includeSectionHeaders` defaults to `true` when `rows` is omitted and `false` when `rows` is passed (`true` with `rows` emits matching rows in declaration order with non-empty section headers). `showIds: true` appends `[id]` when differing; `compact: true` disables column padding. Summary rows (`bold`/`subtotal`/`total`) are bolded.
+- `view` (`TableViewMode`; invalid throws `SpecificationError`; only the first rendered `descriptor` column applies row indentation, empty-cell `rowId` fallback, and `[rowId]` suffixing, while secondary `descriptor` columns render trimmed values or blank): `"values"` (`"—"` for empty), `"formulas"` (lowered Excel or literal), `"expr"` (`f8` source or literal), `"addresses"` (A1).
+- Subsetting & formatting: `rows`/`cols` reject non-array, sparse, and non-string inputs with `SpecificationError` (`InspectionError` on unknown row/col); `cols` auto-prepends unlisted `descriptor` columns in declaration order. `includeSectionHeaders` defaults to `true` when `rows` is omitted and `false` when `rows` is passed (`true` with `rows` preserves caller `rows` order and duplicates, emitting each row's owning section header on section transitions while omitting unmatched headers). `showIds: true` appends `[id]` when normalized display text differs case-insensitively; `compact: true` disables column padding. Summary rows (`bold`/`subtotal`/`total`) are bolded.
 
 ### Object Export (`auditor.toDict`)
 

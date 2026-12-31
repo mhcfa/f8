@@ -1936,4 +1936,566 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
     }
     expect(Object.hasOwn(Object.prototype, "other")).toBe(false)
   })
+
+  it("multi-descriptor parity and column permutations across CompiledModel and TableAuditor", () => {
+    const model = new Model({ name: "MultiDescParity" })
+    const sheet = model.addSheet("Main")
+    const tbl = sheet.addTable("MultiDesc", "Multi Descriptor")
+    tbl.addColumn("item", { role: "descriptor", header: "Item" })
+    tbl.addColumn("unit", { role: "descriptor", header: "Unit" })
+    tbl.addColumn("val", {
+      role: "measure",
+      header: "Value",
+      format: "number",
+      decimals: 0,
+    })
+    tbl.addColumn("m\n1", {
+      role: "measure",
+      header: "m 1",
+      format: "number",
+      decimals: 0,
+    })
+
+    tbl.addRow("revenue", {
+      cells: {
+        item: new Cell({ value: "  Revenue  ", indent: 2 }),
+        unit: null,
+        val: 100,
+        "m\n1": 1,
+      },
+    })
+    tbl.addRow("ws_sec", {
+      cells: {
+        item: new Cell({ value: "  Revenue  ", indent: 2 }),
+        unit: "   ",
+        val: 110,
+        "m\n1": 2,
+      },
+    })
+    tbl.addRow("ws_nl_sec", {
+      cells: {
+        item: new Cell({ value: "Line", indent: 1 }),
+        unit: "  \n ",
+        val: 120,
+        "m\n1": 3,
+      },
+    })
+    tbl.addRow("cogs_row", {
+      cells: {
+        item: new Cell({ value: "COGS", indent: 1 }),
+        unit: "USD",
+        val: 40,
+        "m\n1": 4,
+      },
+    })
+    tbl.addRow("empty_prim", {
+      cells: {
+        item: new Cell({ value: null, indent: 2 }),
+        unit: null,
+        val: 5,
+        "m\n1": 5,
+      },
+    })
+    tbl.addRow("bold_empty", {
+      style: "total",
+      cells: {
+        item: new Cell({ value: null, indent: 1 }),
+        unit: null,
+        val: 10,
+        "m\n1": 6,
+      },
+    })
+    tbl.addRow("bold_both", {
+      style: "total",
+      cells: {
+        item: new Cell({ value: "Total", indent: 1 }),
+        unit: "$M",
+        val: 150,
+        "m\n1": 7,
+      },
+    })
+    tbl.addRow("rev\n1", {
+      cells: { item: "rev 1", unit: "EUR", val: 7, "m\n1": 8 },
+    })
+
+    const compiled = model.compile()
+    try {
+      const auditor = compiled.table("MultiDesc")
+      for (const showIds of [false, true]) {
+        const compiledLines = compiled
+          .toMarkdown("values", { showIds })
+          .split("\n")
+          .filter((line) => line.startsWith("|"))
+        const auditorCompact = auditor.toMarkdown("values", {
+          showIds,
+          compact: true,
+        })
+        expect(auditorCompact).toBe(`${compiledLines.join("\n")}\n`)
+      }
+
+      const expectedWithIds = [
+        "| Item | Unit | Value [val] | m 1 |",
+        "| :--- | :--- | ---: | ---: |",
+        "|     Revenue | | 100 | 1 |",
+        "|     Revenue [ws_sec] | | 110 | 2 |",
+        "|   Line [ws_nl_sec] | | 120 | 3 |",
+        "|   COGS [cogs_row] | USD | 40 | 4 |",
+        "|     empty_prim | | 5 | 5 |",
+        "|   **bold_empty** | | **10** | **6** |",
+        "|   **Total [bold_both]** | **$M** | **150** | **7** |",
+        "| rev 1 | EUR | 7 | 8 |",
+      ]
+      expect(
+        auditor.toMarkdown("values", { showIds: true, compact: true })
+      ).toBe(`${expectedWithIds.join("\n")}\n`)
+
+      const paddedIds = auditor.toMarkdown("values", {
+        showIds: true,
+        compact: false,
+      })
+      const paddedLines = paddedIds.trimEnd().split("\n")
+      expect(paddedIds).not.toContain("****")
+      expect(paddedIds).not.toContain("USD [cogs_row]")
+      expect(paddedIds).not.toContain("  USD")
+      expect(paddedIds).not.toContain("  **$M**")
+      expect(paddedLines[8]).toContain("**$M**")
+      expect(paddedIds).not.toContain("rev 1 [rev 1]")
+      expect(paddedLines[0]).not.toContain("m 1 [m 1]")
+
+      // cols: ["unit", "val"] keeps auto-prepended "item" first
+      const colsUnitVal = auditor
+        .toMarkdown("values", {
+          cols: ["unit", "val"],
+          showIds: true,
+          compact: true,
+        })
+        .trimEnd()
+        .split("\n")
+      expect(colsUnitVal[0]).toBe("| Item | Unit | Value [val] |")
+      expect(colsUnitVal[5]).toBe("|   COGS [cogs_row] | USD | 40 |")
+      expect(colsUnitVal[7]).toBe("|   **bold_empty** | | **10** |")
+
+      // cols: ["unit", "item", "val"] makes "unit" first rendered descriptor
+      const colsSwapped = auditor
+        .toMarkdown("values", {
+          cols: ["unit", "item", "val"],
+          showIds: true,
+          compact: true,
+        })
+        .trimEnd()
+        .split("\n")
+      expect(colsSwapped[0]).toBe("| Unit | Item | Value [val] |")
+      expect(colsSwapped[2]).toBe("|     revenue | Revenue | 100 |")
+      expect(colsSwapped[5]).toBe("|   USD [cogs_row] | COGS | 40 |")
+      expect(colsSwapped[7]).toBe("|   **bold_empty** | | **10** |")
+      expect(colsSwapped[8]).toBe(
+        "|   **$M [bold_both]** | **Total** | **150** |"
+      )
+
+      // cols: ["val", "item"] auto-prepends unlisted "unit" before "val"
+      const colsValItem = auditor
+        .toMarkdown("values", {
+          cols: ["val", "item"],
+          showIds: true,
+          compact: true,
+        })
+        .trimEnd()
+        .split("\n")
+      expect(colsValItem[0]).toBe("| Unit | Value [val] | Item |")
+      expect(colsValItem[5]).toBe("|   USD [cogs_row] | 40 | COGS |")
+    } finally {
+      compiled.dispose()
+    }
+
+    // Single-descriptor table with cols: ["val", "item"]
+    const oneDescModel = new Model({ name: "OneDescReordered" })
+    const oneTbl = oneDescModel
+      .addSheet("Main")
+      .addTable("T", "Single Descriptor")
+    oneTbl.addColumn("item", { role: "descriptor", header: "Item" })
+    oneTbl.addColumn("val", {
+      role: "measure",
+      header: "Val",
+      format: "number",
+      decimals: 0,
+    })
+    oneTbl.addRow("r1", {
+      cells: { item: new Cell({ value: "Sales", indent: 1 }), val: 10 },
+    })
+    oneTbl.addRow("r2", {
+      cells: { item: new Cell({ value: null, indent: 2 }), val: 20 },
+    })
+    const oneCompiled = oneDescModel.compile()
+    try {
+      const reordered = oneCompiled
+        .table("T")
+        .toMarkdown("values", {
+          cols: ["val", "item"],
+          showIds: true,
+          compact: true,
+        })
+        .trimEnd()
+        .split("\n")
+      expect(reordered).toEqual([
+        "| Val | Item |",
+        "| ---: | :--- |",
+        "| 10 |   Sales [r1] |",
+        "| 20 |     r2 |",
+      ])
+    } finally {
+      oneCompiled.dispose()
+    }
+  })
+
+  it("preserves caller rows order, duplicates, section transitions, and __proto__ safety", () => {
+    const model = new Model({ name: "SectionTransitions" })
+    const tbl = model.addSheet("Main").addTable("T", "Sections")
+    tbl.addColumn("item", { role: "descriptor", header: "Item" })
+    tbl.addColumn("val", {
+      role: "measure",
+      header: "Val",
+      format: "number",
+      decimals: 0,
+    })
+
+    tbl.addRow("intro", { cells: { item: "Intro", val: 1 } })
+    tbl.addSectionHeader("Revenue")
+    tbl.addRow("rev_a", { cells: { item: "Rev A", val: 10 } })
+    tbl.addRow("rev_b", { cells: { item: "Rev B", val: 20 } })
+    tbl.addSectionHeader("Unused")
+    tbl.addSectionHeader("Costs")
+    tbl.addRow("cogs", { cells: { item: "COGS", val: 5 } })
+    tbl.addRow("opex", { cells: { item: "OpEx", val: 6 } })
+    tbl.addSectionHeader("Costs")
+    tbl.addRow("other_cost", { cells: { item: "Other Cost", val: 7 } })
+    tbl.addRow("__proto__", { cells: { item: "Proto Row", val: 8 } })
+
+    const compiled = model.compile()
+    try {
+      const auditor = compiled.table("T")
+      for (const compact of [true, false]) {
+        const bodyLabels = (rows: readonly string[]): string[] => {
+          const lines = auditor
+            .toMarkdown({ rows, includeSectionHeaders: true, compact })
+            .trimEnd()
+            .split("\n")
+          expect(lines.length).toBeGreaterThanOrEqual(2)
+          return lines.slice(2).map((line) => (line.split("|")[1] ?? "").trim())
+        }
+
+        expect(bodyLabels(["cogs", "rev_a"])).toEqual([
+          "**Costs**",
+          "COGS",
+          "**Revenue**",
+          "Rev A",
+        ])
+        expect(bodyLabels(["rev_a", "cogs", "rev_b"])).toEqual([
+          "**Revenue**",
+          "Rev A",
+          "**Costs**",
+          "COGS",
+          "**Revenue**",
+          "Rev B",
+        ])
+        expect(bodyLabels(["rev_a", "rev_a"])).toEqual([
+          "**Revenue**",
+          "Rev A",
+          "Rev A",
+        ])
+        expect(bodyLabels(["cogs", "rev_a", "cogs"])).toEqual([
+          "**Costs**",
+          "COGS",
+          "**Revenue**",
+          "Rev A",
+          "**Costs**",
+          "COGS",
+        ])
+        expect(bodyLabels(["rev_a", "intro", "rev_b"])).toEqual([
+          "**Revenue**",
+          "Rev A",
+          "Intro",
+          "**Revenue**",
+          "Rev B",
+        ])
+        expect(bodyLabels(["cogs", "other_cost"])).toEqual([
+          "**Costs**",
+          "COGS",
+          "**Costs**",
+          "Other Cost",
+        ])
+        expect(bodyLabels(["__proto__", "rev_a", "__proto__"])).toEqual([
+          "**Costs**",
+          "Proto Row",
+          "**Revenue**",
+          "Rev A",
+          "**Costs**",
+          "Proto Row",
+        ])
+        expect(bodyLabels([])).toEqual([])
+      }
+    } finally {
+      compiled.dispose()
+    }
+  })
+
+  it("validates cols array arguments in rowValues and rowNums before row lookup", () => {
+    const model = new Model({ name: "ArrayValidation" })
+    const tbl = model.addSheet("Main").addTable("T", "ArrayVal")
+    tbl.addColumn("a", { header: "A" })
+    tbl.addColumn("b", { header: "B" })
+    tbl.addColumn("ab", { header: "AB" })
+    tbl.addRow("r", { cells: { a: 1, b: 2, ab: 3 } })
+    tbl.addRow("1", { cells: { a: 4, b: 5, ab: 6 } })
+    tbl.addRow("r1", { cells: { a: 7, b: 8, ab: 9 } })
+
+    const compiled = model.compile()
+    try {
+      const auditor = compiled.table("T")
+      const sparse: string[] = []
+      sparse[1] = "a"
+      const badCols: unknown[] = ["ab", null, 123, {}, [123], sparse]
+
+      for (const bad of badCols) {
+        const castBad = bad as readonly string[]
+        for (const fn of [
+          () => auditor.rowValues("r1", castBad),
+          () => auditor.rowValues("unknown_row", castBad),
+          () => auditor.rowNums("r1", castBad),
+          () => auditor.rowNums("unknown_row", castBad),
+        ]) {
+          try {
+            fn()
+            expect.unreachable("Expected SpecificationError")
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(SpecificationError)
+            expect(err).toBeInstanceOf(F8Error)
+          }
+        }
+      }
+
+      // Valid undefined / [] / arrays succeed; unknown IDs still throw InspectionError
+      expect(auditor.rowValues("r1", undefined)).toEqual([7, 8, 9])
+      expect(auditor.rowNums("r1", undefined)).toEqual([7, 8, 9])
+      expect(auditor.rowValues("r1", [])).toEqual([])
+      expect(auditor.rowNums("r1", [])).toEqual([])
+      expect(auditor.rowValues("r1", ["ab"])).toEqual([9])
+      expect(auditor.rowNums("r1", ["ab"])).toEqual([9])
+
+      expect(() => auditor.rowValues("unknown_row", [])).toThrow(
+        InspectionError
+      )
+      expect(() => auditor.rowNums("unknown_row", [])).toThrow(InspectionError)
+      expect(() => auditor.rowValues("r1", ["unknown_col"])).toThrow(
+        InspectionError
+      )
+      expect(() => auditor.rowNums("r1", ["unknown_col"])).toThrow(
+        InspectionError
+      )
+    } finally {
+      compiled.dispose()
+    }
+  })
+
+  it("escapes GFM backslash runs before pipes identically across CompiledModel and TableAuditor", () => {
+    const countUnescapedPipes = (line: string): number => {
+      let unescaped = 0
+      let backslashes = 0
+      for (const ch of line) {
+        if (ch === "\\") {
+          backslashes += 1
+        } else if (ch === "|") {
+          if (backslashes % 2 === 0) {
+            unescaped += 1
+          }
+          backslashes = 0
+        } else {
+          backslashes = 0
+        }
+      }
+      return unescaped
+    }
+
+    const model = new Model({ name: "GfmEscape" })
+    const tbl = model.addSheet("Main").addTable("Esc", "Escaping")
+    tbl.addColumn("item", { role: "descriptor", header: "A\\|B" })
+    tbl.addColumn("m1", { role: "measure", header: "C\\\\|D" })
+    tbl.addSectionHeader("Sec\\|One\\\\|Two")
+    tbl.addRow("r1", { cells: { item: "|", m1: "\\|" } })
+    tbl.addRow("r2", { cells: { item: "A | B", m1: "A\\|B" } })
+    tbl.addRow("r3", { cells: { item: "A\\\\|B", m1: "A\\|\\|B" } })
+    tbl.addRow("r4", { cells: { item: "A\\\n|B", m1: "A\r\nB" } })
+    tbl.addRow("r5", { cells: { item: "A\rB", m1: "A\\" } })
+    tbl.addRow("r6", {
+      cells: { item: "C:\\Users\\name", m1: 'T["a\\"b", "c"]' },
+    })
+    tbl.addRow("r7", {
+      cells: {
+        item: "Formula",
+        m1: new Cell({ expr: 'IF(TRUE, "A\\\\|B", "x")' }),
+      },
+    })
+
+    const compiled = model.compile()
+    try {
+      const auditor = compiled.table("Esc")
+      const compiledTable = `${compiled
+        .toMarkdown("values", { showIds: false })
+        .split("\n")
+        .filter((line) => line.startsWith("|"))
+        .join("\n")}\n`
+      const auditorCompact = auditor.toMarkdown("values", {
+        showIds: false,
+        compact: true,
+      })
+      expect(auditorCompact).toBe(compiledTable)
+
+      expect(auditorCompact.trimEnd().split("\n")).toEqual([
+        "| A\\\\\\|B | C\\\\\\\\\\|D |",
+        "| :--- | ---: |",
+        "| **Sec\\\\\\|One\\\\\\\\\\|Two** | |",
+        "| \\| | \\\\\\| |",
+        "| A \\| B | A\\\\\\|B |",
+        "| A\\\\\\\\\\|B | A\\\\\\|\\\\\\|B |",
+        "| A\\ \\|B | A B |",
+        "| A B | A\\ |",
+        '| C:\\Users\\name | T["a\\"b", "c"] |',
+        "| Formula | A\\\\\\|B |",
+      ])
+
+      for (const modeMd of [
+        auditorCompact,
+        auditor.toMarkdown("values", { showIds: false, compact: false }),
+        auditor.toMarkdown("expr", { showIds: false, compact: true }),
+        auditor.toMarkdown("formulas", { showIds: false, compact: true }),
+      ]) {
+        for (const line of modeMd.trimEnd().split("\n")) {
+          expect(countUnescapedPipes(line), `broken GFM row: ${line}`).toBe(3)
+        }
+      }
+
+      const exprLines = auditor
+        .toMarkdown("expr", { showIds: false, compact: true })
+        .trimEnd()
+        .split("\n")
+      expect(exprLines.at(-1)).toBe(
+        '| Formula | IF(TRUE, "A\\\\\\\\\\|B", "x") |'
+      )
+    } finally {
+      compiled.dispose()
+    }
+  })
+
+  it("handles empty and whitespace-padded section headers consistently across all renderers", () => {
+    const model = new Model({ name: "SectionHeaderParity" })
+    const sheet = model.addSheet("Main")
+
+    const multi = sheet.addTable("Multi", "Multi")
+    multi.addColumn("item", { role: "descriptor", header: "Item" })
+    multi.addColumn("m1", {
+      role: "measure",
+      header: "M1",
+      format: "number",
+      decimals: 0,
+    })
+    multi.addSectionHeader("Revenue")
+    multi.addRow("r1", { cells: { item: "Sales", m1: 10 } })
+    multi.addSectionHeader("")
+    multi.addRow("r_empty", { cells: { item: "Top1", m1: 20 } })
+    multi.addSectionHeader("   ")
+    multi.addRow("r_space", { cells: { item: "Top2", m1: 30 } })
+    multi.addSectionHeader("\t")
+    multi.addSectionHeader("  \r\n  ")
+    multi.addRow("r_ws", { cells: { item: "Top3", m1: 40 } })
+    multi.addSectionHeader(" Costs ")
+    multi.addRow("r_cost", { cells: { item: "COGS", m1: 50 } })
+    multi.addSectionHeader("A | B\nC")
+    multi.addSectionHeader("A\\|B")
+    multi.addRow("r_last", { cells: { item: "End", m1: 60 } })
+
+    const single = sheet.addTable("Single", "Single")
+    single.addColumn("m1", {
+      role: "measure",
+      header: "M1",
+      format: "number",
+      decimals: 0,
+    })
+    single.addSectionHeader("")
+    single.addSectionHeader("   ")
+    single.addSectionHeader("\t")
+    single.addSectionHeader("  \r\n  ")
+    single.addSectionHeader(" Costs ")
+    single.addRow("r1", { cells: { m1: 1 } })
+
+    const compiled = model.compile()
+    try {
+      for (const [tableId, cols] of [
+        ["Multi", undefined],
+        ["Single", ["m1"]],
+      ] as const) {
+        const compiledLines = compiled
+          .toMarkdown("values", { tables: [tableId], showIds: false })
+          .split("\n")
+          .filter((line) => line.startsWith("|"))
+        const auditor = compiled.table(tableId)
+        const compactMd = auditor.toMarkdown("values", {
+          ...(cols !== undefined ? { cols } : {}),
+          compact: true,
+        })
+        const paddedMd = auditor.toMarkdown("values", {
+          ...(cols !== undefined ? { cols } : {}),
+          compact: false,
+        })
+        expect(compactMd).toBe(`${compiledLines.join("\n")}\n`)
+        expect(compactMd).not.toContain("****")
+        expect(paddedMd).not.toContain("****")
+        expect(compactMd).not.toContain("** Costs **")
+        expect(paddedMd).not.toContain("** Costs **")
+      }
+
+      expect(
+        compiled
+          .table("Single")
+          .toMarkdown("values", { cols: ["m1"], compact: true })
+          .trimEnd()
+          .split("\n")
+      ).toEqual([
+        "| M1 |",
+        "| ---: |",
+        "| |",
+        "| |",
+        "| |",
+        "| |",
+        "| **Costs** |",
+        "| 1 |",
+      ])
+
+      expect(
+        compiled
+          .table("Single")
+          .toMarkdown("values", { cols: ["m1"], compact: false })
+          .trimEnd()
+          .split("\n")
+          .slice(2, 7)
+      ).toEqual(["| |", "| |", "| |", "| |", "| **Costs** |"])
+
+      const indexMd = compiled.toMarkdown("index", { tables: ["Multi"] })
+      expect(indexMd).not.toContain("****")
+      expect(indexMd).toContain(
+        [
+          "- **Revenue**",
+          "  - `r1`: Sales",
+          "- `r_empty`: Top1",
+          "- `r_space`: Top2",
+          "- `r_ws`: Top3",
+          "- **Costs**",
+          "  - `r_cost`: COGS",
+          "- **A | B C**",
+          "- **A\\|B**",
+          "  - `r_last`: End",
+        ].join("\n")
+      )
+    } finally {
+      compiled.dispose()
+    }
+  })
 })

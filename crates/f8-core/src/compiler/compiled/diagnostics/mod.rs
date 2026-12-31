@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compiler::compiled::CompiledModel;
 use crate::compiler::compiled::error::InspectionError;
+use crate::compiler::compiled::layout_metrics::format_code_span;
 use crate::compiler::eval::ValueLookup;
 use crate::compiler::ir::id::CellId;
 use crate::compiler::lowering::address::format_sheet_address;
@@ -382,7 +383,7 @@ impl CheckReport {
                 let mut target_text = item
                     .affected_targets
                     .iter()
-                    .map(|t| format!("`{t}`"))
+                    .map(|t| format_code_span(t))
                     .collect::<Vec<_>>()
                     .join(", ");
                 if item.truncated_count > 0 {
@@ -391,10 +392,12 @@ impl CheckReport {
                     }
                     target_text.push_str(&format!("(+{} more)", item.truncated_count));
                 }
-                let action_snippet = format_next_action(&item.next_action, syntax);
+                let code_span = format_code_span(item.code.as_str());
+                let action_snippet =
+                    format_code_span(&format_next_action(&item.next_action, syntax));
                 lines.push(format!(
-                    "- [{}] `{}` x{count_label}: {target_text} | next: `{action_snippet}`",
-                    item.severity, item.code
+                    "- [{}] {code_span} x{count_label}: {target_text} | next: {action_snippet}",
+                    item.severity
                 ));
             }
         }

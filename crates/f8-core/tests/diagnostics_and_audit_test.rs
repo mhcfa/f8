@@ -5499,3 +5499,143 @@ fn test_subtotal_double_count_mixed_sum_plus_and_nested_sum_positive_and_negativ
         );
     }
 }
+
+#[test]
+fn test_check_report_markdown_code_span_fencing_and_newline_targets() {
+    use f8_core::compiler::compiled::{CheckItem, CheckReport};
+
+    let mut t1 = TableSpec::new("T", "Backtick And Newline Table");
+    t1.subtitles = vec![
+        "This subtitle is intentionally very wide to trigger SUBTITLE_OVERFLOW on a backtick sheet"
+            .to_string(),
+    ];
+    t1.columns = vec![ColumnSpec::new("c\r\n1").with_header("Val")];
+    t1.rows = vec![
+        RowSpec::new("rev\n1")
+            .with_cell("c\r\n1", CellInput::formula(r#"IF("`" = "`", 1 / 0, 0)"#)),
+    ];
+
+    let mut t2 = TableSpec::new("T2", "Leading Backtick Table");
+    t2.subtitles = vec![
+        "Another intentionally very wide subtitle to trigger SUBTITLE_OVERFLOW on leading backtick sheet"
+            .to_string(),
+    ];
+    t2.columns = vec![ColumnSpec::new("v").with_header("V")];
+    t2.rows = vec![RowSpec::new("r1").with_cell("v", 1.0)];
+
+    let manifest = ProjectManifest {
+        model_name: "CheckMarkdownFencing".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "P&L `24".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("T")]),
+            },
+            SheetSpec {
+                name: "`24".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("T2")]),
+            },
+        ],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[t1, t2]).unwrap();
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+
+    let rt_item = report
+        .items
+        .iter()
+        .find(|i| i.code == DiagnosticCode::RuntimeError)
+        .unwrap();
+    // Raw affected_targets must keep unnormalized newline characters intact.
+    assert_eq!(rt_item.affected_targets, vec!["T[\"rev\n1\", \"c\r\n1\"]"]);
+
+    for syntax in [
+        ActionSyntax::Rust,
+        ActionSyntax::Python,
+        ActionSyntax::TypeScript,
+    ] {
+        let md = report.to_markdown(syntax);
+        let bullets: Vec<&str> = md.lines().filter(|l| l.starts_with("- [")).collect();
+        // Exactly 2 diagnostic items (RUNTIME_ERROR and SUBTITLE_OVERFLOW) and zero split lines.
+        assert_eq!(
+            bullets.len(),
+            2,
+            "expected 2 single-line bullets for {syntax:?}, got:\n{md}"
+        );
+        assert_eq!(
+            md.lines().count(),
+            4,
+            "newlines in targets must not split markdown lines ({syntax:?}):\n{md}"
+        );
+        assert!(
+            bullets[0].contains(r#"`T["rev 1", "c 1"]`"#),
+            "expected newline-normalized target code span ({syntax:?}): {}",
+            bullets[0]
+        );
+        // Layout next_action contains sheet names `P&L `24` and `` `24 `` -> double-backtick fence!
+        assert!(
+            bullets[1].contains("next: ``"),
+            "expected variable-length backtick fence on next_action ({syntax:?}): {}",
+            bullets[1]
+        );
+        assert!(
+            bullets[1].contains("P&L `24") && bullets[1].contains("`24"),
+            "expected sheet names in next_action ({syntax:?}): {}",
+            bullets[1]
+        );
+    }
+
+    // Synthetic CheckReport verifying newline normalization, paired spaces, and multi-backtick targets
+    let synthetic = CheckReport {
+        status: CheckStatus::Warnings,
+        error_count: 0,
+        root_error_count: 0,
+        warning_count: 4,
+        items: vec![CheckItem {
+            code: DiagnosticCode::PrintLowScale,
+            severity: DiagnosticSeverity::Warning,
+            count: 4,
+            root_count: None,
+            affected_targets: vec![
+                "Line1\r\nLine2".to_string(),
+                "`tick`".to_string(),
+                "a``b".to_string(),
+                " rev ".to_string(),
+            ],
+            truncated_count: 0,
+            next_action: NextAction::Layout {
+                sheets: vec![SheetId::from("P&L `24"), SheetId::from("`edge`")],
+            },
+        }],
+    };
+    assert_eq!(synthetic.items[0].affected_targets[0], "Line1\r\nLine2");
+
+    let py_md = synthetic.to_markdown(ActionSyntax::Python);
+    assert_eq!(py_md.lines().count(), 3);
+    assert_eq!(
+        py_md.lines().nth(2).unwrap(),
+        r#"- [warning] `PRINT_LOW_SCALE` x4: `Line1 Line2`, `` `tick` ``, ```a``b```, `  rev  ` | next: ``model.to_markdown("layout", sheets=["P&L `24", "`edge`"])``"#
+    );
+
+    let ts_md = synthetic.to_markdown(ActionSyntax::TypeScript);
+    assert_eq!(
+        ts_md.lines().nth(2).unwrap(),
+        r#"- [warning] `PRINT_LOW_SCALE` x4: `Line1 Line2`, `` `tick` ``, ```a``b```, `  rev  ` | next: ``model.toMarkdown("layout", { sheets: ["P&L `24", "`edge`"] })``"#
+    );
+
+    let rs_md = synthetic.to_markdown(ActionSyntax::Rust);
+    assert_eq!(
+        rs_md.lines().nth(2).unwrap(),
+        r#"- [warning] `PRINT_LOW_SCALE` x4: `Line1 Line2`, `` `tick` ``, ```a``b```, `  rev  ` | next: ``model.to_markdown(&ModelMarkdownOptions { detail: ModelMarkdownDetail::Layout, sheets: Some(vec![SheetId::from("P&L `24"), SheetId::from("`edge`")]), ..Default::default() })``"#
+    );
+}
