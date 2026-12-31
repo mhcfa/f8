@@ -7,7 +7,10 @@ use indexmap::IndexMap;
 
 use f8_core::compiler::eval::EvalError;
 use f8_core::compiler::ir::CellId;
-use f8_core::compiler::{Compiler, CompilerError, InspectionError, RecomputedModel};
+use f8_core::compiler::{
+    CheckOptions, CompiledModel, Compiler, CompilerError, DiagnosticCode, DiagnosticFilter,
+    DiagnosticSeverity, InspectionError, RecomputedModel, RuntimeErrorOrigin,
+};
 use f8_core::functions::error::FunctionError;
 use f8_core::functions::registry::FunctionRegistry;
 use f8_core::functions::traits::{
@@ -2354,4 +2357,517 @@ fn test_scenario_13_chaining_roundtrips_neg_zero_0d_format_special_coords_and_co
             handle.join().expect("worker thread joined");
         }
     });
+}
+
+#[derive(Debug)]
+struct ScaleFunction {
+    factor: f64,
+}
+
+static SCALE_PARAMS: [ParameterDef; 1] = [ParameterDef::required(
+    "x",
+    "Number to scale",
+    ParamKind::Scalar,
+    ParamType::Number,
+)];
+
+impl ExcelFunction for ScaleFunction {
+    fn name(&self) -> &'static str {
+        "SCALE_FN"
+    }
+
+    fn category(&self) -> FunctionCategory {
+        FunctionCategory::Math
+    }
+
+    fn parameters(&self) -> &'static [ParameterDef] {
+        &SCALE_PARAMS
+    }
+
+    fn return_type(&self) -> Option<ValueType> {
+        Some(ValueType::Number)
+    }
+
+    fn evaluate(
+        &self,
+        args: &[FunctionArg<'_>],
+        ctx: &dyn EvalContext,
+    ) -> Result<CellValue, FunctionError> {
+        let val = args[0].eval_scalar(self.name(), "x", 1, ctx)?;
+        match val.strict_number() {
+            Ok(n) => Ok(CellValue::number(n * self.factor)),
+            Err(e) => Ok(CellValue::Error(e)),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PickFlagFunction {
+    flag: bool,
+}
+
+static PICK_FLAG_PARAMS: [ParameterDef; 1] = [ParameterDef::required(
+    "x",
+    "Driver input",
+    ParamKind::Scalar,
+    ParamType::Number,
+)];
+
+impl ExcelFunction for PickFlagFunction {
+    fn name(&self) -> &'static str {
+        "PICK_FLAG"
+    }
+
+    fn category(&self) -> FunctionCategory {
+        FunctionCategory::Logical
+    }
+
+    fn parameters(&self) -> &'static [ParameterDef] {
+        &PICK_FLAG_PARAMS
+    }
+
+    fn return_type(&self) -> Option<ValueType> {
+        Some(ValueType::Boolean)
+    }
+
+    fn evaluate(
+        &self,
+        args: &[FunctionArg<'_>],
+        ctx: &dyn EvalContext,
+    ) -> Result<CellValue, FunctionError> {
+        let val = args[0].eval_scalar(self.name(), "x", 1, ctx)?;
+        match val.strict_number() {
+            Ok(_) => Ok(CellValue::Boolean(self.flag)),
+            Err(e) => Ok(CellValue::Error(e)),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct AltTripleFunction;
+
+static ALT_TRIPLE_PARAMS: [ParameterDef; 1] = [ParameterDef::required(
+    "x",
+    "Number to multiply by 10",
+    ParamKind::Scalar,
+    ParamType::Number,
+)];
+
+impl ExcelFunction for AltTripleFunction {
+    fn name(&self) -> &'static str {
+        "TRIPLE"
+    }
+
+    fn category(&self) -> FunctionCategory {
+        FunctionCategory::Math
+    }
+
+    fn parameters(&self) -> &'static [ParameterDef] {
+        &ALT_TRIPLE_PARAMS
+    }
+
+    fn return_type(&self) -> Option<ValueType> {
+        Some(ValueType::Number)
+    }
+
+    fn evaluate(
+        &self,
+        args: &[FunctionArg<'_>],
+        ctx: &dyn EvalContext,
+    ) -> Result<CellValue, FunctionError> {
+        let val = args[0].eval_scalar(self.name(), "x", 1, ctx)?;
+        match val.strict_number() {
+            Ok(n) => Ok(CellValue::number(n * 10.0)),
+            Err(e) => Ok(CellValue::Error(e)),
+        }
+    }
+}
+
+#[test]
+fn test_custom_registry_retention_default_recompute_chaining_and_snapshot_isolation() {
+    let manifest = manifest_single_sheet("S1", &["Fin"]);
+    let table = make_table(
+        "Fin",
+        vec![ColumnSpec::new("c1")],
+        vec![
+            RowSpec::new("rev").with_cell("c1", CellInput::number(100.0)),
+            RowSpec::new("tripled").with_expr(r#"TRIPLE(Fin["rev", @col])"#),
+            RowSpec::new("plus_ten").with_expr(r#"Fin["tripled", @col] + 10"#),
+        ],
+    );
+    let tables = vec![table];
+
+    let mut parity_reg = FunctionRegistry::standard();
+    parity_reg.register(Arc::new(TripleFunction));
+
+    // Compile with caller-owned registry, then mutate and drop the caller's registry
+    // to verify immutable snapshotting on CompiledModel.
+    let compiled = {
+        let mut caller_reg = FunctionRegistry::standard();
+        caller_reg.register(Arc::new(TripleFunction));
+        let model = Arc::new(
+            Compiler::compile_with_registry(&manifest, &tables, &caller_reg)
+                .expect("compile with custom registry"),
+        );
+        caller_reg.register(Arc::new(AltTripleFunction));
+        drop(caller_reg);
+        model
+    };
+
+    // Default CompiledModel::recompute uses the snapshotted compilation registry
+    let mut o1 = IndexMap::new();
+    o1.insert(CellId::new("Fin", "rev", "c1"), ValueLiteral::Number(40.0));
+    let r1 = compiled
+        .recompute(&o1)
+        .expect("default recompute retains custom registry");
+    assert_eq!(
+        r1.cell_value(
+            &TableId::from("Fin"),
+            &RowId::from("tripled"),
+            &ColId::from("c1")
+        )
+        .unwrap(),
+        CellValue::Number(120.0)
+    );
+    assert_eq!(
+        r1.cell_value(
+            &TableId::from("Fin"),
+            &RowId::from("plus_ten"),
+            &ColId::from("c1")
+        )
+        .unwrap(),
+        CellValue::Number(130.0)
+    );
+    assert_full_parity(&r1, &manifest, &tables, &o1, &parity_reg);
+
+    // Chained RecomputedModel::recompute also retains the snapshotted compilation registry
+    let mut o2 = IndexMap::new();
+    o2.insert(CellId::new("Fin", "rev", "c1"), ValueLiteral::Number(-15.0));
+    let r2 = r1
+        .recompute(&o2)
+        .expect("chained recompute retains custom registry");
+    assert_eq!(
+        r2.cell_value(
+            &TableId::from("Fin"),
+            &RowId::from("tripled"),
+            &ColId::from("c1")
+        )
+        .unwrap(),
+        CellValue::Number(-45.0)
+    );
+    assert_eq!(
+        r2.cell_value(
+            &TableId::from("Fin"),
+            &RowId::from("plus_ten"),
+            &ColId::from("c1")
+        )
+        .unwrap(),
+        CellValue::Number(-35.0)
+    );
+    assert_full_parity(&r2, &manifest, &tables, &o2, &parity_reg);
+
+    // Scenario 5: PartialEq, Debug, Clone, and Send + Sync bounds on CompiledModel & RecomputedModel
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<CompiledModel>();
+    assert_send_sync::<RecomputedModel>();
+    assert_send_sync::<FunctionRegistry>();
+
+    let compiled_second = Compiler::compile_with_registry(&manifest, &tables, &parity_reg)
+        .expect("second identical custom compile");
+    assert_eq!(*compiled, compiled_second);
+    assert!(!format!("{compiled:?}").is_empty());
+    assert!(!format!("{r2:?}").is_empty());
+    assert!(!format!("{parity_reg:?}").is_empty());
+    let cloned_model = (*compiled).clone();
+    assert_eq!(*compiled, cloned_model);
+
+    let std_table = make_table(
+        "Std",
+        vec![ColumnSpec::new("c1")],
+        vec![
+            RowSpec::new("a").with_cell("c1", CellInput::number(2.0)),
+            RowSpec::new("b").with_expr(r#"Std["a", @col] + 3"#),
+        ],
+    );
+    let std_manifest = manifest_single_sheet("S1", &["Std"]);
+    let std_1 = Compiler::compile(&std_manifest, std::slice::from_ref(&std_table))
+        .expect("standard compile 1");
+    let std_2 = Compiler::compile(&std_manifest, &[std_table]).expect("standard compile 2");
+    assert_eq!(std_1, std_2);
+    assert!(!format!("{std_1:?}").is_empty());
+}
+
+#[test]
+fn test_recompute_with_registry_override_persists_across_chains_and_diagnostics() {
+    let manifest = manifest_single_sheet("S1", &["T"]);
+    let table = make_table(
+        "T",
+        vec![ColumnSpec::new("c1")],
+        vec![
+            RowSpec::new("driver").with_cell("c1", CellInput::number(5.0)),
+            RowSpec::new("unrelated").with_cell("c1", CellInput::number(1.0)),
+            RowSpec::new("scaled").with_expr(r#"SCALE_FN(T["driver", @col])"#),
+            RowSpec::new("div0_src").with_expr("1 / 0"),
+            RowSpec::new("na_src").with_expr("NA()"),
+            RowSpec::new("gated").with_expr(
+                r#"IF(PICK_FLAG(T["driver", @col]), T["div0_src", @col], T["na_src", @col])"#,
+            ),
+            RowSpec::new("unrelated_out").with_expr(r#"T["unrelated", @col] + 1"#),
+        ],
+    );
+    let tables = vec![table];
+
+    let mut reg_a = FunctionRegistry::standard();
+    reg_a.register(Arc::new(ScaleFunction { factor: 2.0 }));
+    reg_a.register(Arc::new(PickFlagFunction { flag: true }));
+
+    let mut reg_b = FunctionRegistry::standard();
+    reg_b.register(Arc::new(ScaleFunction { factor: 10.0 }));
+    reg_b.register(Arc::new(PickFlagFunction { flag: false }));
+
+    let compiled = Arc::new(
+        Compiler::compile_with_registry(&manifest, &tables, &reg_a).expect("compile with reg_a"),
+    );
+
+    let div0_src = CellId::new("T", "div0_src", "c1");
+    let na_src = CellId::new("T", "na_src", "c1");
+    let gated = CellId::new("T", "gated", "c1");
+
+    // Base compiled uses reg_a
+    assert_eq!(
+        compiled
+            .cell_value(
+                &TableId::from("T"),
+                &RowId::from("scaled"),
+                &ColId::from("c1")
+            )
+            .unwrap(),
+        CellValue::Number(10.0)
+    );
+    let base_diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::RuntimeError]),
+            ..Default::default()
+        })
+        .unwrap();
+    let base_gated = base_diags
+        .iter()
+        .find(|d| d.coordinate.as_ref() == Some(&gated))
+        .unwrap();
+    assert_eq!(base_gated.origin, Some(RuntimeErrorOrigin::Propagated));
+    assert_eq!(base_gated.root_causes, vec![div0_src.clone()]);
+    let base_na = base_diags
+        .iter()
+        .find(|d| d.coordinate.as_ref() == Some(&na_src))
+        .unwrap();
+    assert_eq!(base_na.severity, DiagnosticSeverity::Warning);
+
+    // Override with reg_b, then mutate caller reg_b to confirm snapshot isolation
+    let mut o1 = IndexMap::new();
+    o1.insert(CellId::new("T", "driver", "c1"), ValueLiteral::Number(7.0));
+    let r1 = {
+        let mut reg_b_mut = reg_b.clone();
+        let view = compiled
+            .recompute_with_registry(&o1, &reg_b_mut)
+            .expect("recompute_with_registry reg_b");
+        reg_b_mut.register(Arc::new(ScaleFunction { factor: 999.0 }));
+        reg_b_mut.register(Arc::new(PickFlagFunction { flag: true }));
+        drop(reg_b_mut);
+        view
+    };
+
+    assert_eq!(
+        r1.cell_value(
+            &TableId::from("T"),
+            &RowId::from("scaled"),
+            &ColId::from("c1")
+        )
+        .unwrap(),
+        CellValue::Number(70.0)
+    );
+    assert_eq!(
+        r1.cell_value(
+            &TableId::from("T"),
+            &RowId::from("gated"),
+            &ColId::from("c1")
+        )
+        .unwrap(),
+        CellValue::Error(ExcelError::Na)
+    );
+    assert!(r1.has_errors());
+    let r1_diags = r1
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::RuntimeError]),
+            ..Default::default()
+        })
+        .unwrap();
+    let r1_gated = r1_diags
+        .iter()
+        .find(|d| d.coordinate.as_ref() == Some(&gated))
+        .unwrap();
+    assert_eq!(r1_gated.origin, Some(RuntimeErrorOrigin::Propagated));
+    assert_eq!(r1_gated.root_causes, vec![na_src.clone()]);
+    let r1_na = r1_diags
+        .iter()
+        .find(|d| d.coordinate.as_ref() == Some(&na_src))
+        .unwrap();
+    assert_eq!(r1_na.severity, DiagnosticSeverity::Error);
+    assert_eq!(r1_na.is_explicit_na, Some(true));
+    let r1_errors = r1.errors();
+    let r1_gated_err = r1_errors.iter().find(|e| e.coordinate == gated).unwrap();
+    assert_eq!(r1_gated_err.origin, RuntimeErrorOrigin::Propagated);
+    assert_eq!(r1_gated_err.root_causes, vec![na_src.clone()]);
+    let r1_check = r1.check(&CheckOptions::default()).unwrap();
+    assert_eq!(r1_check.error_count, 3);
+    assert_eq!(r1_check.root_error_count, 2);
+    assert_eq!(r1_check.warning_count, 0);
+
+    // Chained r1.recompute(&o2) keeps reg_b for evaluation and diagnostics
+    let mut o2 = IndexMap::new();
+    o2.insert(CellId::new("T", "driver", "c1"), ValueLiteral::Number(9.0));
+    let r2 = r1.recompute(&o2).expect("chained recompute persists reg_b");
+    assert_eq!(
+        r2.cell_value(
+            &TableId::from("T"),
+            &RowId::from("scaled"),
+            &ColId::from("c1")
+        )
+        .unwrap(),
+        CellValue::Number(90.0)
+    );
+    assert_full_parity(&r2, &manifest, &tables, &o2, &reg_b);
+    let r2_diags = r2
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::RuntimeError]),
+            ..Default::default()
+        })
+        .unwrap();
+    let r2_gated = r2_diags
+        .iter()
+        .find(|d| d.coordinate.as_ref() == Some(&gated))
+        .unwrap();
+    assert_eq!(r2_gated.origin, Some(RuntimeErrorOrigin::Propagated));
+    assert_eq!(r2_gated.root_causes, vec![na_src.clone()]);
+    assert!(r2.has_errors());
+    let r2_gated_err = r2
+        .errors()
+        .into_iter()
+        .find(|e| e.coordinate == gated)
+        .unwrap();
+    assert_eq!(r2_gated_err.origin, RuntimeErrorOrigin::Propagated);
+    assert_eq!(r2_gated_err.root_causes, vec![na_src.clone()]);
+    let r2_check = r2.check(&CheckOptions::default()).unwrap();
+    assert_eq!(r2_check.error_count, 3);
+    assert_eq!(r2_check.root_error_count, 2);
+    assert_eq!(r2_check.warning_count, 0);
+
+    // Base compiled model still uses reg_a
+    let base_r = compiled.recompute(&o2).expect("base still uses reg_a");
+    assert_eq!(
+        base_r
+            .cell_value(
+                &TableId::from("T"),
+                &RowId::from("scaled"),
+                &ColId::from("c1")
+            )
+            .unwrap(),
+        CellValue::Number(18.0)
+    );
+    assert_full_parity(&base_r, &manifest, &tables, &o2, &reg_a);
+
+    // Override custom-compiled model back to FunctionRegistry::standard_ref()
+    let mut o_unrelated = IndexMap::new();
+    o_unrelated.insert(
+        CellId::new("T", "unrelated", "c1"),
+        ValueLiteral::Number(99.0),
+    );
+    let r_std = compiled
+        .recompute_with_registry(&o_unrelated, FunctionRegistry::standard_ref())
+        .expect("recompute_with_registry(standard_ref) succeeds on unrelated override");
+    assert_eq!(
+        r_std
+            .cell_value(
+                &TableId::from("T"),
+                &RowId::from("unrelated_out"),
+                &ColId::from("c1")
+            )
+            .unwrap(),
+        CellValue::Number(100.0)
+    );
+
+    // Diagnostics on r_std run with standard_ref() (not reg_a), so PICK_FLAG is unknown -> gated is Root
+    let r_std_diags = r_std
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::RuntimeError]),
+            ..Default::default()
+        })
+        .unwrap();
+    let r_std_gated = r_std_diags
+        .iter()
+        .find(|d| d.coordinate.as_ref() == Some(&gated))
+        .unwrap();
+    assert_eq!(r_std_gated.origin, Some(RuntimeErrorOrigin::Root));
+    assert!(r_std_gated.root_causes.is_empty());
+    let r_std_errors = r_std.errors();
+    let r_std_gated_err = r_std_errors.iter().find(|e| e.coordinate == gated).unwrap();
+    assert_eq!(r_std_gated_err.origin, RuntimeErrorOrigin::Root);
+    assert!(r_std_gated_err.root_causes.is_empty());
+    assert!(r_std.has_errors());
+    let r_std_check = r_std.check(&CheckOptions::default()).unwrap();
+    assert_eq!(r_std_check.error_count, 2);
+    assert_eq!(r_std_check.root_error_count, 2);
+    assert_eq!(r_std_check.warning_count, 1);
+
+    // Chained recompute on r_std still handles standard formulas without falling back to reg_a
+    let mut o_unrelated_2 = IndexMap::new();
+    o_unrelated_2.insert(
+        CellId::new("T", "unrelated", "c1"),
+        ValueLiteral::Number(123.0),
+    );
+    let r_std_2 = r_std
+        .recompute(&o_unrelated_2)
+        .expect("chained recompute on r_std works for standard cells");
+    assert_eq!(
+        r_std_2
+            .cell_value(
+                &TableId::from("T"),
+                &RowId::from("unrelated_out"),
+                &ColId::from("c1")
+            )
+            .unwrap(),
+        CellValue::Number(124.0)
+    );
+
+    // Chained recompute on r_std stays on standard_ref() and fails with UnknownFunction on custom cell
+    let mut o_custom_dep = IndexMap::new();
+    o_custom_dep.insert(CellId::new("T", "driver", "c1"), ValueLiteral::Number(12.0));
+    let err = r_std
+        .recompute(&o_custom_dep)
+        .expect_err("r_std must not fall back to base reg_a");
+    assert!(matches!(
+        err,
+        CompilerError::Eval(EvalError::Function { ref source, .. })
+            if matches!(
+                **source,
+                FunctionError::UnknownFunction(ref name)
+                    if name == "SCALE_FN" || name == "PICK_FLAG"
+            )
+    ));
+
+    // Also verify overriding a custom RecomputedModel (r1) back to standard_ref() stays on standard_ref()
+    let r1_std = r1
+        .recompute_with_registry(&o_unrelated, FunctionRegistry::standard_ref())
+        .expect("r1 override to standard_ref succeeds on unrelated override");
+    let err_r1_std = r1_std
+        .recompute(&o_custom_dep)
+        .expect_err("r1_std must not fall back to reg_b or reg_a");
+    assert!(matches!(
+        err_r1_std,
+        CompilerError::Eval(EvalError::Function { ref source, .. })
+            if matches!(
+                **source,
+                FunctionError::UnknownFunction(ref name)
+                    if name == "SCALE_FN" || name == "PICK_FLAG"
+            )
+    ));
 }

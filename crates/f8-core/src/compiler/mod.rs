@@ -179,6 +179,7 @@ impl Compiler {
             evaluated,
             layout_map,
             lowered_map,
+            custom_registry: compiled::snapshot_registry(registry, None),
         })
     }
 

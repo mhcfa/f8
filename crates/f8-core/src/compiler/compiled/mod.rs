@@ -8,6 +8,7 @@ pub mod model;
 pub mod recompute;
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -38,6 +39,7 @@ use crate::compiler::layout::{
 };
 use crate::compiler::lowering::LoweredFormulaMap;
 use crate::compiler::lowering::address::format_sheet_address;
+use crate::functions::registry::FunctionRegistry;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle};
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 use crate::model::manifest::ProjectManifest;
@@ -48,7 +50,7 @@ use crate::model::theme::Theme;
 use crate::value::{CellValue, format_cell_value_with_unit};
 
 /// Unified compiled model consolidating all pass artifacts.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct CompiledModel {
     /// Declarative project manifest.
     pub manifest: ProjectManifest,
@@ -68,9 +70,45 @@ pub struct CompiledModel {
     pub layout_map: LayoutMap,
     /// Lowered concrete Excel formula strings.
     pub lowered_map: LoweredFormulaMap,
+    pub(crate) custom_registry: Option<Arc<FunctionRegistry>>,
+}
+
+impl PartialEq for CompiledModel {
+    fn eq(&self, other: &Self) -> bool {
+        self.manifest == other.manifest
+            && self.tables == other.tables
+            && self.theme == other.theme
+            && self.symbol_table == other.symbol_table
+            && self.grid == other.grid
+            && self.graph == other.graph
+            && self.evaluated == other.evaluated
+            && self.layout_map == other.layout_map
+            && self.lowered_map == other.lowered_map
+    }
+}
+
+pub(crate) fn snapshot_registry(
+    registry: &FunctionRegistry,
+    reusable: Option<&Arc<FunctionRegistry>>,
+) -> Option<Arc<FunctionRegistry>> {
+    if std::ptr::eq(registry, FunctionRegistry::standard_ref()) {
+        return None;
+    }
+    if let Some(existing) = reusable
+        && std::ptr::eq(registry, existing.as_ref())
+    {
+        return Some(Arc::clone(existing));
+    }
+    Some(Arc::new(registry.clone()))
 }
 
 impl CompiledModel {
+    pub(crate) fn registry(&self) -> &FunctionRegistry {
+        match self.custom_registry.as_deref() {
+            Some(reg) => reg,
+            None => FunctionRegistry::standard_ref(),
+        }
+    }
     /// Directly emits an OpenXML `.xlsx` workbook byte buffer from the compiled model.
     ///
     /// # Errors
@@ -109,7 +147,12 @@ impl CompiledModel {
     /// # Errors
     /// Returns [`InspectionError::TableNotFound`] if any table in `options.input_tables` does not exist.
     pub fn check(&self, options: &CheckOptions) -> Result<CheckReport, InspectionError> {
-        diagnostics::check_with(self, ValueLookup::Full(self.evaluated.values()), options)
+        diagnostics::check_with(
+            self,
+            ValueLookup::Full(self.evaluated.values()),
+            self.registry(),
+            options,
+        )
     }
 
     /// Queries structured diagnostic records across the model with optional filters.
@@ -122,13 +165,22 @@ impl CompiledModel {
         &self,
         filter: &DiagnosticFilter,
     ) -> Result<Vec<Diagnostic>, InspectionError> {
-        diagnostics::diagnostics_with(self, ValueLookup::Full(self.evaluated.values()), filter)
+        diagnostics::diagnostics_with(
+            self,
+            ValueLookup::Full(self.evaluated.values()),
+            self.registry(),
+            filter,
+        )
     }
 
     /// Fast-path check returning `true` iff any error-severity runtime error exists in the model.
     #[must_use]
     pub fn has_errors(&self) -> bool {
-        diagnostics::has_errors_with(self, ValueLookup::Full(self.evaluated.values()))
+        diagnostics::has_errors_with(
+            self,
+            ValueLookup::Full(self.evaluated.values()),
+            self.registry(),
+        )
     }
 
     /// Returns all non-null measure literal cells with zero downstream formula dependents
@@ -287,11 +339,11 @@ impl CompiledModel {
     /// breaking ties by canonical `sheet -> band -> lane -> table -> row -> column` position.
     #[must_use]
     pub fn errors(&self) -> Vec<CellError> {
-        self.errors_with(ValueLookup::Full(self.evaluated.values()))
-    }
-
-    pub(super) fn errors_with(&self, values: ValueLookup<'_>) -> Vec<CellError> {
-        diagnostics::errors_with(self, values)
+        diagnostics::errors_with(
+            self,
+            ValueLookup::Full(self.evaluated.values()),
+            self.registry(),
+        )
     }
 
     /// Returns the topologically evaluated runtime value for an individual cell.
