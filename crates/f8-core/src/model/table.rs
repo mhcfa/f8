@@ -8,7 +8,7 @@ use super::conditional_format::{ConditionalFormatSpec, validate_table_conditiona
 use super::error::ModelError;
 use super::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION, SemanticStyle, Shade};
 use super::id::{ColId, RowId, TableId};
-use crate::expr::parser::is_unsigned_sci_word;
+use super::is_unsigned_sci_word;
 
 /// Maximum UTF-16 code unit length allowed by Excel for emitted cell strings, titles, headers, and section headers.
 pub const MAX_EXCEL_CELL_STRING_UTF16: usize = 32_767;
@@ -419,7 +419,7 @@ pub enum ValueLiteral {
 impl fmt::Display for ValueLiteral {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Number(n) => write!(f, "{}", crate::value::normalize_zero(*n)),
+            Self::Number(n) => write!(f, "{}", super::normalize_zero(*n)),
             Self::String(s) => write!(f, "{s}"),
             Self::Boolean(b) => write!(f, "{b}"),
             Self::Null => write!(f, "null"),

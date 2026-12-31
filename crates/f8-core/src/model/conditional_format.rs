@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::error::ModelError;
 use super::id::{ColId, RowId, TableId};
+use super::normalize_zero;
 use super::table::{AxisRole, ColumnSpec, RowSpec, TableSpec};
-use crate::value::normalize_zero;
 
 /// Maximum UTF-16 code unit length allowed by Excel for a string literal inside a formula.
 pub const MAX_EXCEL_FORMULA_STRING_UTF16: usize = 255;

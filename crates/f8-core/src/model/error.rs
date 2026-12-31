@@ -244,6 +244,9 @@ pub enum ModelError {
     #[error("Theme format template for 'currency' must contain '{{sym}}' placeholder")]
     MissingCurrencySymbolPlaceholder,
 
+    #[error("Decimal precision ({decimals}) exceeds maximum supported precision ({max})")]
+    DecimalPrecisionOutOfBounds { decimals: u32, max: u32 },
+
     #[error(
         "Theme format for '{preset}' specifies precision ({decimals}) exceeding maximum supported precision ({max})"
     )]

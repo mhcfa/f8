@@ -47,6 +47,7 @@ use crate::model::table::{
     AxisRole, ColumnSpec, RowSpec, TableSpec, ValueLiteral, is_valid_table_id,
 };
 use crate::model::theme::Theme;
+use crate::value::format::resolve_effective_decimals;
 use crate::value::{CellValue, format_cell_value_with_unit};
 
 /// Unified compiled model consolidating all pass artifacts.
@@ -1451,7 +1452,7 @@ impl CompiledModel {
         unit: Option<&str>,
     ) -> String {
         let effective_decimals =
-            decimals.or_else(|| format.and_then(|f| self.theme.number_formats.default_decimals(f)));
+            resolve_effective_decimals(format, decimals, Some(&self.theme.number_formats.defaults));
         format_cell_value_with_unit(value, format, effective_decimals, currency, unit)
     }
 

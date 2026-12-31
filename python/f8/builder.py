@@ -9,9 +9,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
-from f8._core import CompiledModel
-from f8._core import compile as core_compile
 from f8.cf import validate_rule
+from f8.model import CompiledModel
+from f8.model import compile as model_compile
 from f8.types import (
     AxisRole,
     BandSpecDict,
@@ -1613,7 +1613,7 @@ class Model:
     def compile(self) -> CompiledModel:
         """Compiles, verifies, and evaluates the model into a `CompiledModel`."""
         manifest, tables = self.__f8_spec__()
-        return core_compile(manifest, tables)
+        return model_compile(manifest, tables)
 
 
 __all__ = [

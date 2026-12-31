@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import inspect
 import pickle
+from collections.abc import Callable
 from operator import methodcaller
 from typing import cast
 
@@ -964,16 +965,33 @@ def test_check_report_and_model_markdown_code_span_fencing_and_newlines() -> Non
     t2.add_column("v", header="V")
     t2.add_row(" rev ", cells={"v": 1.0})
 
+    for sheet_name, table_id in (("`tick`", "T3"), (" Pad ", "T4")):
+        wide_sheet = model.add_sheet(
+            sheet_name,
+            print=PrintSetup(paper_size="letter", orientation="portrait", fit="fit_width"),
+        )
+        wide_tbl = wide_sheet.add_table(table_id, table_id)
+        for c in range(1, 21):
+            wide_tbl.add_column(f"c{c}", header=f"Col{c}")
+        wide_tbl.add_row("r1", cells={f"c{c}": float(c) for c in range(1, 21)})
+
     compiled = model.compile()
     report = compiled.check()
     rt_item = next(item for item in report.items if item["code"] == "RUNTIME_ERROR")
     assert rt_item["affected_targets"] == ['T1["rev\n1", "c\r\n1"]']
 
+    print_item = next(item for item in report.items if item["code"] == "PRINT_LOW_SCALE")
+    assert print_item["affected_targets"] == ["`tick`", " Pad "]
+
     report_md = report.to_markdown()
     report_lines = report_md.splitlines()
-    assert len(report_lines) == 4
+    assert len(report_lines) == 5
     assert '`T1["rev 1", "c 1"]`' in report_lines[2]
-    assert 'next: ``model.to_markdown("layout", sheets=["P&L `24", "`24"])``' in report_lines[3]
+    assert report_lines[3] == (
+        "- [warning] `PRINT_LOW_SCALE` x2: `` `tick` ``, `  Pad  ` | "
+        'next: ``model.to_markdown("layout", sheets=["`tick`", " Pad "])``'
+    )
+    assert 'next: ``model.to_markdown("layout", sheets=["P&L `24", "`24"])``' in report_lines[4]
 
     values_md = compiled.to_markdown("values")
     assert (
@@ -990,30 +1008,9 @@ def test_check_report_and_model_markdown_code_span_fencing_and_newlines() -> Non
     assert "- [warning] `SUBTITLE_OVERFLOW` `T1` (sheet ``P&L `24``):" in layout_md
     assert "- [warning] `SUBTITLE_OVERFLOW` `T2` (sheet `` `24 ``):" in layout_md
 
-    synthetic = CheckReport(
-        {
-            "status": "warnings",
-            "error_count": 0,
-            "root_error_count": 0,
-            "warning_count": 3,
-            "items": [
-                {
-                    "code": "PRINT_LOW_SCALE",
-                    "severity": "warning",
-                    "count": 3,
-                    "root_count": None,
-                    "affected_targets": ["Line1\r\nLine2", "`tick`", " rev "],
-                    "truncated_count": 0,
-                    "next_action": {
-                        "kind": "layout",
-                        "sheets": ["P&L `24"],
-                    },
-                }
-            ],
-        }
-    )
-    assert synthetic.items[0]["affected_targets"][0] == "Line1\r\nLine2"
-    assert synthetic.to_markdown().splitlines()[2] == (
-        "- [warning] `PRINT_LOW_SCALE` x3: `Line1 Line2`, `` `tick` ``, `  rev  ` | "
-        'next: ``model.to_markdown("layout", sheets=["P&L `24"])``'
-    )
+    # CheckReport is factory-only: direct user construction fails with TypeError
+    report_ctor = cast(Callable[..., object], CheckReport)
+    with pytest.raises(TypeError, match="cannot be instantiated directly"):
+        report_ctor()
+    with pytest.raises(TypeError, match="cannot be instantiated directly"):
+        report_ctor(report.to_dict())

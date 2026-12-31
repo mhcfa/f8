@@ -12,7 +12,6 @@ import initWasm, {
   defaultTheme as wasmDefaultTheme,
   formatCellValue as wasmFormatCellValue,
   initSync as initWasmSync,
-  renderCheckReportMarkdown as wasmRenderCheckReportMarkdown,
   type InitInput,
   type InitOutput,
 } from "../wasm/f8_wasm.js"
@@ -176,15 +175,6 @@ export function formatCellValue(req: CellFormatRequest): string {
   }
   try {
     return wasmFormatCellValue(stringifyStrict(payload))
-  } catch (err: unknown) {
-    throw toF8Error(err)
-  }
-}
-
-export function renderCheckReportMarkdown(reportJson: string): string {
-  ensureInitSync()
-  try {
-    return wasmRenderCheckReportMarkdown(reportJson)
   } catch (err: unknown) {
     throw toF8Error(err)
   }

@@ -2,17 +2,14 @@
 
 from f8 import cf
 from f8._core import (
-    CompiledModel,
     CycleDetectedError,
     EmissionError,
     F8Error,
     FormulaParseError,
     InspectionError,
-    RecomputedModel,
     ReferenceResolutionError,
     SpecificationError,
     __version__,
-    compile,
     default_theme,
 )
 from f8.audit import CheckReport, MarkdownTable, TableAuditor, unbox_cell_value
@@ -31,6 +28,7 @@ from f8.builder import (
     Table,
     TableRef,
 )
+from f8.model import CompiledModel, ModelView, RecomputedModel, compile
 from f8.types import (
     AutoSheetLayoutSpecDict,
     AxisRole,
@@ -90,7 +88,6 @@ from f8.types import (
     ManifestInput,
     ModelMarkdownDetail,
     ModelSummary,
-    ModelView,
     NextAction,
     NumberCellValueDict,
     NumberScaleAnchorDict,

@@ -1,6 +1,6 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 
-import { CheckReport, TableAuditor } from "./audit.js"
+import { createCheckReport, TableAuditor, type CheckReport } from "./audit.js"
 import {
   EmissionError,
   F8Error,
@@ -167,6 +167,11 @@ interface RawCheckReport {
   readonly root_error_count: number
   readonly warning_count: number
   readonly items: readonly RawCheckItem[]
+}
+
+interface RawCheckResponse {
+  readonly report: RawCheckReport
+  readonly markdown: string
 }
 
 interface RawTableSummary {
@@ -453,14 +458,17 @@ function mapCheckItem(raw: RawCheckItem): CheckItem {
   }
 }
 
-function mapCheckReport(raw: RawCheckReport): CheckReport {
-  return new CheckReport({
-    status: raw.status,
-    errorCount: raw.error_count,
-    rootErrorCount: raw.root_error_count,
-    warningCount: raw.warning_count,
-    items: (raw.items ?? []).map(mapCheckItem),
-  })
+function mapCheckResponse(raw: RawCheckResponse): CheckReport {
+  return createCheckReport(
+    {
+      status: raw.report.status,
+      errorCount: raw.report.error_count,
+      rootErrorCount: raw.report.root_error_count,
+      warningCount: raw.report.warning_count,
+      items: (raw.report.items ?? []).map(mapCheckItem),
+    },
+    raw.markdown
+  )
 }
 
 function mapCellNeighborInspection(
@@ -1053,8 +1061,8 @@ export class RecomputedModel implements ModelView, Disposable {
     this.#ensureNotDisposed()
     try {
       const optionsJson = serializeCheckOptions(options)
-      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckReport
-      return mapCheckReport(raw)
+      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckResponse
+      return mapCheckResponse(raw)
     } catch (err) {
       throw toF8Error(err)
     }
@@ -1258,8 +1266,8 @@ export class CompiledModel implements ModelView, Disposable {
     this.#ensureNotDisposed()
     try {
       const optionsJson = serializeCheckOptions(options)
-      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckReport
-      return mapCheckReport(raw)
+      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckResponse
+      return mapCheckResponse(raw)
     } catch (err) {
       throw toF8Error(err)
     }

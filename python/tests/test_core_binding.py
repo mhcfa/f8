@@ -9,6 +9,7 @@ from typing import cast
 
 import f8
 import f8._core as core_module
+import f8.model as model_module
 import pytest
 from f8 import (
     BandSpecDict,
@@ -115,7 +116,8 @@ def test_scenario_1_in_memory_compilation_and_emission(
     sample_model: SampleModelFixture,
 ) -> None:
     manifest, tables = sample_model
-    assert f8.compile is core_compile
+    assert f8.compile is model_module.compile
+    assert f8.compile is not core_compile
     default_theme = f8.default_theme()
     assert default_theme["name"] == "corporate_navy"
     palette = default_theme["palette"]
@@ -601,7 +603,7 @@ def test_scenario_12_typeddict_contracts_and_schema_compatibility() -> None:
         ],
     }
 
-    compiled = core_compile(manifest, [table])
+    compiled = f8.compile(manifest, [table])
     assert isinstance(compiled, CompiledModel)
     summary = compiled.summary()
     assert summary["model_name"] == "TypedModel"
@@ -2741,9 +2743,9 @@ def test_pyerr_setattr_failure_propagates_without_swallowing(
 
 
 def test_pyo3_class_and_exception_module_metadata() -> None:
-    exported_types: tuple[type[object], ...] = (
-        CompiledModel,
-        RecomputedModel,
+    native_exported_types: tuple[type[object], ...] = (
+        core_module._CompiledModel,
+        core_module._RecomputedModel,
         F8Error,
         CycleDetectedError,
         ReferenceResolutionError,
@@ -2752,9 +2754,19 @@ def test_pyo3_class_and_exception_module_metadata() -> None:
         InspectionError,
         EmissionError,
     )
-    for cls in exported_types:
+    for cls in native_exported_types:
         assert cls.__module__ == "f8._core", f"{cls.__name__}.__module__ was {cls.__module__!r}"
         assert inspect.getmodule(cls) is core_module, (
+            f"inspect.getmodule({cls.__name__}) was {inspect.getmodule(cls)!r}"
+        )
+
+    python_wrapper_types: tuple[type[object], ...] = (
+        CompiledModel,
+        RecomputedModel,
+    )
+    for cls in python_wrapper_types:
+        assert cls.__module__ == "f8.model", f"{cls.__name__}.__module__ was {cls.__module__!r}"
+        assert inspect.getmodule(cls) is model_module, (
             f"inspect.getmodule({cls.__name__}) was {inspect.getmodule(cls)!r}"
         )
 
@@ -3326,32 +3338,6 @@ def test_strict_depythonize_rejects_non_bools_for_bool_fields(
 ) -> None:
     manifest, tables = sample_model
     compiled = core_compile(manifest, tables)
-    base_report = compiled.check().to_dict()
-    diag_report: dict[str, object] = {
-        **base_report,
-        "status": "errors",
-        "error_count": 1,
-        "root_error_count": 1,
-        "warning_count": 0,
-        "items": [
-            {
-                "code": "RUNTIME_ERROR",
-                "severity": "error",
-                "count": 1,
-                "root_count": 1,
-                "affected_targets": ['OPERATIONS["revenue", "2024E"]'],
-                "truncated_count": 0,
-                "next_action": {
-                    "kind": "diagnostics",
-                    "codes": ["RUNTIME_ERROR"],
-                    "severity": "error",
-                    "roots_only": True,
-                    "sheets": [],
-                    "tables": [],
-                },
-            }
-        ],
-    }
 
     t1: TableSpecDict = {
         "id": "T1",
@@ -3471,18 +3457,6 @@ def test_strict_depythonize_rejects_non_bools_for_bool_fields(
         with pytest.raises(SpecificationError):
             core_module.format_cell_value(cast(CellValueDict, cast(object, {"Boolean": bad})))
 
-        # render_check_report_markdown (next_action.roots_only)
-        items = cast(list[dict[str, object]], diag_report["items"])
-        next_action = cast(dict[str, object], items[0]["next_action"])
-        bad_report = {
-            **diag_report,
-            "items": [{**items[0], "next_action": {**next_action, "roots_only": bad}}],
-        }
-        with pytest.raises(SpecificationError):
-            core_module.render_check_report_markdown(
-                cast(f8.CheckReportDict, cast(object, bad_report))
-            )
-
 
 def test_strict_depythonize_rejects_bools_for_numeric_fields() -> None:
     t1: TableSpecDict = {
@@ -3495,31 +3469,6 @@ def test_strict_depythonize_rejects_bools_for_numeric_fields() -> None:
     base_manifest: ProjectManifestDict = {
         "model_name": "M",
         "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
-    }
-
-    base_report: dict[str, object] = {
-        "status": "errors",
-        "error_count": 1,
-        "root_error_count": 1,
-        "warning_count": 0,
-        "items": [
-            {
-                "code": "RUNTIME_ERROR",
-                "severity": "error",
-                "count": 1,
-                "root_count": 1,
-                "affected_targets": ['T1["r1", "c1"]'],
-                "truncated_count": 0,
-                "next_action": {
-                    "kind": "diagnostics",
-                    "codes": ["RUNTIME_ERROR"],
-                    "severity": "error",
-                    "roots_only": True,
-                    "sheets": [],
-                    "tables": [],
-                },
-            }
-        ],
     }
 
     for b in (True, False):
@@ -3629,20 +3578,6 @@ def test_strict_depythonize_rejects_bools_for_numeric_fields() -> None:
                     ),
                 ),
             )
-
-        # render_check_report_markdown integer fields
-        for top_field in ("error_count", "root_error_count", "warning_count"):
-            with pytest.raises(SpecificationError, match="boolean"):
-                core_module.render_check_report_markdown(
-                    cast(f8.CheckReportDict, cast(object, {**base_report, top_field: b}))
-                )
-        base_item = cast(list[dict[str, object]], base_report["items"])[0]
-        for item_field in ("count", "root_count", "truncated_count"):
-            bad_rep = {**base_report, "items": [{**base_item, item_field: b}]}
-            with pytest.raises(SpecificationError, match="boolean"):
-                core_module.render_check_report_markdown(
-                    cast(f8.CheckReportDict, cast(object, bad_rep))
-                )
 
         # Conditional format numeric thresholds and scale anchors
         cf_rules: tuple[object, ...] = (

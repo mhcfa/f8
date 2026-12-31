@@ -5,7 +5,7 @@ use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::error::CompilerError;
 use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CheckOptions, CheckReport, CompiledModel, DependencyTraceFormat, DependencyTraceOptions,
+    ActionSyntax, CheckOptions, CompiledModel, DependencyTraceFormat, DependencyTraceOptions,
     DiagnosticCode, DiagnosticFilter, DiagnosticSeverity, ModelMarkdownDetail,
     ModelMarkdownOptions, RecomputedModel, parse_coordinate_tokens,
 };
@@ -23,8 +23,8 @@ use crate::error::{
     map_pythonize_error,
 };
 
-/// Compiled, verified, and evaluated financial model ready for auditing and `.xlsx` emission.
-#[pyclass(name = "CompiledModel", module = "f8._core", frozen)]
+/// Native compiled, verified, and evaluated financial model handle ready for auditing and `.xlsx` emission.
+#[pyclass(name = "_CompiledModel", module = "f8._core", frozen)]
 pub struct PyCompiledModel {
     pub(crate) inner: Arc<CompiledModel>,
 }
@@ -37,8 +37,8 @@ impl PyCompiledModel {
     }
 }
 
-/// Immutable, value-only recomputed view over a compiled financial model.
-#[pyclass(name = "RecomputedModel", module = "f8._core", frozen)]
+/// Native immutable, value-only recomputed view handle over a compiled financial model.
+#[pyclass(name = "_RecomputedModel", module = "f8._core", frozen)]
 pub struct PyRecomputedModel {
     pub(crate) inner: RecomputedModel,
 }
@@ -461,13 +461,6 @@ fn parse_diagnostic_filter(
     })
 }
 
-fn wrap_check_report<'py>(py: Python<'py>, report: &CheckReport) -> PyResult<Bound<'py, PyAny>> {
-    let raw = pythonize::pythonize(py, report).map_err(|e| map_pythonize_error(py, e))?;
-    let audit_mod = py.import("f8.audit")?;
-    let report_cls = audit_mod.getattr("CheckReport")?;
-    report_cls.call1((raw,))
-}
-
 #[pymethods]
 impl PyCompiledModel {
     /// Emits and writes the compiled OpenXML (`.xlsx`) workbook to `path`.
@@ -561,18 +554,24 @@ impl PyCompiledModel {
         pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
     }
 
-    /// Runs the unified model health check and returns a bounded `CheckReport`.
+    /// Runs the unified model health check and returns `(CheckReportDict, markdown)`.
     #[pyo3(signature = (*, input_tables = None))]
     pub fn check<'py>(
         &self,
         py: Python<'py>,
         input_tables: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    ) -> PyResult<(Bound<'py, PyAny>, String)> {
         let opts = parse_check_options(py, input_tables)?;
-        let report = py
-            .allow_threads(|| self.inner.check(&opts))
+        let (report, markdown) = py
+            .allow_threads(|| {
+                self.inner.check(&opts).map(|report| {
+                    let markdown = report.to_markdown(ActionSyntax::Python);
+                    (report, markdown)
+                })
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
-        wrap_check_report(py, &report)
+        let raw = pythonize::pythonize(py, &report).map_err(|e| map_pythonize_error(py, e))?;
+        Ok((raw, markdown))
     }
 
     /// Queries structured model diagnostics with optional filtering.
@@ -772,15 +771,6 @@ impl PyCompiledModel {
         pythonize::pythonize(py, &inspection).map_err(|e| map_pythonize_error(py, e))
     }
 
-    /// Returns a high-level `TableAuditor` wrapper for inspecting and exporting `table`.
-    #[pyo3(signature = (table,))]
-    pub fn table<'py>(&self, py: Python<'py>, table: &str) -> PyResult<Bound<'py, PyAny>> {
-        let raw = self.inspect_table(py, table)?;
-        let audit_mod = py.import("f8.audit")?;
-        let auditor_cls = audit_mod.getattr("TableAuditor")?;
-        auditor_cls.call1((raw,))
-    }
-
     /// Returns the physical grid `SheetInspection` dictionary for `sheet`.
     #[pyo3(signature = (sheet,))]
     pub fn inspect_sheet<'py>(&self, py: Python<'py>, sheet: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -859,18 +849,24 @@ impl PyRecomputedModel {
         Ok(PyRecomputedModel::new(recomputed))
     }
 
-    /// Runs the unified model health check on this recomputed view and returns a `CheckReport`.
+    /// Runs the unified model health check on this recomputed view and returns `(CheckReportDict, markdown)`.
     #[pyo3(signature = (*, input_tables = None))]
     pub fn check<'py>(
         &self,
         py: Python<'py>,
         input_tables: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    ) -> PyResult<(Bound<'py, PyAny>, String)> {
         let opts = parse_check_options(py, input_tables)?;
-        let report = py
-            .allow_threads(|| self.inner.check(&opts))
+        let (report, markdown) = py
+            .allow_threads(|| {
+                self.inner.check(&opts).map(|report| {
+                    let markdown = report.to_markdown(ActionSyntax::Python);
+                    (report, markdown)
+                })
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
-        wrap_check_report(py, &report)
+        let raw = pythonize::pythonize(py, &report).map_err(|e| map_pythonize_error(py, e))?;
+        Ok((raw, markdown))
     }
 
     /// Queries structured model diagnostics on this recomputed view with optional filtering.

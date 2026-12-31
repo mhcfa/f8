@@ -391,6 +391,7 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::InvalidColWidthBounds { .. }
         | ModelError::MissingDecimalPlaceholder { .. }
         | ModelError::MissingCurrencySymbolPlaceholder
+        | ModelError::DecimalPrecisionOutOfBounds { .. }
         | ModelError::ThemePrecisionOutOfBounds { .. }
         | ModelError::InvalidFirstBandPageBreak { .. }
         | ModelError::PageBreakWithoutPrint { .. }

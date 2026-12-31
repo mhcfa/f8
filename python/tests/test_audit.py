@@ -1366,9 +1366,10 @@ def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals()
     # Boundary precision 14 succeeds
     assert core.format_cell_value({"Number": 1.0}, "number", decimals=14) == "1.00000000000000"
 
-    # Explicit decimals > 14 fail fast with SpecificationError
-    with pytest.raises(SpecificationError, match="maximum supported precision"):
+    # Explicit decimals > 14 fail fast with SpecificationError (table=None)
+    with pytest.raises(SpecificationError, match="maximum supported precision") as explicit_exc:
         core.format_cell_value({"Number": 1.0}, "number", decimals=15)
+    assert explicit_exc.value.table is None
     with pytest.raises(SpecificationError, match="maximum supported precision"):
         core.format_cell_value({"Number": 1.0}, None, decimals=100)
 
@@ -1382,7 +1383,7 @@ def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals()
     with pytest.raises(SpecificationError, match="boolean"):
         core.format_cell_value(cast(CellValueDict, cast(object, {"Number": False})))
 
-    # Out-of-bounds format_defaults fail fast with SpecificationError
+    # Out-of-bounds format_defaults fail fast with SpecificationError (table=None)
     bad_defaults: FormatDefaults = {
         "currency_decimals": 15,
         "number_decimals": 0,
@@ -1390,12 +1391,13 @@ def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals()
         "multiple_decimals": 1,
         "basis_points_decimals": 0,
     }
-    with pytest.raises(SpecificationError, match="maximum supported precision"):
+    with pytest.raises(SpecificationError, match="maximum supported precision") as defaults_exc:
         core.format_cell_value(
             {"Number": 1.0},
             "currency",
             format_defaults=bad_defaults,
         )
+    assert defaults_exc.value.table is None
 
 
 def test_basis_points_formats_unscaled() -> None:

@@ -1698,17 +1698,31 @@ describe("CompiledModel runtime error audit & workbook Markdown", () => {
       "$1.00000000000000M"
     )
 
-    // Explicit cell decimals > 14 reject with SpecificationError
+    // Explicit cell decimals > 14 reject with SpecificationError (table = null)
     const badCellAuditor = new TableAuditor(makeSynthetic(15, 0))
-    expect(() => badCellAuditor.formatted("r1", "c1", { unit: "M" })).toThrow(
-      SpecificationError
-    )
+    try {
+      badCellAuditor.formatted("r1", "c1", { unit: "M" })
+      expect.unreachable("Expected SpecificationError for decimals=15")
+    } catch (err: unknown) {
+      expect(err).toBeInstanceOf(SpecificationError)
+      if (err instanceof SpecificationError) {
+        expect(err.table).toBeNull()
+        expect(err.message).toContain("maximum supported precision")
+      }
+    }
 
-    // Out-of-bounds formatDefaults reject with SpecificationError
+    // Out-of-bounds formatDefaults reject with SpecificationError (table = null)
     const badDefaultsAuditor = new TableAuditor(makeSynthetic(null, 15))
-    expect(() =>
+    try {
       badDefaultsAuditor.formatted("r1", "c1", { unit: "M" })
-    ).toThrow(SpecificationError)
+      expect.unreachable("Expected SpecificationError for currencyDecimals=15")
+    } catch (err: unknown) {
+      expect(err).toBeInstanceOf(SpecificationError)
+      if (err instanceof SpecificationError) {
+        expect(err.table).toBeNull()
+        expect(err.message).toContain("maximum supported precision")
+      }
+    }
   })
 
   it("formats basis_points unscaled to match Excel number masks", () => {

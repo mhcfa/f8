@@ -111,7 +111,7 @@ impl EmissionOptions {
 
 /// OpenXML workbook assembly engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct WorkbookEmitter;
+pub(crate) struct WorkbookEmitter;
 
 impl WorkbookEmitter {
     /// Compiles a model into an in-memory `.xlsx` OpenXML byte buffer.
@@ -120,7 +120,7 @@ impl WorkbookEmitter {
     /// Returns [`EmissionError`] if any worksheet, table, or cell coordinate is missing
     /// from the spatial layout, or if an OpenXML format or packaging error occurs.
     #[allow(clippy::too_many_arguments, reason = "explicit pass outputs")]
-    pub fn emit_to_buffer(
+    pub(crate) fn emit_to_buffer(
         manifest: &ProjectManifest,
         tables: &[TableSpec],
         symbol_table: &SymbolTable,
@@ -1186,4 +1186,447 @@ fn is_ambiguous_xlsx_formula_text(s: &str) -> bool {
                 | "#VALUE!"
                 | "#GETTING_DATA"
         )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+    use crate::compiler::ir::expand_workbook;
+    use crate::compiler::layout::LayoutPlanner;
+    use crate::compiler::{Compiler, ir};
+    use crate::model::id::TableId;
+    use crate::model::manifest::SheetSpec;
+    use crate::model::table::CellInput;
+
+    fn read_zip_entry(buffer: &[u8], name: &str) -> String {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(buffer)).unwrap();
+        let mut file = archive
+            .by_name(name)
+            .unwrap_or_else(|_| panic!("Failed to find zip entry: {name}"));
+        let mut content = String::new();
+        file.read_to_string(&mut content).unwrap();
+        content
+    }
+
+    fn populate_table_cells(table: &mut TableSpec) {
+        for row in &mut table.rows {
+            if let RowSpec::Data(d) = row {
+                for col in &table.columns {
+                    if let ColumnSpec::Data(c) = col
+                        && !d.cells.contains_key(&c.id)
+                    {
+                        if c.role.is_descriptor() {
+                            d.cells
+                                .insert(c.id.clone(), CellInput::string(d.id.as_str()));
+                        } else {
+                            d.cells.insert(c.id.clone(), CellInput::number(100.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_missing_coordinate_or_entity_diagnostics() {
+        let mut table = TableSpec::new("DiagTable", "Diagnostics");
+        table.columns.push(ColumnSpec::new("c1"));
+        table.rows.push(RowSpec::new("r1"));
+        populate_table_cells(&mut table);
+
+        let manifest = ProjectManifest {
+            model_name: "DiagModel".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: "ModelSheet".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("DiagTable")]),
+            }],
+        };
+
+        let theme = Theme::corporate_navy();
+        let (sym, grid) = expand_workbook(&manifest, std::slice::from_ref(&table)).unwrap();
+        let mut layout_map =
+            LayoutPlanner::plan(&manifest, std::slice::from_ref(&table), &grid, &theme, None)
+                .unwrap();
+        let lowered_formulas = FormulaLowerer::lower_grid(&grid, &sym, &layout_map).unwrap();
+
+        // 1. Missing cell coordinate returns MissingCell
+        let removed_cell_id = CellId::new("DiagTable", "r1", "c1");
+        layout_map.cells.shift_remove(&removed_cell_id);
+
+        let emit_res = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            std::slice::from_ref(&table),
+            &sym,
+            &grid,
+            &layout_map,
+            &lowered_formulas,
+            &theme,
+            None,
+            &EmissionOptions::default(),
+        );
+        assert!(matches!(
+            emit_res,
+            Err(EmissionError::MissingCell { cell }) if cell == removed_cell_id
+        ));
+
+        // 2. Missing table placement returns MissingTable
+        let mut layout_map2 =
+            LayoutPlanner::plan(&manifest, std::slice::from_ref(&table), &grid, &theme, None)
+                .unwrap();
+        layout_map2.tables.shift_remove(&TableId::from("DiagTable"));
+
+        let emit_res2 = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            std::slice::from_ref(&table),
+            &sym,
+            &grid,
+            &layout_map2,
+            &lowered_formulas,
+            &theme,
+            None,
+            &EmissionOptions::default(),
+        );
+        assert!(matches!(
+            emit_res2,
+            Err(EmissionError::MissingTable { table }) if table == TableId::from("DiagTable")
+        ));
+
+        // 3. Missing sheet layout returns MissingSheet
+        let mut layout_map3 =
+            LayoutPlanner::plan(&manifest, std::slice::from_ref(&table), &grid, &theme, None)
+                .unwrap();
+        layout_map3
+            .sheets
+            .shift_remove(&SheetId::from("ModelSheet"));
+
+        let emit_res3 = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            std::slice::from_ref(&table),
+            &sym,
+            &grid,
+            &layout_map3,
+            &lowered_formulas,
+            &theme,
+            None,
+            &EmissionOptions::default(),
+        );
+        assert!(matches!(
+            emit_res3,
+            Err(EmissionError::MissingSheet { sheet }) if sheet == SheetId::from("ModelSheet")
+        ));
+
+        // 4. Missing grid cell returns MissingCell
+        let full_layout =
+            LayoutPlanner::plan(&manifest, std::slice::from_ref(&table), &grid, &theme, None)
+                .unwrap();
+        let empty_grid = CellGrid::new();
+        let emit_res4 = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            std::slice::from_ref(&table),
+            &sym,
+            &empty_grid,
+            &full_layout,
+            &lowered_formulas,
+            &theme,
+            None,
+            &EmissionOptions::default(),
+        );
+        assert!(matches!(
+            emit_res4,
+            Err(EmissionError::MissingCell { cell }) if cell == removed_cell_id
+        ));
+
+        // 5. Missing lowered formula or evaluated entry for a formula cell returns EmissionError
+        let mut formula_table = TableSpec::new("DiagTable", "Diagnostics");
+        formula_table.columns.push(ColumnSpec::new("c1"));
+        formula_table
+            .rows
+            .push(RowSpec::new("r1").with_cell("c1", CellInput::formula("1 + 1")));
+        let (formula_sym, formula_grid) =
+            ir::expand_workbook(&manifest, std::slice::from_ref(&formula_table)).unwrap();
+        let formula_layout = LayoutPlanner::plan(
+            &manifest,
+            std::slice::from_ref(&formula_table),
+            &formula_grid,
+            &theme,
+            None,
+        )
+        .unwrap();
+        let formula_lowered =
+            FormulaLowerer::lower_grid(&formula_grid, &formula_sym, &formula_layout).unwrap();
+        let empty_lowered = LoweredFormulaMap::new();
+        let empty_eval = EvaluatedModel::new(
+            indexmap::IndexMap::new(),
+            indexmap::IndexMap::new(),
+            formula_sym.clone(),
+        );
+
+        // Missing lowered formula in live mode
+        let emit_res5 = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            std::slice::from_ref(&formula_table),
+            &formula_sym,
+            &formula_grid,
+            &formula_layout,
+            &empty_lowered,
+            &theme,
+            None,
+            &EmissionOptions::default(),
+        );
+        assert!(matches!(
+            emit_res5,
+            Err(EmissionError::MissingFormula { cell }) if cell == removed_cell_id
+        ));
+
+        // Missing evaluated cell in live cached mode when evaluated model is supplied
+        let emit_res6 = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            std::slice::from_ref(&formula_table),
+            &formula_sym,
+            &formula_grid,
+            &formula_layout,
+            &formula_lowered,
+            &theme,
+            Some(&empty_eval),
+            &EmissionOptions::default(),
+        );
+        assert!(matches!(
+            emit_res6,
+            Err(EmissionError::MissingEvaluatedCell { cell }) if cell == removed_cell_id
+        ));
+
+        // Missing evaluated cell in values_only mode
+        let emit_res7 = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            std::slice::from_ref(&formula_table),
+            &formula_sym,
+            &formula_grid,
+            &formula_layout,
+            &formula_lowered,
+            &theme,
+            Some(&empty_eval),
+            &EmissionOptions::default().with_values_only(true),
+        );
+        assert!(matches!(
+            emit_res7,
+            Err(EmissionError::MissingEvaluatedCell { cell }) if cell == removed_cell_id
+        ));
+
+        // 6. Cleared or truncated placement.col_spans fails fast with MissingTable
+        let mut cleared_spans_layout =
+            LayoutPlanner::plan(&manifest, std::slice::from_ref(&table), &grid, &theme, None)
+                .unwrap();
+        cleared_spans_layout
+            .tables
+            .get_mut(&TableId::from("DiagTable"))
+            .unwrap()
+            .col_spans
+            .clear();
+        let emit_res8 = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            std::slice::from_ref(&table),
+            &sym,
+            &grid,
+            &cleared_spans_layout,
+            &lowered_formulas,
+            &theme,
+            None,
+            &EmissionOptions::default(),
+        );
+        assert!(matches!(
+            emit_res8,
+            Err(EmissionError::MissingTable { table }) if table == TableId::from("DiagTable")
+        ));
+
+        let mut two_col_table = TableSpec::new("DiagTable", "Diagnostics");
+        two_col_table
+            .columns
+            .push(ColumnSpec::descriptor("item", "Item").with_group("Group"));
+        two_col_table
+            .columns
+            .push(ColumnSpec::new("c1").with_group("Group").with_header("C1"));
+        two_col_table.rows.push(
+            RowSpec::new("r1")
+                .with_cell("item", "Row")
+                .with_cell("c1", 1.0),
+        );
+        let (two_sym, two_grid) =
+            ir::expand_workbook(&manifest, std::slice::from_ref(&two_col_table)).unwrap();
+        let mut truncated_spans_layout = LayoutPlanner::plan(
+            &manifest,
+            std::slice::from_ref(&two_col_table),
+            &two_grid,
+            &theme,
+            None,
+        )
+        .unwrap();
+        let two_lowered =
+            FormulaLowerer::lower_grid(&two_grid, &two_sym, &truncated_spans_layout).unwrap();
+        truncated_spans_layout
+            .tables
+            .get_mut(&TableId::from("DiagTable"))
+            .unwrap()
+            .col_spans
+            .truncate(1);
+        let emit_res9 = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            std::slice::from_ref(&two_col_table),
+            &two_sym,
+            &two_grid,
+            &truncated_spans_layout,
+            &two_lowered,
+            &theme,
+            None,
+            &EmissionOptions::default(),
+        );
+        assert!(matches!(
+            emit_res9,
+            Err(EmissionError::MissingTable { table }) if table == TableId::from("DiagTable")
+        ));
+    }
+
+    #[test]
+    fn test_synthetic_negative_zero_evaluated_values_only_normalization() {
+        let mut table = TableSpec::new("NegZeroTable", "Negative Zero Normalization");
+        table
+            .columns
+            .push(ColumnSpec::new("val").with_header("Value"));
+        table
+            .rows
+            .push(RowSpec::new("lit_neg_zero").with_cell("val", CellInput::number(-0.0)));
+        table.rows.push(RowSpec::new("expr_neg_zero").with_cell(
+            "val",
+            CellInput::formula("-1 * NegZeroTable[\"lit_neg_zero\", @col]"),
+        ));
+
+        let manifest = ProjectManifest {
+            model_name: "NegZeroModel".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: "Sheet1".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("NegZeroTable")]),
+            }],
+        };
+
+        let compiled = Compiler::compile(&manifest, std::slice::from_ref(&table)).unwrap();
+        let mut raw_values = indexmap::IndexMap::new();
+        raw_values.insert(
+            CellId::new("NegZeroTable", "lit_neg_zero", "val"),
+            CellValue::Number(-0.0),
+        );
+        raw_values.insert(
+            CellId::new("NegZeroTable", "expr_neg_zero", "val"),
+            CellValue::Number(-0.0),
+        );
+        let raw_eval = EvaluatedModel::new(
+            raw_values,
+            compiled.evaluated.cell_types().clone(),
+            compiled.symbol_table.clone(),
+        );
+        let values_buf = WorkbookEmitter::emit_to_buffer(
+            &manifest,
+            &[table],
+            &compiled.symbol_table,
+            &compiled.grid,
+            &compiled.layout_map,
+            &compiled.lowered_map,
+            &compiled.theme,
+            Some(&raw_eval),
+            &EmissionOptions::default().with_values_only(true),
+        )
+        .unwrap();
+        let values_xml = read_zip_entry(&values_buf, "xl/worksheets/sheet1.xml");
+        assert!(
+            !values_xml.contains("<v>-0</v>") && !values_xml.contains("<v>-0.0</v>"),
+            "values_only worksheet XML must normalize -0.0 to positive zero: {values_xml}"
+        );
+        assert!(values_xml.contains("<v>0.0</v>"));
+    }
+
+    #[test]
+    fn test_synthetic_non_finite_evaluated_and_literal_fallback_guards() {
+        let mut num_table = TableSpec::new("NanTable", "NaN");
+        num_table.columns.push(ColumnSpec::new("val"));
+        num_table.rows.push(RowSpec::new("r1").with_expr("1 + 1"));
+        let nan_manifest = ProjectManifest {
+            model_name: "NanModel".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: "Sheet1".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("NanTable")]),
+            }],
+        };
+        let nan_compiled =
+            Compiler::compile(&nan_manifest, std::slice::from_ref(&num_table)).unwrap();
+        let mut bad_values = indexmap::IndexMap::new();
+        bad_values.insert(
+            CellId::new("NanTable", "r1", "val"),
+            CellValue::Number(f64::NAN),
+        );
+        let bad_eval = EvaluatedModel::new(
+            bad_values,
+            nan_compiled.evaluated.cell_types().clone(),
+            nan_compiled.symbol_table.clone(),
+        );
+        for opts in [
+            EmissionOptions::default(),
+            EmissionOptions::default().with_values_only(true),
+            EmissionOptions::default().with_omit_formula_cache(true),
+        ] {
+            assert!(
+                WorkbookEmitter::emit_to_buffer(
+                    &nan_manifest,
+                    std::slice::from_ref(&num_table),
+                    &nan_compiled.symbol_table,
+                    &nan_compiled.grid,
+                    &nan_compiled.layout_map,
+                    &nan_compiled.lowered_map,
+                    &nan_compiled.theme,
+                    Some(&bad_eval),
+                    &opts,
+                )
+                .is_err()
+            );
+        }
+
+        // Unevaluated literal fallback with non-finite ValueLiteral::Number also fails
+        let mut nan_lit_grid = nan_compiled.grid.clone();
+        nan_lit_grid
+            .get_mut(&CellId::new("NanTable", "r1", "val"))
+            .unwrap()
+            .payload = CellPayload::Literal(ValueLiteral::Number(f64::NAN));
+        assert!(
+            WorkbookEmitter::emit_to_buffer(
+                &nan_manifest,
+                &[num_table],
+                &nan_compiled.symbol_table,
+                &nan_lit_grid,
+                &nan_compiled.layout_map,
+                &nan_compiled.lowered_map,
+                &nan_compiled.theme,
+                None,
+                &EmissionOptions::default(),
+            )
+            .is_err()
+        );
+    }
 }

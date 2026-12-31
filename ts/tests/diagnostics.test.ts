@@ -242,8 +242,6 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
         ;(firstJsonItem.affectedTargets as string[]).push("MUTATED")
       }
       expect(report.items[0]?.affectedTargets).toHaveLength(5)
-      const roundtrip = new CheckReport(report.toJSON())
-      expect(roundtrip.toMarkdown()).toBe(report.toMarkdown())
 
       const md = report.toMarkdown()
       expect(md).toContain(
@@ -435,7 +433,7 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
         expect(Object.isFrozen(unrefItem.nextAction.tables)).toBe(true)
       }
 
-      // CheckReport.toJSON() defensive copy and toMarkdown() round-trip for unreferenced_inputs
+      // CheckReport.toJSON() defensive copy and TypeScript unreferencedInputs snippet
       const unrefJson = unrefReport.toJSON()
       const unrefJsonItem = unrefJson.items.find(
         (item) => item.code === "UNREFERENCED_INPUT"
@@ -448,9 +446,6 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
         kind: "unreferenced_inputs",
         tables: ["Inputs"],
       })
-      const unrefRoundtrip = new CheckReport(unrefReport.toJSON())
-      expect(unrefRoundtrip.toJSON()).toEqual(unrefReport.toJSON())
-      expect(unrefRoundtrip.toMarkdown()).toBe(unrefReport.toMarkdown())
       expect(unrefReport.toMarkdown()).toContain(
         'model.unreferencedInputs({ tables: ["Inputs"] })'
       )
@@ -1178,137 +1173,6 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
     }
   })
 
-  it("enforces strict JSON serialization in CheckReport.toMarkdown() on non-finite and undefined fields", () => {
-    const baseItem = {
-      code: "RUNTIME_ERROR" as const,
-      severity: "error" as const,
-      count: 2,
-      rootCount: 1 as number | null,
-      affectedTargets: ['T["r1", "c1"]'],
-      truncatedCount: 0,
-      nextAction: {
-        kind: "diagnostics" as const,
-        codes: ["RUNTIME_ERROR" as const],
-        severity: "error" as const,
-        rootsOnly: true,
-        sheets: [],
-        tables: [],
-      },
-    }
-
-    const validReport = new CheckReport({
-      status: "errors",
-      errorCount: 2,
-      rootErrorCount: 1,
-      warningCount: 0,
-      items: [{ ...baseItem, rootCount: null }],
-    })
-    expect(validReport.toMarkdown()).toContain("RUNTIME_ERROR")
-
-    const invalidReports: readonly [string, CheckReport, string][] = [
-      [
-        "errorCount Infinity",
-        new CheckReport({
-          status: "errors",
-          errorCount: Number.POSITIVE_INFINITY,
-          rootErrorCount: 1,
-          warningCount: 0,
-          items: [baseItem],
-        }),
-        "finite",
-      ],
-      [
-        "rootErrorCount NaN",
-        new CheckReport({
-          status: "errors",
-          errorCount: 2,
-          rootErrorCount: Number.NaN,
-          warningCount: 0,
-          items: [baseItem],
-        }),
-        "finite",
-      ],
-      [
-        "warningCount -Infinity",
-        new CheckReport({
-          status: "errors",
-          errorCount: 2,
-          rootErrorCount: 1,
-          warningCount: Number.NEGATIVE_INFINITY,
-          items: [baseItem],
-        }),
-        "finite",
-      ],
-      [
-        "errorCount undefined",
-        new CheckReport({
-          status: "errors",
-          errorCount: undefined as unknown as number,
-          rootErrorCount: 1,
-          warningCount: 0,
-          items: [baseItem],
-        }),
-        "undefined",
-      ],
-      [
-        "item rootCount NaN",
-        new CheckReport({
-          status: "errors",
-          errorCount: 2,
-          rootErrorCount: 1,
-          warningCount: 0,
-          items: [{ ...baseItem, rootCount: Number.NaN }],
-        }),
-        "finite",
-      ],
-      [
-        "item rootCount undefined",
-        new CheckReport({
-          status: "errors",
-          errorCount: 2,
-          rootErrorCount: 1,
-          warningCount: 0,
-          items: [{ ...baseItem, rootCount: undefined as unknown as null }],
-        }),
-        "undefined",
-      ],
-      [
-        "item count Infinity",
-        new CheckReport({
-          status: "errors",
-          errorCount: 2,
-          rootErrorCount: 1,
-          warningCount: 0,
-          items: [{ ...baseItem, count: Number.POSITIVE_INFINITY }],
-        }),
-        "finite",
-      ],
-      [
-        "item truncatedCount NaN",
-        new CheckReport({
-          status: "errors",
-          errorCount: 2,
-          rootErrorCount: 1,
-          warningCount: 0,
-          items: [{ ...baseItem, truncatedCount: Number.NaN }],
-        }),
-        "finite",
-      ],
-    ]
-
-    for (const [label, report, expectedSubstr] of invalidReports) {
-      try {
-        report.toMarkdown()
-        expect.unreachable(`Expected SpecificationError for ${label}`)
-      } catch (err: unknown) {
-        expect(err, label).toBeInstanceOf(SpecificationError)
-        if (err instanceof SpecificationError) {
-          expect(err.message.toLowerCase(), label).toContain(expectedSubstr)
-        }
-      }
-    }
-  })
-
   it("fences backticks and normalizes newlines in CheckReport.toMarkdown and CompiledModel.toMarkdown", () => {
     const model = new Model({ name: "BacktickAndNewline" })
     const s1 = model.addSheet("P&L `24")
@@ -1339,16 +1203,50 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
     t2.addColumn("v", { header: "V" })
     t2.addRow(" rev ", { cells: { v: 1 } })
 
+    for (const [sheetName, tableId] of [
+      ["`tick`", "T3"],
+      [" Pad ", "T4"],
+    ] as const) {
+      const wideSheet = model.addSheet(sheetName, {
+        print: {
+          paperSize: "letter",
+          orientation: "portrait",
+          fit: "fit_width",
+        },
+      })
+      const wideTbl = wideSheet.addTable(tableId, tableId)
+      const cells: Record<string, number> = {}
+      for (let c = 1; c <= 20; c++) {
+        wideTbl.addColumn(`c${c}`, { header: `Col${c}` })
+        cells[`c${c}`] = c
+      }
+      wideTbl.addRow("r1", { cells })
+    }
+
     const compiled = model.compile()
+    let report: CheckReport
+    let recompReport: CheckReport
+    let expectedMd: string
+    let expectedRecompMd: string
     try {
-      const report = compiled.check()
+      report = compiled.check()
       const rtItem = report.items.find((item) => item.code === "RUNTIME_ERROR")
       expect(rtItem?.affectedTargets).toEqual(['T1["rev\n1", "c\r\n1"]'])
 
-      const reportLines = report.toMarkdown().trimEnd().split("\n")
-      expect(reportLines).toHaveLength(4)
+      const printItem = report.items.find(
+        (item) => item.code === "PRINT_LOW_SCALE"
+      )
+      expect(printItem?.affectedTargets).toEqual(["`tick`", " Pad "])
+
+      expectedMd = report.toMarkdown()
+      const reportLines = expectedMd.trimEnd().split("\n")
+      expect(reportLines).toHaveLength(5)
       expect(reportLines[2]).toContain('`T1["rev 1", "c 1"]`')
-      expect(reportLines[3]).toContain(
+      expect(reportLines[3]).toBe(
+        "- [warning] `PRINT_LOW_SCALE` x2: `` `tick` ``, `  Pad  ` | " +
+          'next: ``model.toMarkdown("layout", { sheets: ["`tick`", " Pad "] })``'
+      )
+      expect(reportLines[4]).toContain(
         'next: ``model.toMarkdown("layout", { sheets: ["P&L `24", "`24"] })``'
       )
 
@@ -1369,31 +1267,31 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       expect(layoutMd).toContain(
         "- [warning] `SUBTITLE_OVERFLOW` `T2` (sheet `` `24 ``):"
       )
+
+      const recomputed = compiled.recompute({})
+      try {
+        recompReport = recomputed.check()
+        expectedRecompMd = recompReport.toMarkdown()
+        expect(expectedRecompMd).toBe(expectedMd)
+      } finally {
+        recomputed.dispose()
+      }
     } finally {
       compiled.dispose()
     }
 
-    const synthetic = new CheckReport({
-      status: "warnings",
-      errorCount: 0,
-      rootErrorCount: 0,
-      warningCount: 3,
-      items: [
-        {
-          code: "PRINT_LOW_SCALE",
-          severity: "warning",
-          count: 3,
-          rootCount: null,
-          affectedTargets: ["Line1\r\nLine2", "`tick`", " rev "],
-          truncatedCount: 0,
-          nextAction: { kind: "layout", sheets: ["P&L `24"] },
-        },
-      ],
-    })
-    expect(synthetic.items[0]?.affectedTargets[0]).toBe("Line1\r\nLine2")
-    expect(synthetic.toMarkdown().trimEnd().split("\n")[2]).toBe(
-      "- [warning] `PRINT_LOW_SCALE` x3: `Line1 Line2`, `` `tick` ``, `  rev  ` | " +
-        'next: ``model.toMarkdown("layout", { sheets: ["P&L `24"] })``'
-    )
+    // Pre-rendered Markdown stays usable after WASM handle disposal with zero FFI calls
+    expect(report.toMarkdown()).toBe(expectedMd)
+    expect(recompReport.toMarkdown()).toBe(expectedRecompMd)
+
+    // Factory-only runtime guard rejects direct construction with TypeError
+    const RawCheckReport = CheckReport as unknown as new (
+      ...args: unknown[]
+    ) => CheckReport
+    expect(() => new RawCheckReport()).toThrow(TypeError)
+    expect(() => new RawCheckReport(report.toJSON())).toThrow(TypeError)
+    expect(
+      () => new RawCheckReport(Symbol("f8.CheckReport"), report.toJSON(), "")
+    ).toThrow(TypeError)
   })
 })

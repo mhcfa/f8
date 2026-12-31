@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Mapping, Sequence
-from typing import Literal, cast, overload
+from collections.abc import Callable, Mapping, Sequence
+from typing import Literal, Never, cast, final, overload
 
 from f8._core import format_cell_value as _format_cell_value
-from f8._core import render_check_report_markdown as _render_check_report_markdown
 from f8.types import (
     CellScalarValue,
     CheckItem,
@@ -128,6 +127,21 @@ class MarkdownTable(str):
         return str(self)
 
 
+def create_check_report(raw: CheckReportDict, markdown: str) -> CheckReport:
+    """Constructs an immutable `CheckReport` from pre-rendered Rust `check()` outputs."""
+    raw_copy: CheckReportDict = copy.deepcopy(raw)
+    report = object.__new__(CheckReport)
+    object.__setattr__(report, "_raw", raw_copy)
+    object.__setattr__(report, "_status", raw_copy["status"])
+    object.__setattr__(report, "_error_count", raw_copy["error_count"])
+    object.__setattr__(report, "_root_error_count", raw_copy["root_error_count"])
+    object.__setattr__(report, "_warning_count", raw_copy["warning_count"])
+    object.__setattr__(report, "_items", raw_copy["items"])
+    object.__setattr__(report, "_markdown", markdown)
+    return report
+
+
+@final
 class CheckReport:
     """Immutable, value-equality health check summary with Markdown triage rendering."""
 
@@ -138,6 +152,7 @@ class CheckReport:
         "_root_error_count",
         "_warning_count",
         "_items",
+        "_markdown",
     )
 
     _raw: CheckReportDict
@@ -146,15 +161,13 @@ class CheckReport:
     _root_error_count: int
     _warning_count: int
     _items: list[CheckItem]
+    _markdown: str
 
-    def __init__(self, raw: CheckReportDict) -> None:
-        raw_copy: CheckReportDict = copy.deepcopy(raw)
-        object.__setattr__(self, "_raw", raw_copy)
-        object.__setattr__(self, "_status", raw_copy["status"])
-        object.__setattr__(self, "_error_count", raw_copy["error_count"])
-        object.__setattr__(self, "_root_error_count", raw_copy["root_error_count"])
-        object.__setattr__(self, "_warning_count", raw_copy["warning_count"])
-        object.__setattr__(self, "_items", raw_copy["items"])
+    def __new__(cls, *args: Never, **kwargs: Never) -> Never:
+        raise TypeError(
+            "CheckReport cannot be instantiated directly; "
+            "obtain one via compiled.check() or recomputed.check()"
+        )
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("CheckReport is immutable")
@@ -163,15 +176,17 @@ class CheckReport:
         raise AttributeError("CheckReport is immutable")
 
     def __copy__(self) -> CheckReport:
-        return CheckReport(self._raw)
+        return create_check_report(self._raw, self._markdown)
 
     def __deepcopy__(self, memo: dict[int, object]) -> CheckReport:
-        copied = CheckReport(self._raw)
+        copied = create_check_report(self._raw, self._markdown)
         memo[id(self)] = copied
         return copied
 
-    def __reduce__(self) -> tuple[type[CheckReport], tuple[CheckReportDict]]:
-        return (type(self), (self.to_dict(),))
+    def __reduce__(
+        self,
+    ) -> tuple[Callable[[CheckReportDict, str], CheckReport], tuple[CheckReportDict, str]]:
+        return (create_check_report, (self.to_dict(), self._markdown))
 
     @property
     def status(self) -> CheckStatus:
@@ -208,7 +223,7 @@ class CheckReport:
         Layout (`to_markdown("layout")`) and `unreferenced_inputs` snippets target the base
         `CompiledModel`, even when the report was produced by `RecomputedModel.check()`.
         """
-        return _render_check_report_markdown(self._raw)
+        return self._markdown
 
     def _repr_markdown_(self) -> str:
         """IPython / Quarto rich Markdown representation hook."""
@@ -217,7 +232,7 @@ class CheckReport:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, CheckReport):
             return NotImplemented
-        return self._raw == other._raw
+        return self._raw == other._raw and self._markdown == other._markdown
 
     def __repr__(self) -> str:
         return (

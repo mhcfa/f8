@@ -57,7 +57,7 @@ Pass 6: Lowering & Emission  (crates/f8-core/src/compiler/lowering/, crates/f8-c
    - Supports two sheet layout modes: `auto` (clamped per-column widths with multi-line `wrap_text`) and `grid` (uniform sheet column width `W`, closed-form multi-column `descriptor` overflow spans aligned across leading descriptor prefixes per lane, `wrap_text = false`, single-line cells/headers).
 6. Formula Lowering & Emission (`f8_core::compiler::lowering`, `f8_core::compiler::emission`):
    - Pass 6a (Lowering): Catalog-agnostic AST-to-Excel `=` emitter mapping dynamic selectors to relative A1 refs, static keys to `$`-pinned absolute refs, slices to per-endpoint pinned rectangles, cross-sheet refs to `'Sheet'!Addr`, intermediate omitted args to empty positional slots, and finite floats to lossless Excel literals, while rejecting formulas whose emitted UTF-16 length (including leading `=` plus shared `model::xlfn` `_xlfn.`/`_xlfn._xlws.` prefix overhead) exceeds `8,192` (`LoweringError::FormulaTooLong`) without mutating clean `LoweredFormulaMap` display strings.
-   - Pass 6b (Emission): Writes in-memory `.xlsx` buffers via `rust_xlsxwriter` (Excel 2023 Office theme, `zmij` numeric serialization, AST-driven `_xlfn.`/`_xlfn._xlws.` OpenXML formula emission from shared `model::xlfn` tables so string literals stay intact, OpenXML `quotePrefix` protection on formula-like text literals, and pre-populated formula `<v>` value caches or `<v>0</v>` placeholders when `omit_formula_cache` is enabled).
+   - Pass 6b (Emission): Crate-private `WorkbookEmitter` (invoked solely through `CompiledModel::emit_workbook` and `Compiler::emit_workbook` so `EmissionOptions::strict` cannot be bypassed) writes in-memory `.xlsx` buffers via `rust_xlsxwriter` (Excel 2023 Office theme, `zmij` numeric serialization, AST-driven `_xlfn.`/`_xlfn._xlws.` OpenXML formula emission from shared `model::xlfn` tables so string literals stay intact, OpenXML `quotePrefix` protection on formula-like text literals, and pre-populated formula `<v>` value caches or `<v>0</v>` placeholders when `omit_formula_cache` is enabled).
    - Style & presentation emission: Deduplicates OpenXML styles via `FormatCache`, enforces input/formula/descriptor text color precedence, aligns super-headers via `CenterAcross` (zero merged cells), emits styled blank runways with span-edge border gating for spanned `grid` descriptors, writes opt-in row outline grouping (`collapsible`) and worksheet print/header-footer OpenXML, and emits Layer 2 table-level conditional formatting (`cellIs` `<dxf>` channel deltas via `ToneStyleMode`, 2-/3-color `<colorScale>` stops, minimal sorted physical Cartesian A1 `sqref` rectangles via `set_multi_range`, `format_number_literal` numeric serialization, and explicit Excel string quoting; preserved under `values_only`).
 
 ### Inspection, Diagnostics & Incremental Recompute Facade (`f8_core::compiler::compiled`)
@@ -87,13 +87,13 @@ Strict decoupling of semantic identity, visual presentation, and physical grid l
 ### Layering: Core Compiler vs. Language Adapters
 
 - Core compiler (`crates/f8-core`):
-  - Pure in-memory 6-pass compiler, IR, function catalog, and `.xlsx` byte emitter; zero filesystem I/O; domain-agnostic.
+  - Pure in-memory 6-pass compiler, IR, function catalog, and `.xlsx` byte emitter; zero filesystem I/O; domain-agnostic; strictly unidirectional top-level module layering (`model -> expr -> value -> functions -> compiler`) with centralized precision validation in `value::format`.
 - Python bindings & SDK (`crates/f8-python`, `python/f8/`):
-  - Native PyO3 extension (`abi3-py312`) exposing `PyCompiledModel` and `PyRecomputedModel` over shared `Arc<CompiledModel>`, releasing the GIL (`py.allow_threads`) on compilation, emission, recompute, diagnostics, and workbook scans, and mapping core diagnostics onto a structured `F8Error` hierarchy.
-  - Fluent builder DSL (`Model`, `Sheet`, `Band`, `Lane`, `Table`, `Cell`, `PrintSetup`, `HeaderFooter` with workbook-to-sheet print cascade, and `cf` conditional-formatting helpers), shared `ModelView` protocol (`check`, `diagnostics`, `has_errors`, `errors`, `value`, `num`, `formatted`, `recompute`), `CheckReport` and `TableAuditor` (`to_dict`, `to_markdown`, Jupyter `_repr_markdown_`), filesystem `save()`, CLI (`f8 guide`, `f8 agent init`, `f8 theme init`), and bundled `f8-modeling` skill (`python/f8/skills/f8-modeling/`).
+  - Leaf native PyO3 extension (`abi3-py312`, zero upward imports into `python/f8/`) exposing internal `_CompiledModel` and `_RecomputedModel` handles over shared `Arc<CompiledModel>`, releasing the GIL (`py.allow_threads`) on compilation, emission, recompute, diagnostics (including pre-rendered `CheckReport` Markdown), and workbook scans, and mapping core diagnostics onto a structured `F8Error` hierarchy.
+  - Immutable `python/f8/model.py` wrappers (`CompiledModel`, `RecomputedModel`, `compile`, `ModelView`), fluent builder DSL (`Model`, `Sheet`, `Band`, `Lane`, `Table`, `Cell`, `PrintSetup`, `HeaderFooter` with workbook-to-sheet print cascade, and `cf` conditional-formatting helpers), factory-only `CheckReport` (pre-rendered Markdown, zero FFI round-trip) and `TableAuditor` (`to_dict`, `to_markdown`, Jupyter `_repr_markdown_`), filesystem `save()`, CLI (`f8 guide`, `f8 agent init`, `f8 theme init`), and bundled `f8-modeling` skill (`python/f8/skills/f8-modeling/`).
 - WebAssembly bindings & TypeScript SDK (`crates/f8-wasm`, `ts/`):
-  - `wasm32-unknown-unknown` bindings via `wasm-bindgen` and JSON serialization (`serde_json`) with zero filesystem I/O, structured `F8Error` payloads, and independent `dispose()` / `[Symbol.dispose]()` lifecycles over shared `Arc<CompiledModel>`.
-  - Synchronous WASM initialization in server/CLI runtimes (Node.js, Bun, Deno) and async `init()` for browsers; `camelCase` `CompiledModel`/`RecomputedModel` sharing `ModelView` (`check`, `diagnostics`, `hasErrors`, `errors`, `value`, `num`, `formatted`, `recompute`), fluent builder DSL (`cf` conditional-formatting helpers), `CheckReport`, `TableAuditor`, `node:fs` `save()`, CLI, and bundled `f8-modeling` skill (`ts/skills/f8-modeling/`).
+  - `wasm32-unknown-unknown` bindings via `wasm-bindgen` and JSON serialization (`serde_json`) with zero filesystem I/O, structured `F8Error` payloads, pre-rendered `CheckReport` Markdown inside `check()`, and independent `dispose()` / `[Symbol.dispose]()` lifecycles over shared `Arc<CompiledModel>`.
+  - Synchronous WASM initialization in server/CLI runtimes (Node.js, Bun, Deno) and async `init()` for browsers; `camelCase` `CompiledModel`/`RecomputedModel` sharing `ModelView` (`check`, `diagnostics`, `hasErrors`, `errors`, `value`, `num`, `formatted`, `recompute`), fluent builder DSL (`cf` conditional-formatting helpers), factory-only `CheckReport` (zero Markdown FFI round-trip), `TableAuditor`, `node:fs` `save()`, CLI, and bundled `f8-modeling` skill (`ts/skills/f8-modeling/`).
 
 ## 5. Technology Stack
 
@@ -128,14 +128,14 @@ f8/
 │   │       ├── functions/      # Function registry, traits, & catalog
 │   │       └── compiler/       # 6 sequential compiler passes & CompiledModel facade
 │   │
-│   ├── f8-python/              # Native PyO3 C-extension bindings (abi3-py312)
-│   │   └── src/                # Compiler bridge, PyCompiledModel, Serde marshaling, & error mapping
+│   ├── f8-python/              # Leaf native PyO3 C-extension bindings (abi3-py312)
+│   │   └── src/                # Compiler bridge, _CompiledModel/_RecomputedModel handles, strict Serde marshaling, & error mapping
 │   │
 │   └── f8-wasm/                # WebAssembly bindings (wasm32-unknown-unknown)
 │       └── src/                # WasmCompiledModel, JSON Serde bridge, & WasmErrorPayload
 │
 ├── python/                     # Python SDK package
-│   └── f8/                     # Fluent builder, TableAuditor, CLI, & bundled skills
+│   └── f8/                     # CompiledModel/RecomputedModel wrappers (model.py), fluent builder, TableAuditor, CLI, & bundled skills
 │
 ├── ts/                         # TypeScript SDK package
 │   ├── src/                    # Fluent builder, TableAuditor, CLI, CompiledModel, & F8Error hierarchy

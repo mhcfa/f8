@@ -1,5 +1,4 @@
 import { InspectionError, SpecificationError } from "./errors.js"
-import { stringifyStrict } from "./json.js"
 import type {
   CellScalarValue,
   CheckItem,
@@ -24,7 +23,7 @@ import {
   parseFormattedOptions,
   validateOptionObject,
 } from "./validation.js"
-import { formatCellValue, renderCheckReportMarkdown } from "./wasm.js"
+import { formatCellValue } from "./wasm.js"
 
 const ALLOWED_TABLE_MARKDOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   "view",
@@ -221,28 +220,15 @@ function cloneCheckItem(item: CheckItem, freeze = false): CheckItem {
   return freeze ? Object.freeze(cloned) : cloned
 }
 
-function serializeNextActionWire(action: NextAction): Record<string, unknown> {
-  switch (action.kind) {
-    case "diagnostics":
-      return {
-        kind: "diagnostics",
-        codes: [...action.codes],
-        severity: action.severity,
-        roots_only: action.rootsOnly,
-        sheets: [...action.sheets],
-        tables: [...action.tables],
-      }
-    case "layout":
-      return {
-        kind: "layout",
-        sheets: [...action.sheets],
-      }
-    case "unreferenced_inputs":
-      return {
-        kind: "unreferenced_inputs",
-        tables: [...action.tables],
-      }
-  }
+const CHECK_REPORT_TOKEN: unique symbol = Symbol("f8.CheckReport")
+
+let constructCheckReport: (
+  data: CheckReportData,
+  markdown: string
+) => CheckReport = () => {
+  throw new TypeError(
+    "CheckReport cannot be constructed directly; obtain one via compiled.check() or recomputed.check()"
+  )
 }
 
 export class CheckReport {
@@ -251,8 +237,21 @@ export class CheckReport {
   readonly rootErrorCount: number
   readonly warningCount: number
   readonly items: readonly CheckItem[]
+  readonly #markdown: string
 
-  constructor(data: CheckReportData) {
+  static {
+    constructCheckReport = (
+      data: CheckReportData,
+      markdown: string
+    ): CheckReport => new CheckReport(CHECK_REPORT_TOKEN, data, markdown)
+  }
+
+  private constructor(token: symbol, data: CheckReportData, markdown: string) {
+    if (token !== CHECK_REPORT_TOKEN) {
+      throw new TypeError(
+        "CheckReport cannot be constructed directly; obtain one via compiled.check() or recomputed.check()"
+      )
+    }
     this.status = data.status
     this.errorCount = data.errorCount
     this.rootErrorCount = data.rootErrorCount
@@ -260,6 +259,7 @@ export class CheckReport {
     this.items = Object.freeze(
       data.items.map((item) => cloneCheckItem(item, true))
     )
+    this.#markdown = markdown
     Object.freeze(this)
   }
 
@@ -270,22 +270,7 @@ export class CheckReport {
    * `CompiledModel`, even when the report was produced by `RecomputedModel.check()`.
    */
   toMarkdown(): string {
-    const wire = {
-      status: this.status,
-      error_count: this.errorCount,
-      root_error_count: this.rootErrorCount,
-      warning_count: this.warningCount,
-      items: this.items.map((item) => ({
-        code: item.code,
-        severity: item.severity,
-        count: item.count,
-        root_count: item.rootCount,
-        affected_targets: [...item.affectedTargets],
-        truncated_count: item.truncatedCount,
-        next_action: serializeNextActionWire(item.nextAction),
-      })),
-    }
-    return renderCheckReportMarkdown(stringifyStrict(wire))
+    return this.#markdown
   }
 
   toJSON(): CheckReportData {
@@ -297,6 +282,13 @@ export class CheckReport {
       items: this.items.map((item) => cloneCheckItem(item, false)),
     }
   }
+}
+
+export function createCheckReport(
+  data: CheckReportData,
+  markdown: string
+): CheckReport {
+  return constructCheckReport(data, markdown)
 }
 
 export class TableAuditor {

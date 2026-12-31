@@ -10,4 +10,5 @@ pub use error::EmissionError;
 pub use format::{
     CellFormatKey, FormatCache, SpanEdge, parse_fill_color, parse_hex_color, translate_border_style,
 };
-pub use workbook::{EmissionOptions, WorkbookEmitter};
+pub use workbook::EmissionOptions;
+pub(crate) use workbook::WorkbookEmitter;

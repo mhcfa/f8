@@ -2,7 +2,9 @@
 
 use std::iter::repeat_n;
 
-use crate::model::format::{CurrencyCode, FormatPreset};
+use crate::model::error::ModelError;
+use crate::model::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION};
+use crate::model::theme::FormatDefaults;
 use crate::value::{CellValue, Decimal15, DecimalRoundingMode, ExcelError};
 
 /// Right-edge typography classification of a formatted numeric or date value.
@@ -59,6 +61,55 @@ pub fn format_cell_value_with_unit(
         CellValue::Empty => String::new(),
         CellValue::Error(e) => e.as_str().to_string(),
     }
+}
+
+/// Resolves effective decimal precision by preferring an explicit `decimals` override,
+/// otherwise falling back to the preset default in `format_defaults` when provided.
+#[must_use]
+pub(crate) fn resolve_effective_decimals(
+    format: Option<FormatPreset>,
+    decimals: Option<u32>,
+    format_defaults: Option<&FormatDefaults>,
+) -> Option<u32> {
+    decimals.or_else(|| format.and_then(|f| format_defaults?.default_decimals(f)))
+}
+
+/// Validates decimal precision bounds and optional theme format defaults, then formats
+/// a cell value according to accounting rules, format presets, and an optional numeric unit suffix.
+///
+/// Explicit `decimals` bounds are checked before `format_defaults.validate()`.
+///
+/// # Errors
+/// Returns [`ModelError::DecimalPrecisionOutOfBounds`] if explicit `decimals` exceeds
+/// [`MAX_DECIMAL_PRECISION`], or [`ModelError::ThemePrecisionOutOfBounds`] if any preset
+/// default in `format_defaults` exceeds [`MAX_DECIMAL_PRECISION`].
+pub fn format_cell_value_validated(
+    value: &CellValue,
+    format: Option<FormatPreset>,
+    decimals: Option<u32>,
+    currency: Option<CurrencyCode>,
+    unit: Option<&str>,
+    format_defaults: Option<&FormatDefaults>,
+) -> Result<String, ModelError> {
+    if let Some(d) = decimals
+        && d > MAX_DECIMAL_PRECISION
+    {
+        return Err(ModelError::DecimalPrecisionOutOfBounds {
+            decimals: d,
+            max: MAX_DECIMAL_PRECISION,
+        });
+    }
+    if let Some(defaults) = format_defaults {
+        defaults.validate()?;
+    }
+    let effective_decimals = resolve_effective_decimals(format, decimals, format_defaults);
+    Ok(format_cell_value_with_unit(
+        value,
+        format,
+        effective_decimals,
+        currency,
+        unit,
+    ))
 }
 
 /// Formats an accounting number with parentheses for negative values, commas, and currency/percent symbols.
@@ -628,5 +679,107 @@ mod tests {
             FormatPreset::BasisPoints,
             0
         ));
+    }
+
+    #[test]
+    fn test_format_cell_value_validated_bounds_and_defaults() {
+        // Boundary precision 14 succeeds with unit
+        assert_eq!(
+            format_cell_value_validated(
+                &CellValue::Number(1.0),
+                Some(FormatPreset::Number),
+                Some(14),
+                None,
+                Some("M"),
+                None,
+            )
+            .unwrap(),
+            "1.00000000000000M"
+        );
+
+        // Explicit precision 15 fails with DecimalPrecisionOutOfBounds
+        assert_eq!(
+            format_cell_value_validated(
+                &CellValue::Number(1.0),
+                Some(FormatPreset::Number),
+                Some(15),
+                None,
+                Some("M"),
+                None,
+            ),
+            Err(ModelError::DecimalPrecisionOutOfBounds {
+                decimals: 15,
+                max: MAX_DECIMAL_PRECISION,
+            })
+        );
+
+        // Invalid FormatDefaults fails with ThemePrecisionOutOfBounds
+        let bad_defaults = FormatDefaults {
+            currency_decimals: 15,
+            ..FormatDefaults::default()
+        };
+        assert_eq!(
+            format_cell_value_validated(
+                &CellValue::Number(1.0),
+                Some(FormatPreset::Currency),
+                None,
+                Some(CurrencyCode::Usd),
+                None,
+                Some(&bad_defaults),
+            ),
+            Err(ModelError::ThemePrecisionOutOfBounds {
+                preset: FormatPreset::Currency,
+                decimals: 15,
+                max: MAX_DECIMAL_PRECISION,
+            })
+        );
+
+        // Precedence: explicit precision check fires before FormatDefaults validation
+        assert_eq!(
+            format_cell_value_validated(
+                &CellValue::Number(1.0),
+                Some(FormatPreset::Currency),
+                Some(15),
+                Some(CurrencyCode::Usd),
+                None,
+                Some(&bad_defaults),
+            ),
+            Err(ModelError::DecimalPrecisionOutOfBounds {
+                decimals: 15,
+                max: MAX_DECIMAL_PRECISION,
+            })
+        );
+
+        // Valid FormatDefaults fallback + unit
+        let custom_defaults = FormatDefaults {
+            currency_decimals: 2,
+            ..FormatDefaults::default()
+        };
+        assert_eq!(
+            format_cell_value_validated(
+                &CellValue::Number(-42.5),
+                Some(FormatPreset::Currency),
+                None,
+                Some(CurrencyCode::Usd),
+                Some("M"),
+                Some(&custom_defaults),
+            )
+            .unwrap(),
+            "($42.50M)"
+        );
+
+        // Explicit decimals override FormatDefaults
+        assert_eq!(
+            format_cell_value_validated(
+                &CellValue::Number(42.5),
+                Some(FormatPreset::Currency),
+                Some(1),
+                Some(CurrencyCode::Usd),
+                Some("B"),
+                Some(&custom_defaults),
+            )
+            .unwrap(),
+            "$42.5B"
+        );
     }
 }

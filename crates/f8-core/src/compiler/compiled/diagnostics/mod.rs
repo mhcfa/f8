@@ -754,7 +754,7 @@ struct DiagnosticSortKey {
     code: DiagnosticCode,
 }
 
-pub(super) fn validate_sheet_allowlist<'a>(
+pub(in crate::compiler::compiled) fn validate_sheet_allowlist<'a>(
     model: &'a CompiledModel,
     sheets: Option<&[SheetId]>,
 ) -> Result<Option<IndexSet<&'a str>>, InspectionError> {
@@ -777,7 +777,7 @@ pub(super) fn validate_sheet_allowlist<'a>(
     Ok(Some(allowed))
 }
 
-pub(super) fn validate_table_allowlist<'a>(
+pub(in crate::compiler::compiled) fn validate_table_allowlist<'a>(
     model: &'a CompiledModel,
     tables: Option<&[TableId]>,
 ) -> Result<Option<IndexSet<&'a TableId>>, InspectionError> {

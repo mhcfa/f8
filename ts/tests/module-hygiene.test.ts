@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { describe, expect, it, vi } from "vitest"
 
 import * as f8 from "../src/index.js"
+import * as wasmMod from "../wasm/f8_wasm.js"
 import { version as wasmVersion } from "../wasm/f8_wasm.js"
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)))
@@ -26,6 +27,7 @@ function ensureDistBuilt(): void {
   const required = [
     join(DIST_SRC_DIR, "index.js"),
     join(DIST_SRC_DIR, "index.d.ts"),
+    join(DIST_SRC_DIR, "audit.d.ts"),
     join(DIST_SRC_DIR, "model.d.ts"),
     join(DIST_SRC_DIR, "wasm.js"),
     join(DIST_SRC_DIR, "wasm.d.ts"),
@@ -161,6 +163,10 @@ describe("TypeScript SDK module hygiene and runtime safety", () => {
     expect(typeof f8.Model).toBe("function")
     expect(typeof f8.Sheet).toBe("function")
     expect(typeof f8.Table).toBe("function")
+    expect(typeof f8.CheckReport).toBe("function")
+    expect("createCheckReport" in f8).toBe(false)
+    expect("renderCheckReportMarkdown" in f8).toBe(false)
+    expect("renderCheckReportMarkdown" in wasmMod).toBe(false)
     expect(typeof f8.TableAuditor).toBe("function")
     expect(typeof f8.CompiledModel).toBe("function")
     expect(typeof f8.RecomputedModel).toBe("function")
@@ -288,6 +294,7 @@ describe("TypeScript SDK module hygiene and runtime safety", () => {
     const distIndexPath = join(DIST_SRC_DIR, "index.js")
     const distWasmVersionPath = join(DIST_WASM_DIR, "version.js")
     const distWasmDtsPath = join(DIST_SRC_DIR, "wasm.d.ts")
+    const distAuditDtsPath = join(DIST_SRC_DIR, "audit.d.ts")
     const distModelDtsPath = join(DIST_SRC_DIR, "model.d.ts")
 
     expect(existsSync(distWasmVersionPath)).toBe(true)
@@ -295,6 +302,10 @@ describe("TypeScript SDK module hygiene and runtime safety", () => {
     const wasmDts = readFileSync(distWasmDtsPath, "utf-8")
     expect(wasmDts).toMatch(/\bexport\s+declare\s+const\s+VERSION:\s*string\b/)
     expect(wasmDts).not.toMatch(/\bexport\s+declare\s+let\s+VERSION\b/)
+    expect(wasmDts).not.toContain("renderCheckReportMarkdown")
+
+    const auditDts = readFileSync(distAuditDtsPath, "utf-8")
+    expect(auditDts).toContain("private constructor();")
 
     const modelDts = readFileSync(distModelDtsPath, "utf-8")
     expect(modelDts).not.toMatch(/\bdeclare\s+global\b/)
@@ -400,7 +411,7 @@ describe("TypeScript SDK module hygiene and runtime safety", () => {
         const indexImport = join(DIST_SRC_DIR, "index.js").replace(/\\/g, "/")
         const modelImport = join(DIST_SRC_DIR, "model.js").replace(/\\/g, "/")
         const consumerSource = [
-          `import { compile, init, VERSION, type CompiledModel, type RecomputedModel } from ${JSON.stringify(indexImport)}`,
+          `import { CheckReport, compile, init, VERSION, type CompiledModel, type RecomputedModel } from ${JSON.stringify(indexImport)}`,
           `import type { CompiledModel as DirectCompiledModel, RecomputedModel as DirectRecomputedModel } from ${JSON.stringify(modelImport)}`,
           "",
           "export function verifyDisposableConsumer(",
@@ -411,6 +422,11 @@ describe("TypeScript SDK module hygiene and runtime safety", () => {
           "  const d2: Disposable = r",
           "  using _m = d1",
           "  using _r = d2",
+          "  const report: CheckReport = m.check()",
+          "  const isReport = report instanceof CheckReport",
+          "  void isReport",
+          "  void report.toMarkdown()",
+          "  void report.toJSON()",
           "  void compile",
           "  void init",
           "  return VERSION",

@@ -7,6 +7,7 @@ use crate::expr::ast::{
 };
 use crate::expr::error::ParseError;
 use crate::model::id::{ColId, RowId, TableId};
+use crate::model::is_unsigned_sci_word;
 
 /// Lexical token recognized by the formula tokenizer.
 #[derive(Debug, Clone, PartialEq)]
@@ -1053,13 +1054,6 @@ fn parse_bracket_access(
     let _ = stream.expect(&Token::RBracket, "']'")?;
 
     Ok(Expr::Reference(TableRef::new(table, row, col)))
-}
-
-/// Returns `true` if `word` (with `int_digits` leading ASCII digits) has the form `[0-9]+[eE][0-9]+`.
-pub(crate) fn is_unsigned_sci_word(word: &str, int_digits: usize) -> bool {
-    word.len() > int_digits + 1
-        && matches!(word.as_bytes().get(int_digits), Some(b'e' | b'E'))
-        && word[int_digits + 1..].bytes().all(|b| b.is_ascii_digit())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

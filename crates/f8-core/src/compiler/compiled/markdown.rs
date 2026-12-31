@@ -5,7 +5,7 @@ use indexmap::{IndexMap, IndexSet};
 use crate::compiler::compiled::CompiledModel;
 use crate::compiler::compiled::diagnostics::{
     Diagnostic, DiagnosticCode, DiagnosticFilter, DiagnosticSeverity, collect_base_diagnostics,
-    filter_diagnostics,
+    filter_diagnostics, validate_sheet_allowlist, validate_table_allowlist,
 };
 use crate::compiler::compiled::error::InspectionError;
 use crate::compiler::compiled::layout_metrics::{
@@ -326,42 +326,26 @@ impl CompiledModel {
     /// Returns [`InspectionError::SheetNotFound`] if any sheet in `options.sheets` does not exist,
     /// or [`InspectionError::TableNotFound`] if any table in `options.tables` does not exist.
     pub fn to_markdown(&self, options: &ModelMarkdownOptions) -> Result<String, InspectionError> {
-        let mut sheet_filter: IndexSet<&str> = IndexSet::new();
-        if let Some(req_sheets) = &options.sheets {
-            let known_sheets: IndexSet<&str> = self
-                .manifest
-                .sheets
-                .iter()
-                .map(|s| s.name.as_str())
-                .collect();
-            for sheet in req_sheets {
-                if !known_sheets.contains(sheet.as_str()) {
-                    return Err(InspectionError::SheetNotFound(sheet.clone()));
-                }
-                sheet_filter.insert(sheet.as_str());
-            }
-        }
+        let sheet_filter = validate_sheet_allowlist(self, options.sheets.as_deref())?;
+        let table_filter = validate_table_allowlist(self, options.tables.as_deref())?;
 
-        let mut table_filter: IndexSet<&TableId> = IndexSet::new();
-        if let Some(req_tables) = &options.tables {
-            for table in req_tables {
-                if !self.tables.contains_key(table) {
-                    return Err(InspectionError::TableNotFound(table.clone()));
-                }
-                table_filter.insert(table);
-            }
-        }
-
-        let unfiltered = options.sheets.is_none() && options.tables.is_none();
+        let unfiltered = sheet_filter.is_none() && table_filter.is_none();
         let mut selected_sheets: Vec<(&SheetSpec, Vec<&TableSpec>)> = Vec::new();
         let mut selected_table_ids: IndexSet<&TableId> = IndexSet::new();
 
         for sheet_spec in &self.manifest.sheets {
-            let include_entire_sheet =
-                unfiltered || sheet_filter.contains(sheet_spec.name.as_str());
+            let include_entire_sheet = unfiltered
+                || sheet_filter
+                    .as_ref()
+                    .is_some_and(|allowed| allowed.contains(sheet_spec.name.as_str()));
             let selected_tables: Vec<&TableSpec> = sheet_spec
                 .table_ids()
-                .filter(|tid| include_entire_sheet || table_filter.contains(*tid))
+                .filter(|tid| {
+                    include_entire_sheet
+                        || table_filter
+                            .as_ref()
+                            .is_some_and(|allowed| allowed.contains(*tid))
+                })
                 .filter_map(|tid| self.tables.get(tid))
                 .collect();
 

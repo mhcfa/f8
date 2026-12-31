@@ -42,6 +42,22 @@ pub use theme::{
     ToneStyle, TypographyConfig,
 };
 
+/// Normalizes IEEE-754 negative zero (`-0.0`) to canonical positive zero (`0.0`).
+#[inline]
+#[must_use]
+pub fn normalize_zero(val: f64) -> f64 {
+    if val == 0.0 { 0.0 } else { val }
+}
+
+/// Returns `true` if `word` (with `int_digits` leading ASCII digits) has the form `[0-9]+[eE][0-9]+`.
+pub(crate) fn is_unsigned_sci_word(word: &str, int_digits: usize) -> bool {
+    matches!(word.as_bytes().get(int_digits), Some(b'e' | b'E'))
+        && word
+            .as_bytes()
+            .get(int_digits + 1..)
+            .is_some_and(|rest| !rest.is_empty() && rest.iter().all(u8::is_ascii_digit))
+}
+
 /// Returns the Unicode display width of `s` in Excel character units (UAX #11),
 /// counting East Asian Wide/Fullwidth characters (e.g. CJK ideographs and fullwidth
 /// punctuation) as `2` and Narrow/Halfwidth/Ambiguous characters (e.g. ASCII, `$`, `€`, `£`, `¥`)
