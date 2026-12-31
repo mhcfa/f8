@@ -14,9 +14,9 @@ description: >-
 ### 1. Explore & align (Lead)
 
 - Inspect `git log` when changing established ownership or layering so prior rationale is a known constraint.
-- Pre-design probing: Verify uncertain load-bearing assumptions via a minimal scratch probe outside the worktree;
+- Verify uncertain load-bearing assumptions via a minimal scratch probe outside the worktree.
 - Surface structurally distinct design options with explicit trade-offs.
-- Scope the design to minimal independently verification increments. Split to several specs if the design feels too large.
+- Scope the design to minimal independently verifiable increments. Split to several specs if the design feels too large.
 - Done when load-bearing assumptions are verified or accepted as risks, and ambiguities, invariants, and design shape are resolved with the user.
 
 ### 2. Specify (Lead)
@@ -26,7 +26,7 @@ description: >-
 
 ### 3. Implement (Implementer Subagent)
 
-- Dispatch a fresh-context subagent in the same workspace to implement only the draft spec scope,
+- Dispatch a fresh-context subagent in the same workspace to implement only the draft spec scope.
 - Cover every executable acceptance criterion with falsifiable tests.
 - Leave the spec file and git commits untouched.
 - Done when the subagent reports all acceptance criteria covered and the `AGENTS.md` verification suite passing.
