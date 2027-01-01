@@ -57,7 +57,7 @@ Avoid rules that degrade performance:
 - Add an auto-triggered skill only when independent discovery earns its per-turn `description` cost; prefer `disable-model-invocation: true` otherwise.
 - Fix missed loads by sharpening pointer wording before inlining content.
 - Front-load the distinguishing concept, list each trigger branch without echoing body text, and add a `do not use for...` boundary where adjacent skills could collide.
-- Inline only always-needed guidance; move branch-specific checklists to backticked reference files (e.g., `references/repo-checks.md`, `docs/architecture.md`).
+- Inline only always-needed guidance; move branch-specific checklists to backticked reference files (e.g., `references/*.md`, `docs/architecture.md`).
 
 ### Scannable layout
 

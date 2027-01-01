@@ -16,7 +16,7 @@ disable-model-invocation: true
 - Keep tracked source files, tests, and git state untouched; write only the untracked design doc under `docs/design/`.
 - Inspect `docs/architecture.md` and `git log` when changing established ownership or layering so prior rationale stays a known constraint.
 - Verify uncertain load-bearing assumptions against real code or minimal external scratch probes, leaving the repository clean.
-- Resolve open architectural questions with the user before writing the doc; record deliberately deferred items as non-goals or accepted risks.
+- Resolve `AGENTS.md` `Architectural trade-offs` and open architectural questions with the user before writing the doc; record deferred items as non-goals and any user-approved concession explicitly under `Accepted trade-offs`.
 
 ## Workflow
 
@@ -24,7 +24,7 @@ disable-model-invocation: true
 
 - Trace affected modules, ownership boundaries, and invariants to check whether the concept fits the existing architecture cleanly.
 - Present 2–3 structurally distinct options with explicit trade-offs whenever architecture, boundaries, or ownership are non-obvious.
-- Recommend one option grounded in `AGENTS.md` principles and confirm the direction, non-goals, and accepted risks with the user.
+- Recommend one option grounded in `AGENTS.md` principles and confirm the direction, non-goals, accepted risks, and any accepted trade-offs with the user.
 - Done when load-bearing assumptions are verified or accepted as risks and the architectural direction is agreed.
 
 ### 2. Plan increments
@@ -54,6 +54,7 @@ disable-model-invocation: true
 - Design shape & rationale: Chosen approach, module ownership, architectural fit, and rejected alternatives.
 - Invariants & boundaries: Domain invariants and cross-module boundaries preserved or reshaped.
 - Probed assumptions & risks: Load-bearing probe findings and accepted risks.
+- Accepted trade-offs: User-approved architectural concessions or workarounds, their bounded scope, and why no clean alternative exists (omit if none).
 
 ## Increments
 

@@ -16,13 +16,13 @@ disable-model-invocation: true
 - Keep tracked source files, tests, and git state untouched; write only assigned reports and the fix plan under `docs/issues/`.
 - Verify every candidate against real code via probes run outside the worktree, leaving no scratch files in the repository.
 - Drop speculative findings lacking a reproduced failure, executed probe, or concrete code trace; log vetted non-issues under `Probed & Dismissed`.
-- Recommend the minimal origin-level fix per `AGENTS.md`; propose a larger refactor only when smaller patches fail, and explain why.
+- Recommend the minimal origin-level fix per `AGENTS.md`; when no clean fix exists without an `AGENTS.md` architectural trade-off (for example, an upstream bug or invariant conflict), document the constraint and options instead of recommending a silent workaround.
 
 ## Workflow
 
 ### 1. Establish baseline and scope (Orchestrator)
 
-- Read `docs/architecture.md` and `.agents/skills/review-implementation/references/repo-checks.md` when present to load repo invariants.
+- Read `docs/architecture.md` when present to load repository boundaries, domain invariants, and any extra verification gates.
 - Run the applicable `AGENTS.md` verification suite once so subagents share baseline output without racing on builds or tests.
 - Restrict all subagents to user-named paths when specified; otherwise audit the whole repository.
 
@@ -38,8 +38,9 @@ disable-model-invocation: true
 - Check `git status --porcelain -uall` to confirm subagents touched nothing outside `docs/issues/` and left no scratch files in the repository.
 - Read all four reports and group related findings by shared root cause.
 - When verified findings warrant changes, write `docs/issues/YYYY-MM-DD-fix-plan.md` organizing root-cause fixes and mapped findings into ordered, independently verifiable phases.
-- Record design and sequencing rationale aligned with `AGENTS.md` and `docs/architecture.md`, escalating unresolved tensions in both the fix plan and chat summary.
-- Summarize report paths, fix plan path, planned phases, and escalations in chat, leaving `docs/issues/` uncommitted for user triage.
+- Record design and sequencing rationale aligned with `AGENTS.md` and `docs/architecture.md`, listing prerequisites between phases.
+- Separate findings that hit an `AGENTS.md` architectural trade-off into a user-decision section of the fix plan (with constraint, probe evidence, and options) instead of queuing them as routine phases.
+- Summarize report paths, fix plan path, planned phases, and user-decision trade-offs in chat, leaving `docs/issues/` uncommitted for user triage.
 
 ## Audit lenses
 
@@ -68,7 +69,7 @@ Scope: `<repo or target paths>`
 - Problem: `<Concrete defect, smell, or test gap>`
 - Probe evidence: `<Exact reproducer, probe command or input, and observed output>`
 - Behavior impact: `<Whether the proposed fix preserves existing behavior or alters callers and contracts>`
-- Minimal clean fix: `<Smallest architecturally sound fix at the origin; explain if large>`
+- Minimal clean fix: `<Smallest architecturally sound fix at the origin, or architectural trade-off options when no clean fix exists>`
 
 ## Probed & Dismissed
 

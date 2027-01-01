@@ -12,6 +12,7 @@ description: >-
 
 - Operate read-only by reading, running checks, and probing; leave tracked files, `docs/specs/drafts/`, and git state untouched.
 - Review against the draft spec in `docs/specs/drafts/` when present; otherwise review against the prompting request or design-doc item.
+- Check the governing design doc or fix plan for explicitly accepted `AGENTS.md` architectural trade-offs, flagging only if the implementation widens their scope.
 - Back every finding with `<file:line>`, concrete proof, and a concrete fix; drop speculative claims lacking code proof or an executed run.
 - Rank behavioral claims by proof strength: asserted (insufficient) < `file:line` trace < executed probe or test against real code < live artifact reproduction.
 - Report each defect once under its single most specific checklist item.
@@ -20,14 +21,14 @@ description: >-
 
 - `Blocker`: Soundness defect, `AGENTS.md` hard-rule or invariant breach, unmet or untested acceptance criterion, scope creep, or failed verification gate.
 - `Minor`: Non-blocking hygiene, memory, or style issue with no correctness impact.
-- `Flag`: Non-blocking architectural trade-off, ambiguity, or durable-doc and skill-sync requirement (`references/repo-checks.md`) for Lead or user resolution.
+- `Flag`: Unapproved `AGENTS.md` architectural trade-off, ambiguity, or required `docs/architecture.md`, `README.md`, or repository-skill sync for Lead or user resolution.
 - Issue `Changes required` on any `Blocker`, `Approve with flags` on zero `Blocker` and 1+ `Flag`, or `Approve` on zero `Blocker` and zero `Flag`.
 
 ## Review steps
 
 ### 1. Run verification gate
 
-- Run the applicable `AGENTS.md` verification suite and feed failures into step 2 as `Blocker` findings.
+- Run the applicable `AGENTS.md` verification suite (including any extra checks declared in `docs/architecture.md`) and feed failures into step 2 as `Blocker` findings.
 
 ### 2. Check diff and spec conformance
 
@@ -37,13 +38,13 @@ description: >-
 
 ### 3. Audit changed files
 
-Audit every changed file against `AGENTS.md`, `docs/architecture.md`, and `references/repo-checks.md` (when present in this skill directory):
+Audit every changed file against `AGENTS.md` and `docs/architecture.md` (when present):
 
 - [ ] `AGENTS.md` `Hard rules` (`Blocker`): Any breach of `Hard rules`.
 - [ ] `AGENTS.md` `Core principles` (`Blocker` or `Minor`): `Blocker` for soundness, boundary, source-of-truth, contract/IR, or public-API violations; `Minor` for internal naming, private helpers, or minimal-surface hygiene.
 - [ ] `AGENTS.md` `Code standards & verification` for touched languages (`Blocker` or `Minor`): `Blocker` for safety, typing, boundary-validation, determinism, or FFI/stub parity defects; `Minor` for internal signatures or style conventions.
-- [ ] Repository invariants (`Blocker` or `Flag`): `Blocker` for violated invariants in `docs/architecture.md` or `references/repo-checks.md`; `Flag` for durable-doc or skill-sync updates required by `references/repo-checks.md`.
-- [ ] Structural fit (`Flag`): Spec-compliant change relying on awkward adapters, parallel state, or cross-layer seams; name the deeper structural mismatch.
+- [ ] Repository invariants (`Blocker` or `Flag`): `Blocker` for violated boundaries or invariants in `docs/architecture.md`; `Flag` when changes require syncing `docs/architecture.md`, `README.md`, or repository skills.
+- [ ] Structural fit (`Flag`): Spec-compliant change hitting an unapproved `AGENTS.md` architectural trade-off; name the deeper structural mismatch and viable options.
 
 ### 4. Probe blast radius and edge cases
 
