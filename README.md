@@ -146,11 +146,11 @@ compiled.save("forecast.xlsx")
 
 </details>
 
-## LBO model preview
+## LBO model built with f8 by AI
 
-![LBO Executive Dashboard](https://github.com/mhcfa/f8/releases/latest/download/lbo-dashboard.png)
+![LBO Executive Dashboard](https://github.com/mhcfa/f8/releases/download/v0.3.1/lbo-dashboard.png)
 
-![LBO Transaction Balance Sheet Bridge](https://github.com/mhcfa/f8/releases/latest/download/lbo-transaction.png)
+![LBO Transaction Balance Sheet Bridge](https://github.com/mhcfa/f8/releases/download/v0.3.1/lbo-transaction.png)
 
 ## Trade-offs
 
