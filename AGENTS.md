@@ -56,16 +56,15 @@ Apply this boundary consistently across interactive and autonomous work:
 - Borrow concrete types (`&str`, `&[T]`, `Cow`) in internal passes and restrict `impl Into`/`impl AsRef` to public facades.
 - Keep `_core.pyi` synced with PyO3 exports and exceptions (`py.typed` present), release the GIL on CPU-bound work, and use `memoryview`/`bytes` buffer protocols for bulk data.
 
-### TypeScript & React
+### TypeScript
 
-- Parse external inputs, search params, and network payloads with `zod` instead of unverified `as` casts.
-- Pass `ref` directly as a prop (`React.RefAttributes<T>`) without `React.forwardRef`; compose variants with `cva`, merge classes with `cn`, and use semantic theme tokens.
+- Validate external inputs and network payloads at boundaries (e.g., with `zod`) instead of unverified `as` casts.
 
 ### Verification suite
 
 - Python: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest` (run `uv run maturin develop` first in PyO3 repos after Rust changes).
 - Rust: `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
-- TypeScript & React: `pnpm typecheck && pnpm lint && pnpm format:check && pnpm build` (run `pnpm build` first when TS imports generated or WASM artifacts; run `pnpm test` when defined).
+- TypeScript: `pnpm typecheck && pnpm lint && pnpm format:check && pnpm build` (run `pnpm build` first when TS imports generated or WASM artifacts; run `pnpm test` when defined).
 - Repository checks: Also run any extra verification gates declared in `docs/architecture.md`.
 
 ## Writing & git
