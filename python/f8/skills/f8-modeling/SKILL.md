@@ -34,16 +34,13 @@ Deterministic financial model compiler, in-memory evaluator, and Python DSL. Com
 - `f8 agent init [--dest DIR] [-f|--force]`: Scaffold `.agents/skills/f8-modeling` into workspace.
 - `f8 theme init [-f|--force]`: Write default `corporate_navy` theme to `theme.json`.
 
-## Authoring Principles
+## Recommended Conventions
 
-- Express derived metrics, totals, and linked values as `expr` formulas rather than computing or copying literals in Python.
-- Literal `measure` cells style as `input_text`, count as `measure_inputs`, and create no DAG edges for `recompute()` or live Excel propagation.
-- Placing a literal between inherited vector-formula cells triggers `VECTOR_LITERAL_OVERRIDE`, and unlinked source cells in `input_tables` trigger opt-in `UNREFERENCED_INPUT`.
-- Compilation permits finite numeric literals, while values outside `{0, 1, 2, -1, -2}` and `-0.0` outside exempt slots emit non-blocking `FORMULA_HARDCODED_LITERAL` (`references/diagnostics-and-errors.md`).
-- Move formula constants into labeled `Table["row", "col"]` input cells to clear `FORMULA_HARDCODED_LITERAL` and enable `recompute()` overrides.
-- Avoid interpolating computed numbers into `expr`; interpolation drops DAG edges and emits `FORMULA_HARDCODED_LITERAL` for non-exempt literals.
-- Split long unrolled chains into helpers or range slices (`SUM`, `SUMPRODUCT`, `NPV`) to stay within `FORMULA_COMPLEXITY` (`> 20` refs, `> 500` UTF-16).
-- Keep formulas within hard `F8Error` limits: `64` nesting depth, `255` arguments per call, and `8,192` lowered UTF-16 code units.
+- Live formulas over host pre-computation: Express derived metrics, totals, ratios, and cross-table or cross-sheet links (`Assump["tax_rate", "val"]`, `IS["ebitda", @col]`) as `expr` formulas rather than computing or copying values in Python.
+- Literal boundary: Reserve literal `measure` cells for historical actuals, raw data, explicit assumptions, and non-DAG outputs such as `recompute()` sweep tables; literals style as `input_text`, create no DAG edges, and can trigger `VECTOR_LITERAL_OVERRIDE` or opt-in `UNREFERENCED_INPUT`.
+- Named constants over inline literals: Put assumptions, unit conversions, scale shifts, and calendar conventions (`10000`, `365`) in labeled `Table["row", "col"]` input cells rather than inline literals or string interpolation; keep only dimensionless math (`0`, `1`, `2`, `-1`, `-2`) and exempt API slots inline to avoid `FORMULA_HARDCODED_LITERAL` (`references/diagnostics-and-errors.md`).
+- Helpers and range slices: Put multi-step logic in helper rows, columns, or tables and prefer range slices (`SUM`, `SUMPRODUCT`, `NPV`) over unrolled scalar chains; `f8` lowers verbatim, so slices emit Excel ranges (`SUM(C5:G5)`) and stay within `FORMULA_COMPLEXITY` (`> 20` refs, `> 500` UTF-16).
+- Pre-emission formula audit: Before emitting `.xlsx`, run `compiled.check()` with `input_tables` where relevant, confirm `compiled.has_errors()` is `False`, resolve actionable warnings, and spot-check `compiled.summary()` (`total_measure_inputs` vs. `total_formula_cells`) alongside `compiled.table(id).to_markdown("formulas")` on key tables.
 
 ## Core Contracts & Excel Divergences
 
@@ -57,6 +54,7 @@ Deterministic financial model compiler, in-memory evaluator, and Python DSL. Com
 - Omitted Excel functions: Volatile, dynamic-array spill, `ISBLANK`..`ISNA`, `COUNTA`, `*IFS`, `IPMT`..`NOMINAL`, `DAYS`, and legacy statistical aliases raise `F8Error` (Section 9 of `references/functions.md`).
 - Dates and lookups: `DATE` evaluates to `#NUM!` outside `1900..=9999` or on rollovers (use `EDATE` or `EOMONTH`), and wildcard `match_mode = 2` evaluates to `#VALUE!` (`references/functions.md`).
 - A1 lowering: Dynamic selectors (`@col`, `@row`, `prev`, `next`) lower to relative Excel refs on 0D and 1D rules; static `Table["r", "c"]` lowers to `$B$5` (`references/syntax-and-grid.md`).
+- Formula limits: Exceeding `64` nesting depth, `255` arguments per call, or `8,192` lowered UTF-16 code units raises `F8Error` (`references/functions.md`).
 - Scaling: Store `"percentage"` scaled `100x` (`0.05` -> `"5.0%"`) and `"basis_points"` unscaled (`55` -> `"55 bps"`; `0.0055` triggers `BASIS_POINTS_ROUNDED_ZERO`; `references/styling-and-formatting.md`, `references/diagnostics-and-errors.md`).
 
 ## Reference Index
