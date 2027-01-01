@@ -57,7 +57,7 @@ Cell methods (`value`, `num`, `formatted`, `inspect_cell`, `precedents_of`, `dep
 
 ### Whole-Workbook Markdown (`compiled.to_markdown`)
 
-- Header line reports disjoint cell counts plus diagnostic counts: `Cells: N (M inputs, F formulas, D descriptors, E empty) | Errors: X | Warnings: Y`.
+- Header line reports sheet, table, and disjoint cell counts plus diagnostic counts: `Sheets: S | Tables: T | Cells: N (M inputs, F formulas, D descriptors, E empty) | Errors: X | Warnings: Y`.
 - `detail` modes (`ModelMarkdownDetail`; invalid mode or non-`str` raises `SpecificationError`):
   - `"values"` (default): Compact unpadded GFM tables with formatted values, bold summary rows, `"—"` for empty measure cells, and scoped `## Runtime Errors` for `severity == "error"` failures sorted roots-first.
   - `"index"`: Coordinate catalog per table (`Columns:` with roles/headers; `Rows:` with section headers, IDs, descriptor labels, and `(subtotal)`/`(total)` tags), zero measure values (`show_ids` ignored), and scoped `## Runtime Errors`.
@@ -154,7 +154,7 @@ All inspection, diagnostic, and recompute `TypedDict`s, unions, protocols (`Mode
 - `TableSummary` counting: `row_count` includes section headers and row gutters, and `col_count` includes column gutters, whereas `cell_count` equals `formula_cells + empty_cells + descriptor_cells + measure_inputs` (`data_rows * data_cols`, classified in that precedence order). `ModelSummary.diagnostics_by_code` is sparse (non-zero codes only).
 - `SheetCellKind` `"overflow"` vs. `"empty"`: In `inspect_sheet`, `"overflow"` marks spanned `grid`-mode descriptor runway cells (`is_descriptor=True`, `value="Empty"`, owning `table_id`/`row_id`/`col_id`), while `"empty"` marks unowned sheet canvas.
 - Keys & notes: `TableInspection.cells` is keyed by `'Table["row", "col"]'`; `TableCellInfo.physical_a1` omits the sheet prefix (`"C14"`) whereas `CellInspection.physical_address` includes it (`"'Sheet'!C14"`). `TableCellInfo.note` and `RowInspection.note` expose cell and section-header notes.
-- Dependency truncation: `DependencyNode.truncation` (`"none" | "already_expanded" | "max_depth"`) marks why a node's children were not expanded (`already_expanded` takes precedence over `max_depth`); `transitive_count` always reflects full-DAG reachability; `max_depth=0` or `recursive=False, max_depth>1` raises `SpecificationError`.
+- Dependency truncation: `DependencyNode.truncation` (`"none" | "already_expanded" | "max_depth"`) marks why a node's children were not expanded (`already_expanded` takes precedence over `max_depth`); `transitive_count` always reflects full-DAG reachability; `max_depth < 1` (or non-`int`/`bool`) or `recursive=False, max_depth > 1` raises `SpecificationError`.
 
 ## 4. Structured Exception Hierarchy (`F8Error`)
 

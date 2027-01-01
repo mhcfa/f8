@@ -152,7 +152,7 @@ table.add_row(
 ```python
 @dataclass(frozen=True)
 class Cell:
-    value: CellValueLiteral | _Unset = _UNSET
+    value: CellValueLiteral = ...  # omit to leave unset; value=None sets an explicit empty cell
     expr: str | None = None
     style: SemanticStyle | None = None
     highlight: bool | None = None
@@ -168,8 +168,8 @@ type CellInputValue = CellValueLiteral | Cell | DetailedCellDict | CellOptionsDi
 type AxisSelector = str | Iterable[str] | slice
 
 table.set_cell(
-    row: str, col: str, cell: CellInputValue | _Unset = _UNSET,
-    value: CellValueLiteral | _Unset = _UNSET, expr: str | None = None,
+    row: str, col: str, cell: CellInputValue = ...,
+    value: CellValueLiteral = ..., expr: str | None = None,
     style: SemanticStyle | None = None, highlight: bool | None = None,
     shade: Shade | None = None, format: FormatPreset | None = None,
     decimals: int | None = None, currency: CurrencyCodeInput | None = None,
@@ -177,8 +177,8 @@ table.set_cell(
 ) -> Table
 
 table.set_cells(
-    row: AxisSelector, cols: AxisSelector, cell: CellInputValue | _Unset = _UNSET,
-    value: CellValueLiteral | _Unset = _UNSET, expr: str | None = None,
+    row: AxisSelector, cols: AxisSelector, cell: CellInputValue = ...,
+    value: CellValueLiteral = ..., expr: str | None = None,
     style: SemanticStyle | None = None, highlight: bool | None = None,
     shade: Shade | None = None, format: FormatPreset | None = None,
     decimals: int | None = None, currency: CurrencyCodeInput | None = None,
@@ -194,7 +194,7 @@ table.set_cells(
   - `decimals`: Integer `0..=14`; rejects `"integer"`, `"date"`, or `"text"` on the same spec level and rejects a 0D `cell.decimals` override under those effective formats; inherited 1D `decimals` clears to `None` under those presets. When effective `format` is `None`, explicit `decimals` applies the `"number"` mask in both in-memory formatting and `.xlsx` emission.
   - Unknown column key in `row.cells` raises `SpecificationError`.
 - Create vs. merge in `set_cell`/`set_cells`:
-  - Existing 0D entry in `row.cells`: merges non-`None` metadata while preserving existing `value`/`expr` unless a new payload is supplied.
+  - Existing 0D entry in `row.cells`: merges non-`None` metadata while preserving existing `value`/`expr` unless a new payload is supplied (omitting `value` preserves the existing payload, whereas `value=None` sets an explicit empty cell).
   - New 0D override (including cells currently filled by `row.expr`/`col.expr`): must pass `value`, `expr`, or `cell` payload, else `ValueError`.
 - `AxisSelector`: Accepts a single `str` ID, non-empty `Iterable[str]`, or inclusive `slice("start", "stop")` across declared data rows/columns (skipping gutters and section headers). Unknown IDs raise `KeyError`; open-ended, stepped, or inverted slices and empty iterables raise `ValueError`. `set_cells` validates all coordinates atomically before mutating.
 

@@ -89,10 +89,10 @@ ps = f8.PrintSetup(
 - Headers & footers:
   - `HeaderFooter` / `HeaderFooterDict` requires at least one of `left`, `center`, `right`. Placeholders: `{page}`, `{pages}`, `{sheet}`, `{model}`, `{date}`, plus `{{`/`}}` for literal braces (`&` is auto-escaped).
   - Excel Online caveat: `{date}` emits Excel `&D`; Desktop Excel evaluates it, whereas Excel Online PDF export omits `&D`; inline a static date string if targeting Excel Online.
-  - Validation (`SpecificationError`): Rejects unknown/unmatched `{...}`, control chars (including inside `{model}`), post-expansion empty/whitespace zones, raw `&[...]` Excel macros, `theme.typography.font_family` containing `"`, `,`, or `&` (stricter than general theme validation), and compiled header or footer strings exceeding `255` UTF-16 code units (including per-zone `&8&KRRGGBB&"<font>,Regular"` style prefixes).
+  - Validation (`SpecificationError`): Rejects unknown/unmatched `{...}`, control chars (including inside `{model}`), post-expansion empty/whitespace zones, the 8 case-sensitive `rust_xlsxwriter` macro tokens (`&[Page]`, `&[Pages]`, `&[Date]`, `&[Time]`, `&[Tab]`, `&[File]`, `&[Path]`, `&[Picture]`), `theme.typography.font_family` containing `"`, `,`, or `&` (stricter than general theme validation), and compiled header or footer strings exceeding `255` UTF-16 code units (including per-zone `&L`/`&C`/`&R` and `&8&KRRGGBB&"<font>,Regular"` prefixes).
 - Workbook-to-sheet cascade:
   - `Model(..., print=...)` accepts `PrintSetup | SheetPrintDict | None` to set defaults (requires `paper_size`; rejects `"none"` on `header`/`footer`).
-  - On `add_sheet(..., print=...)` / `Sheet(..., print=...)`, `None` inherits `model.print`, `"none"` disables printing on that sheet, and a `PrintSetup` or `SheetPrintOverrideDict` shallow-merges fields.
+  - On `add_sheet(..., print=...)` / `Sheet(..., model=model, print=...)`, `None` inherits `model.print`, `"none"` disables printing on that sheet, and a `PrintSetup` or `SheetPrintOverrideDict` shallow-merges fields (detached `Sheet` instances without `model` have no inherited base print config).
   - Overriding `header`/`footer` replaces that section wholesale; `header="none"` / `footer="none"` clears an inherited section. Unknown dict keys raise `ValueError` in builders and `SpecificationError` in raw `f8.compile()`.
 - Page breaks: `Band(..., page_break_before=True)` inserts a manual horizontal page break before Band `b > 0` (capped at `1,023` breaks per worksheet, else `SpecificationError`). Valid only when sheet `print` is enabled with `fit="fit_width"` (rejected on Band `0`, without `print`, or with `fit="fit_page"`). On vertically stacked sheets, switch to `set_bands` with bare `TableRef` + `Band([tbl], page_break_before=True)`:
 
@@ -118,8 +118,8 @@ sheet.set_bands(
 | `"multiple"`     | `1`                | `0..=14`            | No                  | `"12.5x"` / `"(12.5x)"` / `"0.0x"`               | Zero displays `-`             |
 | `"basis_points"` | `0`                | `0..=14`            | No                  | `150` -> `"150 bps"` / `"(150 bps)"` / `"0 bps"` | Unscaled; zero is `-`         |
 | `"integer"`      | `None`             | No                  | No                  | `"2024"` / `"(2024)"` / `"0"`                    | Zero displays `-`             |
-| `"date"`         | `None`             | No                  | No                  | `45657` -> `"2024-12-31"`                        | Excel serial (`yyyy-mm-dd`)   |
-| `"text"`         | `None`             | No                  | No                  | `"Sample"`                                       | Text mask (`@`)               |
+| `"date"`         | `None`             | No                  | No                  | `45657` -> `"2024-12-31"`                        | Excel serial (`yyyy-mm-dd_)`) |
+| `"text"`         | `None`             | No                  | No                  | `"Sample"`                                       | Text mask (`@_)`)             |
 | `None` (default) | `None`             | `0..=14`            | No                  | `"1,250"` / `"(12.5)"` / `"0"`                   | See default format note below |
 
 - Default (`None`) format behavior: With explicit `decimals`, both in-memory formatting and `.xlsx` emission use the `"number"` mask. Without `decimals`, in-memory formatting renders up to 1 decimal (trimming `.0`), while `.xlsx` emits `theme.number_formats.general` (`General_);(General);0_);@_)` by default) on `measure` cells and native Excel `General` on `descriptor` cells (or when a custom theme sets `general` to `"General"`/`""`).

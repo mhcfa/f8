@@ -60,7 +60,7 @@ Cell methods (`value`, `num`, `formatted`, `inspectCell`, `precedentsOf`, `depen
 
 `ModelMarkdownOptions`: `{ detail?: "values" | "index" | "layout", sheets?: readonly string[], tables?: readonly string[], showIds?: boolean }`.
 
-- Header line reports disjoint cell counts plus diagnostic counts: `Cells: N (M inputs, F formulas, D descriptors, E empty) | Errors: X | Warnings: Y`.
+- Header line reports sheet, table, and disjoint cell counts plus diagnostic counts: `Sheets: S | Tables: T | Cells: N (M inputs, F formulas, D descriptors, E empty) | Errors: X | Warnings: Y`.
 - `detail` modes (`ModelMarkdownDetail`; invalid value throws `SpecificationError`):
   - `"values"` (default): Compact unpadded GFM tables with formatted values, bold summary rows, `"—"` for empty measure cells, and scoped `## Runtime Errors` for `severity === "error"` failures sorted roots-first.
   - `"index"`: Coordinate catalog per table (`Columns:` with roles/headers; `Rows:` with section headers, IDs, descriptor labels, and `(subtotal)`/`(total)` tags), zero measure values (`showIds` ignored), and scoped `## Runtime Errors`.
@@ -157,7 +157,7 @@ const mdView = auditor.toMarkdown(view: TableViewMode, options?: Omit<TableMarkd
 - `TableSummary` counting: `rowCount` includes section headers and row gutters, and `colCount` includes column gutters, whereas `cellCount` equals `formulaCells + emptyCells + descriptorCells + measureInputs` (`dataRows * dataCols`, classified in that precedence order). `ModelSummary.diagnosticsByCode` is sparse (non-zero codes only).
 - `SheetCellKind` `"overflow"` vs. `"empty"`: In `inspectSheet`, `"overflow"` marks spanned `grid`-mode descriptor runway cells (`isDescriptor: true`, `value: "Empty"`, owning `tableId`/`rowId`/`colId`), while `"empty"` marks unowned sheet canvas.
 - Keys & notes: `TableInspection.cells` is keyed by `'Table["row", "col"]'`; `TableCellInfo.physicalA1` omits the sheet prefix (`"C14"`) whereas `CellInspection.physicalAddress` includes it (`"'Sheet'!C14"`). `TableCellInfo.note` and `RowInspection.note` expose cell and section-header notes.
-- Dependency truncation: `DependencyNode.truncation` (`"none" | "already_expanded" | "max_depth"`) marks why a node's children were not expanded (`already_expanded` takes precedence over `max_depth`); `transitiveCount` always reflects full-DAG reachability; `maxDepth: 0` or `{ recursive: false, maxDepth: 2 }` throws `SpecificationError`.
+- Dependency truncation: `DependencyNode.truncation` (`"none" | "already_expanded" | "max_depth"`) marks why a node's children were not expanded (`already_expanded` takes precedence over `max_depth`); `transitiveCount` always reflects full-DAG reachability; `maxDepth < 1` (or non-integer) or `{ recursive: false, maxDepth > 1 }` throws `SpecificationError`.
 
 ## 4. Structured Exception Hierarchy (`F8Error`)
 

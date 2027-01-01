@@ -59,14 +59,14 @@ All parameters require `Number`; aggregations follow Section 1 `descriptor` and 
 
 ### Composition Patterns for Omitted Conditional Aggregations
 
-`COUNTA`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `MINIFS`, and `MAXIFS` are omitted (`F8Error`). Use direct inclusion when the subset is fixed at compile time, and flag/helper formulas only when inclusion must react live to edited inputs in `.xlsx`:
+`COUNTA`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `MINIFS`, and `MAXIFS` are omitted (throw `F8Error`). Choose between compile-time subsets (when membership is known at compile time) and live flag/helper formulas (when inclusion must react to edited inputs in `.xlsx`):
 
-- Compile-time subset (`SUM`/`AVERAGE`/`MEDIAN`/`STDEV.S`/`MIN`/`MAX`, including excluded formula cells): Reference only included cells via contiguous group slices (`T["r1".."r2", @col]`) or variadic refs (`MEDIAN(T["p1", "ev"], T["p3", "ev"])`) so Excel range highlights match the exact included set.
-  - For excluded display cells without a meaningful numeric value (e.g. negative-denominator multiples), use a static 0D text label such as `"NM"` (valid in formatted `measure` columns when unreferenced by numeric slices) rather than `null` inside a wider `start..end` slice.
+- Compile-time subset (`SUM`/`AVERAGE`/`COUNT`/`MEDIAN`/`STDEV.S`/`MIN`/`MAX`, plus single-slice `PERCENTILE.INC`): Supported compile-time patterns are contiguous slices (`T["r1".."r2", @col]`), variadic point refs (`MEDIAN(T["p1", "ev"], T["p3", "ev"])`), or sparse `null` cells inside a wider `start..end` slice (skipped with zero errors or warnings per Section 1).
+  - Mechanical trade-offs: Static 0D text labels (such as `"NM"`) in formatted `measure` columns must remain outside numeric slices (including text inside a numeric slice throws `F8Error`) and can trigger `GRID_MEASURE_TEXT_INFLATION` on `grid` sheets; variadic lists exceeding `20` AST references trigger the non-blocking `FORMULA_COMPLEXITY` warning (each `start..end` slice counts as 1 reference).
 - Live conditional sum: Helper `IF(cond, value, 0)` + `SUM(...)`, or `0`/`1` flag `IF(cond, 1, 0)` + `SUMPRODUCT(values, flags)`.
 - Live conditional count: `0`/`1` flag `IF(cond, 1, 0)` (combine via `AND`/`OR`) + `SUM(flags)`.
 - Live conditional average: `SUMPRODUCT(values, flags) / SUM(flags)` for finite values, or `SUM(zeroed_helper) / SUM(flags)` when excluded cells may be `NA()` (`SUMPRODUCT` propagates `#N/A` even against `0`; `SUM(flags) = 0` -> `#DIV/0!`).
-- Live conditional `MIN`/`MAX`/`MEDIAN`: Prefer compile-time inclusion or scenario recompilation. If `MIN`/`MAX` must adapt live in Excel, pair a sentinel helper (`IF(flag = 1, value, sentinel)` above/below the metric's range) with an empty-match guard (`IF(SUM(flag) > 0, MIN(helper), NA())`); dynamic conditional `MEDIAN` has no non-array Excel equivalent.
+- Live conditional `MIN`/`MAX`/`MEDIAN`: Dynamic conditional `MIN`/`MAX` can use a sentinel helper (`IF(flag = 1, value, sentinel)` above/below the metric's range) paired with an empty-match guard (`IF(SUM(flag) > 0, MIN(helper), NA())`), but sentinels silently fail if live inputs cross the bound and inline sentinels outside `{0, 1, 2, -1, -2}` trigger the non-blocking `FORMULA_HARDCODED_LITERAL` warning (use a labeled input cell for the sentinel, or a compile-time subset / `recompute()` when membership is fixed). Dynamic conditional `MEDIAN` has no non-array Excel equivalent.
 
 ## 3. Statistical (5)
 
