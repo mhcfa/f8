@@ -287,7 +287,7 @@ fn test_models_emit_in_memory() {
         );
     }
 
-    // Verify uncached formula emission (<f> present, <v> omitted for formulas)
+    // Verify uncached formula emission (<f> present, default <v>0</v> placeholder instead of evaluated Pass 4 result)
     let uncached_options = EmissionOptions {
         title: Some("Excel Parity Verification (Uncached)".to_string()),
         author: Some("f8 Parity Engine".to_string()),
@@ -331,8 +331,9 @@ fn test_models_emit_in_memory() {
         "Parity check formulas must grade error cases via ISERROR"
     );
     assert!(
-        !uncached_sheet_xml.contains("<f>ABS(-42.5)</f><v>42.5</v>"),
-        "Uncached mode must not write evaluated value into formula result tag"
+        !uncached_sheet_xml.contains("<f>ABS(-42.5)</f><v>42.5</v>")
+            && uncached_sheet_xml.contains("<f>ABS(-42.5)</f><v>0</v>"),
+        "Uncached mode must emit default <v>0</v> placeholder instead of evaluated Pass 4 result"
     );
 
     // Verify cached formula emission (<f> present with cached <v> tag)
@@ -451,8 +452,9 @@ fn test_models_emit_in_memory() {
 #[test]
 fn test_migrated_parity_cases_rejected_with_f8_error() {
     use f8_core::compiler::ErrorDiagnostic;
-    use f8_core::model::id::ColId;
+    use f8_core::model::id::{ColId, RowId, TableId};
     use f8_core::model::table::{CellInput, RowSpec};
+    use f8_core::value::{CellValue, ExcelError};
 
     let migrated_compile_errors = [
         "ABS(\"invalid\")",
@@ -501,14 +503,20 @@ fn test_migrated_parity_cases_rejected_with_f8_error() {
     for formula in migrated_compile_errors {
         let (manifest, mut tables) = fixtures::parity_suite::build_parity_model();
         // Inject the migrated invalid formula into MathParity["abs", "formula_val"] and neutralize its downstream parity_status
-        if let RowSpec::Data(abs_row) = &mut tables[1].rows[0] {
-            abs_row
-                .cells
-                .insert(ColId::from("formula_val"), CellInput::formula(formula));
-            abs_row
-                .cells
-                .insert(ColId::from("parity_status"), CellInput::string("N/A"));
-        }
+        assert_eq!(tables[1].id, TableId::from("MathParity"));
+        let RowSpec::Data(abs_row) = &mut tables[1].rows[0] else {
+            panic!(
+                "Expected MathParity.rows[0] to be RowSpec::Data(\"abs\"), got {:?}",
+                tables[1].rows[0]
+            );
+        };
+        assert_eq!(abs_row.id, RowId::from("abs"));
+        abs_row
+            .cells
+            .insert(ColId::from("formula_val"), CellInput::formula(formula));
+        abs_row
+            .cells
+            .insert(ColId::from("parity_status"), CellInput::string("N/A"));
         let err = Compiler::compile(&manifest, &tables)
             .expect_err(&format!("expected F8Error on migrated formula '{formula}'"));
         assert!(
@@ -517,40 +525,95 @@ fn test_migrated_parity_cases_rejected_with_f8_error() {
         );
     }
 
-    for valid_formula in [
-        "IF(FALSE, YEAR(SeedData[\"r2\", \"sparse\"]), 2024)",
-        "IF(FALSE, YEAR(0), 2024)",
-        "CHOOSE(5, 100, 200, 300)",
-        "INDEX(SeedData[\"r1\"..\"r4\", \"num_a\"], 5)",
-        "ROUND(10, IF(FALSE, 2, 2.5))",
-        "XLOOKUP(\"G*\", SeedData[\"r1\"..\"r4\", \"category\"], SeedData[\"r1\"..\"r4\", \"num_a\"], _, 2)",
-        "XLOOKUP(\"Alpha\", SeedData[\"r1\"..\"r4\", \"category\"], SeedData[\"r1\"..\"r4\", \"num_a\"], _, 99)",
-        "XMATCH(\"Alpha\", SeedData[\"r1\"..\"r4\", \"category\"], 0, 2)",
-        "XMATCH(20, SeedData[\"r1\"..\"r4\", \"num_a\"], 0, -2)",
-        "XNPV(0.1, SeedData[\"r1\"..\"r4\", \"date\"], SeedData[\"r1\"..\"r4\", \"cash_flow\"])",
-        "DATE(24, 12, 31)",
-        "DATE(2024, 14, 1)",
-        "DATE(2024, 6, 31)",
-        "DATE(2025, 2, 29)",
-        "DATE(10000, 1, 1)",
-        "YEARFRAC(DATE(2024, 1, 1), DATE(2024, 7, 1), 5)",
-        "PMT(0.05, 10, -1000, 0, 2)",
-        "YEAR(0)",
-        "YEAR(SeedData[\"r2\", \"sparse\"])",
-    ] {
+    let valid_runtime_cases: [(&str, CellValue); 19] = [
+        (
+            "IF(FALSE, YEAR(SeedData[\"r2\", \"sparse\"]), 2024)",
+            CellValue::Number(2024.0),
+        ),
+        ("IF(FALSE, YEAR(0), 2024)", CellValue::Number(2024.0)),
+        (
+            "CHOOSE(5, 100, 200, 300)",
+            CellValue::Error(ExcelError::Value),
+        ),
+        (
+            "INDEX(SeedData[\"r1\"..\"r4\", \"num_a\"], 5)",
+            CellValue::Error(ExcelError::Ref),
+        ),
+        (
+            "ROUND(10, IF(FALSE, 2, 2.5))",
+            CellValue::Error(ExcelError::Num),
+        ),
+        (
+            "XLOOKUP(\"G*\", SeedData[\"r1\"..\"r4\", \"category\"], SeedData[\"r1\"..\"r4\", \"num_a\"], _, 2)",
+            CellValue::Error(ExcelError::Value),
+        ),
+        (
+            "XLOOKUP(\"Alpha\", SeedData[\"r1\"..\"r4\", \"category\"], SeedData[\"r1\"..\"r4\", \"num_a\"], _, 99)",
+            CellValue::Error(ExcelError::Value),
+        ),
+        (
+            "XMATCH(\"Alpha\", SeedData[\"r1\"..\"r4\", \"category\"], 0, 2)",
+            CellValue::Error(ExcelError::Value),
+        ),
+        (
+            "XMATCH(20, SeedData[\"r1\"..\"r4\", \"num_a\"], 0, -2)",
+            CellValue::Error(ExcelError::Value),
+        ),
+        (
+            "XNPV(0.1, SeedData[\"r1\"..\"r4\", \"date\"], SeedData[\"r1\"..\"r4\", \"cash_flow\"])",
+            CellValue::Error(ExcelError::Num),
+        ),
+        ("DATE(24, 12, 31)", CellValue::Error(ExcelError::Num)),
+        ("DATE(2024, 14, 1)", CellValue::Error(ExcelError::Num)),
+        ("DATE(2024, 6, 31)", CellValue::Error(ExcelError::Num)),
+        ("DATE(2025, 2, 29)", CellValue::Error(ExcelError::Num)),
+        ("DATE(10000, 1, 1)", CellValue::Error(ExcelError::Num)),
+        (
+            "YEARFRAC(DATE(2024, 1, 1), DATE(2024, 7, 1), 5)",
+            CellValue::Error(ExcelError::Num),
+        ),
+        (
+            "PMT(0.05, 10, -1000, 0, 2)",
+            CellValue::Error(ExcelError::Num),
+        ),
+        ("YEAR(0)", CellValue::Error(ExcelError::Num)),
+        (
+            "YEAR(SeedData[\"r2\", \"sparse\"])",
+            CellValue::Error(ExcelError::Num),
+        ),
+    ];
+
+    for (valid_formula, expected) in valid_runtime_cases {
         let (manifest, mut tables) = fixtures::parity_suite::build_parity_model();
-        if let RowSpec::Data(abs_row) = &mut tables[1].rows[0] {
-            abs_row.cells.insert(
-                ColId::from("formula_val"),
-                CellInput::formula(valid_formula),
+        assert_eq!(tables[1].id, TableId::from("MathParity"));
+        let RowSpec::Data(abs_row) = &mut tables[1].rows[0] else {
+            panic!(
+                "Expected MathParity.rows[0] to be RowSpec::Data(\"abs\"), got {:?}",
+                tables[1].rows[0]
             );
-            abs_row
-                .cells
-                .insert(ColId::from("parity_status"), CellInput::string("N/A"));
-        }
-        assert!(
-            Compiler::compile(&manifest, &tables).is_ok(),
-            "expected formula '{valid_formula}' to compile cleanly"
+        };
+        assert_eq!(abs_row.id, RowId::from("abs"));
+        abs_row.cells.insert(
+            ColId::from("formula_val"),
+            CellInput::formula(valid_formula),
+        );
+        abs_row
+            .cells
+            .insert(ColId::from("parity_status"), CellInput::string("N/A"));
+
+        let compiled = Compiler::compile(&manifest, &tables).unwrap_or_else(|err| {
+            panic!("expected formula '{valid_formula}' to compile cleanly, got {err:?}")
+        });
+        let actual = compiled
+            .cell_value(
+                &TableId::from("MathParity"),
+                &RowId::from("abs"),
+                &ColId::from("formula_val"),
+            )
+            .expect("MathParity[\"abs\", \"formula_val\"] must exist");
+        assert_eq!(
+            actual, expected,
+            "unexpected evaluated CellValue for '{valid_formula}'"
         );
     }
 }
@@ -560,12 +623,13 @@ fn test_migrated_parity_cases_rejected_with_f8_error() {
 fn test_parity_oracle_detects_evaluation_divergence() {
     let (manifest, mut tables) = fixtures::parity_suite::build_parity_model();
     // Perturb SeedData["r1", "num_a"] from 10.0 to 11.0 while pinned expected_val constants stay fixed
-    if let f8_core::model::table::RowSpec::Data(r1) = &mut tables[0].rows[0] {
-        r1.cells.insert(
-            f8_core::model::id::ColId::from("num_a"),
-            f8_core::model::table::CellInput::number(11.0),
-        );
-    }
+    let f8_core::model::table::RowSpec::Data(r1) = &mut tables[0].rows[0] else {
+        panic!("Expected SeedData.rows[0] to be RowSpec::Data(\"r1\")");
+    };
+    r1.cells.insert(
+        f8_core::model::id::ColId::from("num_a"),
+        f8_core::model::table::CellInput::number(11.0),
+    );
     let evaluated =
         Compiler::evaluate(&manifest, &tables).expect("Perturbed parity model must evaluate");
     fixtures::parity_suite::assert_evaluated_parity(&evaluated);
@@ -760,8 +824,9 @@ fn test_export_xlsx_to_disk() {
         "Formulas must be emitted in parity export"
     );
     assert!(
-        !parity_sheet_xml.contains("<f>ABS(-42.5)</f><v>42.5</v>"),
-        "Uncached mode must not cache formula results"
+        !parity_sheet_xml.contains("<f>ABS(-42.5)</f><v>42.5</v>")
+            && parity_sheet_xml.contains("<f>ABS(-42.5)</f><v>0</v>"),
+        "Uncached mode must emit default <v>0</v> placeholder instead of cached Pass 4 result"
     );
 
     // 5. Export Public Trading Comparables Model

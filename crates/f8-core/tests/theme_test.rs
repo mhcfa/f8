@@ -278,12 +278,17 @@ fn test_scenario_7_rejection_of_invalid_theme_configurations() {
         ModelError::InvalidThemeColor { field, color } if field == "table_title_fill" && color == "blue"
     ));
 
-    // 2. Non-positive metric
+    // 2. Out-of-range metric
     let mut theme = Theme::corporate_navy();
     theme.metrics.gutter_col_width = 0.0;
     assert!(matches!(
         theme.validate().unwrap_err(),
-        ModelError::InvalidThemeMetric { metric, value } if metric == "gutter_col_width" && value == 0.0
+        ModelError::InvalidThemeMetric {
+            metric,
+            value,
+            min,
+            max,
+        } if metric == "gutter_col_width" && value == 0.0 && min == 0.5 && max == 255.0
     ));
 
     let mut theme = Theme::corporate_navy();
@@ -686,4 +691,270 @@ fn test_scenario_15_uniform_trailing_alignment_defaults_and_general_serde() {
         parsed.validate().expect("opt-out theme validates");
         assert_eq!(parsed.number_formats.general, opt_out);
     }
+}
+
+#[test]
+fn test_excel_safe_theme_metric_and_font_family_bounds() {
+    use f8_core::compiler::{Compiler, CompilerError, ErrorDiagnostic, LayoutError};
+    use f8_core::model::{
+        ColumnSpec, HeaderFooterSpec, MAX_CHAR_WIDTH_MULTIPLIER, MAX_COL_PADDING,
+        MAX_EXCEL_FONT_FAMILY_UTF16, MAX_THEME_COL_WIDTH, MAX_THEME_FONT_SIZE,
+        MIN_CHAR_WIDTH_MULTIPLIER, MIN_COL_PADDING, MIN_THEME_COL_WIDTH, MIN_THEME_FONT_SIZE,
+        PaperSize, RowSpec, SheetLayoutSpec, SheetPrintSpec, SheetSpec, TableId, TableSpec,
+    };
+
+    assert_eq!(MIN_THEME_FONT_SIZE, 1.0);
+    assert_eq!(MAX_THEME_FONT_SIZE, 409.0);
+    assert_eq!(MAX_EXCEL_FONT_FAMILY_UTF16, 31);
+    assert_eq!(MIN_THEME_COL_WIDTH, 0.5);
+    assert_eq!(MAX_THEME_COL_WIDTH, 255.0);
+    assert_eq!(MIN_CHAR_WIDTH_MULTIPLIER, 0.1);
+    assert_eq!(MAX_CHAR_WIDTH_MULTIPLIER, 10.0);
+    assert_eq!(MIN_COL_PADDING, 0.0);
+    assert_eq!(MAX_COL_PADDING, 255.0);
+
+    let make_table = || {
+        let mut t = TableSpec::new("T1", "Theme Bounds");
+        t.columns.push(ColumnSpec::new("c1").with_header("Val"));
+        t.rows.push(RowSpec::new("r1").with_cell("c1", 10.0));
+        t
+    };
+    let manifest_with_theme =
+        |theme: Theme, layout: SheetLayoutSpec, print: Option<SheetPrintSpec>| ProjectManifest {
+            model_name: "ThemeBounds".to_string(),
+            theme: ThemeSpec::Custom(Box::new(theme)),
+            sheets: vec![SheetSpec {
+                name: "Model".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout,
+                print,
+                bands: SheetSpec::stacked_bands([TableId::from("T1")]),
+            }],
+        };
+
+    // 1. Out-of-bounds width metrics (0.5..=255.0)
+    let bad_widths = [
+        -0.0,
+        0.0,
+        0.01,
+        0.49,
+        255.01,
+        1e9,
+        1e-300,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for metric_name in ["gutter_col_width", "min_col_width", "max_col_width"] {
+        for bad in bad_widths {
+            let mut theme = Theme::corporate_navy();
+            match metric_name {
+                "gutter_col_width" => theme.metrics.gutter_col_width = bad,
+                "min_col_width" => theme.metrics.min_col_width = bad,
+                "max_col_width" => theme.metrics.max_col_width = bad,
+                _ => unreachable!(),
+            }
+            let err = theme.validate().unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ModelError::InvalidThemeMetric { ref metric, min, max, .. }
+                        if metric == metric_name && min == 0.5 && max == 255.0
+                ),
+                "expected InvalidThemeMetric(0.5..=255.0) for {metric_name}={bad:?}, got {err:?}"
+            );
+            let comp_err = Compiler::compile(
+                &manifest_with_theme(theme, SheetLayoutSpec::Auto, None),
+                &[make_table()],
+            )
+            .unwrap_err();
+            assert!(matches!(
+                comp_err.diagnostic(),
+                ErrorDiagnostic::SpecificationError { table: None, .. }
+            ));
+        }
+    }
+
+    // 2. Out-of-bounds char_width_multiplier (0.1..=10.0)
+    for bad in [0.0, -0.0, 0.05, 0.099, 10.1, 1e308, f64::NAN, f64::INFINITY] {
+        let mut theme = Theme::corporate_navy();
+        theme.metrics.char_width_multiplier = bad;
+        let err = theme.validate().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ModelError::InvalidThemeMetric { ref metric, min, max, .. }
+                    if metric == "char_width_multiplier" && min == 0.1 && max == 10.0
+            ),
+            "expected InvalidThemeMetric(0.1..=10.0) for char_width_multiplier={bad:?}, got {err:?}"
+        );
+    }
+
+    // 3. Out-of-bounds col_padding (0.0..=255.0)
+    for bad in [
+        -0.1,
+        -1.0,
+        255.1,
+        1e9,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let mut theme = Theme::corporate_navy();
+        theme.metrics.col_padding = bad;
+        let err = theme.validate().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ModelError::InvalidThemeMetric { ref metric, min, max, .. }
+                    if metric == "col_padding" && min == 0.0 && max == 255.0
+            ),
+            "expected InvalidThemeMetric(0.0..=255.0) for col_padding={bad:?}, got {err:?}"
+        );
+    }
+
+    // 4. Out-of-bounds typography sizes (1.0..=409.0)
+    let bad_sizes = [0.0, 0.5, 0.99, 409.5, 500.0, f64::NAN, f64::INFINITY];
+    for size_field in [
+        "title_size",
+        "subtitle_size",
+        "super_header_size",
+        "col_header_size",
+        "section_header_size",
+        "data_size",
+    ] {
+        for bad in bad_sizes {
+            let mut theme = Theme::corporate_navy();
+            match size_field {
+                "title_size" => theme.typography.title_size = bad,
+                "subtitle_size" => theme.typography.subtitle_size = bad,
+                "super_header_size" => theme.typography.super_header_size = bad,
+                "col_header_size" => theme.typography.col_header_size = bad,
+                "section_header_size" => theme.typography.section_header_size = bad,
+                "data_size" => theme.typography.data_size = bad,
+                _ => unreachable!(),
+            }
+            let err = theme.validate().unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ModelError::InvalidThemeMetric { ref metric, min, max, .. }
+                        if metric == size_field && min == 1.0 && max == 409.0
+                ),
+                "expected InvalidThemeMetric(1.0..=409.0) for {size_field}={bad:?}, got {err:?}"
+            );
+        }
+    }
+
+    // 5. Invalid font_family (empty, whitespace, control chars, > 31 UTF-16 code units)
+    let too_long_bmp = "A".repeat(32);
+    let too_long_astral = "😀".repeat(16); // 32 UTF-16 code units
+    for bad_font in [
+        "",
+        "   ",
+        "Aptos\0Bad",
+        "Aptos\nBad",
+        "Aptos\tBad",
+        "Aptos\rBad",
+        too_long_bmp.as_str(),
+        too_long_astral.as_str(),
+    ] {
+        let mut theme = Theme::corporate_navy();
+        theme.typography.font_family = bad_font.to_string();
+        let err = theme.validate().unwrap_err();
+        assert!(
+            matches!(err, ModelError::InvalidThemeFontFamily { ref font_family, .. } if font_family == bad_font),
+            "expected InvalidThemeFontFamily for {bad_font:?}, got {err:?}"
+        );
+        let comp_err = Compiler::compile(
+            &manifest_with_theme(theme, SheetLayoutSpec::Auto, None),
+            &[make_table()],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            comp_err.diagnostic(),
+            ErrorDiagnostic::SpecificationError { table: None, .. }
+        ));
+    }
+
+    // 6. Boundary-valid themes succeed
+    let mut min_bound_theme = Theme::corporate_navy();
+    min_bound_theme.metrics.gutter_col_width = 0.5;
+    min_bound_theme.metrics.min_col_width = 0.5;
+    min_bound_theme.metrics.max_col_width = 0.5;
+    min_bound_theme.metrics.char_width_multiplier = 0.1;
+    min_bound_theme.metrics.col_padding = -0.0;
+    min_bound_theme.typography.title_size = 1.0;
+    min_bound_theme.typography.subtitle_size = 1.0;
+    min_bound_theme.typography.super_header_size = 1.0;
+    min_bound_theme.typography.col_header_size = 1.0;
+    min_bound_theme.typography.section_header_size = 1.0;
+    min_bound_theme.typography.data_size = 1.0;
+    min_bound_theme.typography.font_family = "A".repeat(31);
+    min_bound_theme
+        .validate()
+        .expect("min boundary theme must validate");
+
+    let mut max_bound_theme = Theme::corporate_navy();
+    max_bound_theme.metrics.gutter_col_width = 255.0;
+    max_bound_theme.metrics.min_col_width = 255.0;
+    max_bound_theme.metrics.max_col_width = 255.0;
+    max_bound_theme.metrics.char_width_multiplier = 10.0;
+    max_bound_theme.metrics.col_padding = 255.0;
+    max_bound_theme.typography.title_size = 409.0;
+    max_bound_theme.typography.subtitle_size = 409.0;
+    max_bound_theme.typography.super_header_size = 409.0;
+    max_bound_theme.typography.col_header_size = 409.0;
+    max_bound_theme.typography.section_header_size = 409.0;
+    max_bound_theme.typography.data_size = 409.0;
+    max_bound_theme.typography.font_family = format!("{}A", "😀".repeat(15)); // 31 UTF-16 units
+    max_bound_theme
+        .validate()
+        .expect("max boundary theme must validate");
+
+    // 7. min_col_width = 0.5 still yields LayoutError::GridColWidthOutOfBounds on grid sheets
+    let mut narrow_grid_theme = Theme::corporate_navy();
+    narrow_grid_theme.metrics.min_col_width = 0.5;
+    let grid_err = Compiler::compile(
+        &manifest_with_theme(narrow_grid_theme, SheetLayoutSpec::grid(), None),
+        &[make_table()],
+    )
+    .unwrap_err();
+    assert!(matches!(
+        grid_err,
+        CompilerError::Layout(LayoutError::GridColWidthOutOfBounds { width, min, max, .. })
+            if width == 0.5 && min == 1.0 && max == 255.0
+    ));
+
+    // 8. "Aptos\"Bad" passes theme.validate() without print headers/footers, and yields
+    //    InvalidPrintThemeFont when print headers/footers are configured
+    let mut quote_font_theme = Theme::corporate_navy();
+    quote_font_theme.typography.font_family = "Aptos\"Bad".to_string();
+    quote_font_theme
+        .validate()
+        .expect("quote in font_family allowed outside print headers/footers");
+    Compiler::compile(
+        &manifest_with_theme(quote_font_theme.clone(), SheetLayoutSpec::Auto, None),
+        &[make_table()],
+    )
+    .expect("compile without print headers/footers must succeed");
+
+    let mut print_with_hf = SheetPrintSpec::new(PaperSize::A4);
+    print_with_hf.header = Some(HeaderFooterSpec {
+        left: Some("Header".to_string()),
+        center: None,
+        right: None,
+    });
+    let print_err = Compiler::compile(
+        &manifest_with_theme(quote_font_theme, SheetLayoutSpec::Auto, Some(print_with_hf)),
+        &[make_table()],
+    )
+    .unwrap_err();
+    assert!(matches!(
+        print_err,
+        CompilerError::Model(ModelError::InvalidPrintThemeFont { ref sheet, .. })
+            if sheet == "Model"
+    ));
 }

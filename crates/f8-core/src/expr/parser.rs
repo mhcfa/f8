@@ -7,6 +7,7 @@ use crate::expr::ast::{
 };
 use crate::expr::error::ParseError;
 use crate::model::id::{ColId, RowId, TableId};
+use crate::model::is_unsigned_sci_word;
 
 /// Lexical token recognized by the formula tokenizer.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,17 +154,24 @@ pub(crate) struct SpannedToken<'a> {
 pub(crate) struct TokenStream<'a> {
     tokens: Vec<SpannedToken<'a>>,
     pos: usize,
-    source_len: usize,
+    source: &'a str,
 }
 
 impl<'a> TokenStream<'a> {
-    /// Creates a new token stream cursor over the given tokens and input source byte length.
-    pub fn new(tokens: Vec<SpannedToken<'a>>, source_len: usize) -> Self {
+    /// Creates a new token stream cursor over the given tokens and original input source.
+    pub fn new(tokens: Vec<SpannedToken<'a>>, source: &'a str) -> Self {
         Self {
             tokens,
             pos: 0,
-            source_len,
+            source,
         }
+    }
+
+    /// Returns the raw source slice covered by `st`.
+    pub fn slice(&self, st: &SpannedToken<'a>) -> &'a str {
+        self.source
+            .get(st.offset..st.offset.saturating_add(st.len))
+            .unwrap_or("")
     }
 
     /// Peeks at the next spanned token without advancing the cursor.
@@ -201,7 +209,7 @@ impl<'a> TokenStream<'a> {
 
     /// Returns the byte offset of the current cursor position.
     pub fn current_offset(&self) -> usize {
-        self.peek().map_or(self.source_len, |st| st.offset)
+        self.peek().map_or(self.source.len(), |st| st.offset)
     }
 
     /// Returns `true` if all tokens have been consumed.
@@ -740,7 +748,7 @@ pub(crate) fn parse_expr_str(input: &str) -> Result<Expr, ParseError> {
         });
     }
 
-    let mut stream = TokenStream::new(tokens, input.len());
+    let mut stream = TokenStream::new(tokens, input);
     let expr = parse_expression(&mut stream, 0)?;
 
     if !stream.is_empty() {
@@ -1048,13 +1056,6 @@ fn parse_bracket_access(
     Ok(Expr::Reference(TableRef::new(table, row, col)))
 }
 
-/// Returns `true` if `word` (with `int_digits` leading ASCII digits) has the form `[0-9]+[eE][0-9]+`.
-pub(crate) fn is_unsigned_sci_word(word: &str, int_digits: usize) -> bool {
-    word.len() > int_digits + 1
-        && matches!(word.as_bytes().get(int_digits), Some(b'e' | b'E'))
-        && word[int_digits + 1..].bytes().all(|b| b.is_ascii_digit())
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OffsetAxis {
     Row,
@@ -1100,27 +1101,33 @@ fn parse_relative_offset(
 
     let k = if stream.peek_token() == Some(&Token::LParen) {
         stream.advance();
-        let k = match stream.consume() {
-            Some(num_st) => {
-                if let Token::Number(n) = num_st.token
-                    && n.is_finite()
-                    && n.fract() == 0.0
-                    && (1.0..=f64::from(i32::MAX)).contains(&n)
-                {
-                    n as u32
-                } else {
-                    return Err(ParseError::UnexpectedToken {
-                        expected: "positive integer offset",
-                        found: num_st.token.to_string(),
-                        offset: num_st.offset,
-                    });
-                }
-            }
-            None => {
-                return Err(ParseError::UnexpectedEof {
-                    expected: expected_rparen,
+        let Some(num_st) = stream.peek() else {
+            return Err(ParseError::UnexpectedEof {
+                expected: "positive integer offset",
+            });
+        };
+        let k = if matches!(num_st.token, Token::Number(_)) {
+            let raw = stream.slice(num_st);
+            if !raw.is_empty()
+                && raw.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(val) = raw.parse::<u32>()
+                && (1..=(i32::MAX as u32)).contains(&val)
+            {
+                stream.advance();
+                val
+            } else {
+                return Err(ParseError::UnexpectedToken {
+                    expected: "positive integer offset",
+                    found: raw.to_string(),
+                    offset: num_st.offset,
                 });
             }
+        } else {
+            return Err(ParseError::UnexpectedToken {
+                expected: "positive integer offset",
+                found: num_st.token.to_string(),
+                offset: num_st.offset,
+            });
         };
         let _ = stream.expect(&Token::RParen, expected_rparen)?;
         k

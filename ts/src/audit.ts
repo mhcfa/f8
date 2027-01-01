@@ -17,12 +17,13 @@ import type {
   TableViewMode,
 } from "./types.js"
 import {
+  defineDataProperty,
   describeValueKind,
   isPlainObject,
   parseFormattedOptions,
   validateOptionObject,
 } from "./validation.js"
-import { formatCellValue, renderCheckReportMarkdown } from "./wasm.js"
+import { formatCellValue } from "./wasm.js"
 
 const ALLOWED_TABLE_MARKDOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   "view",
@@ -38,21 +39,25 @@ const ALLOWED_TABLE_MARKDOWN_OPTION_KEYS_WITHOUT_VIEW: ReadonlySet<string> =
 
 function parseOptionalStringArray(
   value: unknown,
-  optionName: "rows" | "cols",
+  contextLabel: string,
   itemLabel: string
 ): readonly string[] | undefined {
   if (value === undefined) {
     return undefined
   }
   if (!Array.isArray(value)) {
-    const msg = `Invalid toMarkdown option '${optionName}': expected an array of ${itemLabel}`
+    const msg = `Invalid ${contextLabel}: expected an array of ${itemLabel}`
     throw new SpecificationError(msg, null, msg)
   }
   const result: string[] = []
   for (let i = 0; i < value.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(value, i)) {
+      const msg = `Invalid ${contextLabel}: expected an array of ${itemLabel}`
+      throw new SpecificationError(msg, null, msg)
+    }
     const item: unknown = value[i]
     if (typeof item !== "string") {
-      const msg = `Invalid toMarkdown option '${optionName}': expected an array of ${itemLabel}`
+      const msg = `Invalid ${contextLabel}: expected an array of ${itemLabel}`
       throw new SpecificationError(msg, null, msg)
     }
     result.push(item)
@@ -127,18 +132,43 @@ export function unboxCellValue(val: unknown): CellScalarValue {
   return null
 }
 
+function normalizeInlineText(text: string): string {
+  return text.replace(/\r\n|\r|\n/g, " ")
+}
+
 function escapeMarkdownCell(text: string): string {
-  return text.replace(/\r\n|\r|\n/g, " ").replace(/\|/g, "\\|")
+  const normalized = normalizeInlineText(text)
+  if (!normalized.includes("|")) {
+    return normalized
+  }
+  return normalized.replace(
+    /(\\*)(\|)/g,
+    (_match, slashes: string) => `${"\\".repeat(slashes.length * 2 + 1)}|`
+  )
 }
 
 function formatCompactMarkdownRow(cells: readonly string[]): string {
   return `|${cells.map((cell) => (cell ? ` ${cell} ` : " ")).join("|")}|`
 }
 
+function formatSectionHeaderRow(
+  sectionTitle: string,
+  colCount: number
+): string {
+  const trimmed = normalizeInlineText(sectionTitle).trim()
+  const firstCell = trimmed ? `**${escapeMarkdownCell(trimmed)}**` : ""
+  const cells: string[] = [firstCell]
+  for (let i = 1; i < colCount; i++) {
+    cells.push("")
+  }
+  return formatCompactMarkdownRow(cells)
+}
+
 interface RenderColumn {
   readonly id: string | null
   readonly header: string
   readonly isDescriptor: boolean
+  readonly isFirstDescriptor: boolean
 }
 
 function cloneNextAction(action: NextAction, freeze = false): NextAction {
@@ -190,28 +220,15 @@ function cloneCheckItem(item: CheckItem, freeze = false): CheckItem {
   return freeze ? Object.freeze(cloned) : cloned
 }
 
-function serializeNextActionWire(action: NextAction): Record<string, unknown> {
-  switch (action.kind) {
-    case "diagnostics":
-      return {
-        kind: "diagnostics",
-        codes: [...action.codes],
-        severity: action.severity,
-        roots_only: action.rootsOnly,
-        sheets: [...action.sheets],
-        tables: [...action.tables],
-      }
-    case "layout":
-      return {
-        kind: "layout",
-        sheets: [...action.sheets],
-      }
-    case "unreferenced_inputs":
-      return {
-        kind: "unreferenced_inputs",
-        tables: [...action.tables],
-      }
-  }
+const CHECK_REPORT_TOKEN: unique symbol = Symbol("f8.CheckReport")
+
+let constructCheckReport: (
+  data: CheckReportData,
+  markdown: string
+) => CheckReport = () => {
+  throw new TypeError(
+    "CheckReport cannot be constructed directly; obtain one via compiled.check() or recomputed.check()"
+  )
 }
 
 export class CheckReport {
@@ -220,8 +237,21 @@ export class CheckReport {
   readonly rootErrorCount: number
   readonly warningCount: number
   readonly items: readonly CheckItem[]
+  readonly #markdown: string
 
-  constructor(data: CheckReportData) {
+  static {
+    constructCheckReport = (
+      data: CheckReportData,
+      markdown: string
+    ): CheckReport => new CheckReport(CHECK_REPORT_TOKEN, data, markdown)
+  }
+
+  private constructor(token: symbol, data: CheckReportData, markdown: string) {
+    if (token !== CHECK_REPORT_TOKEN) {
+      throw new TypeError(
+        "CheckReport cannot be constructed directly; obtain one via compiled.check() or recomputed.check()"
+      )
+    }
     this.status = data.status
     this.errorCount = data.errorCount
     this.rootErrorCount = data.rootErrorCount
@@ -229,6 +259,7 @@ export class CheckReport {
     this.items = Object.freeze(
       data.items.map((item) => cloneCheckItem(item, true))
     )
+    this.#markdown = markdown
     Object.freeze(this)
   }
 
@@ -239,22 +270,7 @@ export class CheckReport {
    * `CompiledModel`, even when the report was produced by `RecomputedModel.check()`.
    */
   toMarkdown(): string {
-    const wire = {
-      status: this.status,
-      error_count: this.errorCount,
-      root_error_count: this.rootErrorCount,
-      warning_count: this.warningCount,
-      items: this.items.map((item) => ({
-        code: item.code,
-        severity: item.severity,
-        count: item.count,
-        root_count: item.rootCount,
-        affected_targets: [...item.affectedTargets],
-        truncated_count: item.truncatedCount,
-        next_action: serializeNextActionWire(item.nextAction),
-      })),
-    }
-    return renderCheckReportMarkdown(JSON.stringify(wire))
+    return this.#markdown
   }
 
   toJSON(): CheckReportData {
@@ -266,6 +282,13 @@ export class CheckReport {
       items: this.items.map((item) => cloneCheckItem(item, false)),
     }
   }
+}
+
+export function createCheckReport(
+  data: CheckReportData,
+  markdown: string
+): CheckReport {
+  return constructCheckReport(data, markdown)
 }
 
 export class TableAuditor {
@@ -412,24 +435,34 @@ export class TableAuditor {
   }
 
   rowValues(row: string, cols?: readonly string[]): CellScalarValue[] {
+    const validatedCols = parseOptionalStringArray(
+      cols,
+      "rowValues argument 'cols'",
+      "column ID strings"
+    )
     if (!this.#rowSet.has(row)) {
       throw new InspectionError(
         `Row '${row}' not found in table '${this.#id}'`,
         row
       )
     }
-    const targetCols = cols ?? this.#measureColumns
+    const targetCols = validatedCols ?? this.#measureColumns
     return targetCols.map((col) => this.value(row, col))
   }
 
   rowNums(row: string, cols?: readonly string[]): number[] {
+    const validatedCols = parseOptionalStringArray(
+      cols,
+      "rowNums argument 'cols'",
+      "column ID strings"
+    )
     if (!this.#rowSet.has(row)) {
       throw new InspectionError(
         `Row '${row}' not found in table '${this.#id}'`,
         row
       )
     }
-    const targetCols = cols ?? this.#measureColumns
+    const targetCols = validatedCols ?? this.#measureColumns
     return targetCols.map((col) => this.num(row, col))
   }
 
@@ -470,25 +503,32 @@ export class TableAuditor {
           const rowDict: Record<string, CellScalarValue> = {}
           for (const c of this.#columns) {
             const cellInfo = this.#getCell(r, c)
-            rowDict[c] =
+            defineDataProperty(
+              rowDict,
+              c,
               cellInfo !== undefined ? unboxCellValue(cellInfo.value) : null
+            )
           }
           records.push(rowDict)
         }
         return records
       }
       case "dict": {
-        const colDict: Record<string, CellScalarValue[]> = {}
+        const colMap = new Map<string, CellScalarValue[]>()
         for (const c of this.#columns) {
-          colDict[c] = []
+          colMap.set(c, [])
         }
         for (const r of this.#rows) {
           for (const c of this.#columns) {
             const cellInfo = this.#getCell(r, c)
             const val =
               cellInfo !== undefined ? unboxCellValue(cellInfo.value) : null
-            colDict[c]?.push(val)
+            colMap.get(c)?.push(val)
           }
+        }
+        const colDict: Record<string, CellScalarValue[]> = {}
+        for (const [c, vals] of colMap.entries()) {
+          defineDataProperty(colDict, c, vals)
         }
         return colDict
       }
@@ -498,10 +538,13 @@ export class TableAuditor {
           const rowDict: Record<string, CellScalarValue> = {}
           for (const c of this.#columns) {
             const cellInfo = this.#getCell(r, c)
-            rowDict[c] =
+            defineDataProperty(
+              rowDict,
+              c,
               cellInfo !== undefined ? unboxCellValue(cellInfo.value) : null
+            )
           }
-          indexDict[r] = rowDict
+          defineDataProperty(indexDict, r, rowDict)
         }
         return indexDict
       }
@@ -573,10 +616,14 @@ export class TableAuditor {
       throw new SpecificationError(msg, null, msg)
     }
 
-    const rows = parseOptionalStringArray(opts?.rows, "rows", "row ID strings")
+    const rows = parseOptionalStringArray(
+      opts?.rows,
+      "toMarkdown option 'rows'",
+      "row ID strings"
+    )
     const cols = parseOptionalStringArray(
       opts?.cols,
-      "cols",
+      "toMarkdown option 'cols'",
       "column ID strings"
     )
 
@@ -684,30 +731,54 @@ export class TableAuditor {
           }
         }
       } else {
-        const requestedRowSet = new Set(rows)
-        selectedRows = []
-        let pendingHeader: RowInspection | null = null
-        for (const r of rawRows) {
+        const rowOwnerSection = new Map<
+          string,
+          readonly [number, RowInspection]
+        >()
+        let activeSection: readonly [number, RowInspection] | null = null
+        for (let rawIdx = 0; rawIdx < rawRows.length; rawIdx++) {
+          const r = rawRows[rawIdx]
+          if (r === undefined) {
+            continue
+          }
           if (r.isSectionHeader) {
-            pendingHeader = r
-          } else if (r.id !== null && requestedRowSet.has(r.id)) {
-            if (pendingHeader !== null) {
-              selectedRows.push(pendingHeader)
-              pendingHeader = null
-            }
-            selectedRows.push(r)
+            activeSection = [rawIdx, r]
+          } else if (r.id !== null && activeSection !== null) {
+            rowOwnerSection.set(r.id, activeSection)
+          }
+        }
+
+        selectedRows = []
+        let currentSectionIdx: number | null = null
+        for (const rid of rows) {
+          const owner = rowOwnerSection.get(rid)
+          const ownerIdx = owner !== undefined ? owner[0] : null
+          if (owner !== undefined && ownerIdx !== currentSectionIdx) {
+            selectedRows.push(owner[1])
+          }
+          currentSectionIdx = ownerIdx
+          const spec = rowSpecById.get(rid)
+          if (spec !== undefined) {
+            selectedRows.push(spec)
           }
         }
       }
     }
 
+    let seenDescriptor = false
     const renderCols: RenderColumn[] = selectedCols.map((c) => {
       const colId = c.id
       const isDescriptor = c.isDescriptor
+      const isFirstDescriptor = isDescriptor && !seenDescriptor
+      if (isDescriptor) {
+        seenDescriptor = true
+      }
       const stackedHeader = (c.headers ?? [])
         .filter((h) => h.length > 0)
+        .map((h) => normalizeInlineText(h))
         .join(" ")
-      const group = c.group
+      const group = c.group ? normalizeInlineText(c.group) : ""
+      const normColId = colId !== null ? normalizeInlineText(colId) : ""
       let displayHeader: string
       if (group && stackedHeader) {
         displayHeader = `${group}: ${stackedHeader}`
@@ -716,18 +787,21 @@ export class TableAuditor {
       } else if (stackedHeader) {
         displayHeader = stackedHeader
       } else {
-        displayHeader = colId ?? ""
+        displayHeader = normColId
       }
 
       const headerLabel =
-        showIds && colId && displayHeader.toLowerCase() !== colId.toLowerCase()
-          ? `${displayHeader} [${colId}]`
+        showIds &&
+        normColId &&
+        displayHeader.toLowerCase() !== normColId.toLowerCase()
+          ? `${displayHeader} [${normColId}]`
           : displayHeader
 
       return {
         id: colId,
         header: escapeMarkdownCell(headerLabel),
         isDescriptor,
+        isFirstDescriptor,
       }
     })
 
@@ -755,18 +829,31 @@ export class TableAuditor {
       }
 
       if (col.isDescriptor) {
-        const indent = rowIndentMap.get(rowId) ?? 0
+        const normRowId = normalizeInlineText(rowId)
+        const trimmedVal = normalizeInlineText(valStr).trim()
+        let indent = 0
         let label: string
-        if (!valStr) {
-          label = rowId
-        } else if (showIds && valStr.toLowerCase() !== rowId.toLowerCase()) {
-          label = `${valStr} [${rowId}]`
+        if (col.isFirstDescriptor) {
+          indent = rowIndentMap.get(rowId) ?? 0
+          if (!trimmedVal) {
+            label = normRowId
+          } else if (
+            showIds &&
+            trimmedVal.toLowerCase() !== normRowId.toLowerCase()
+          ) {
+            label = `${trimmedVal} [${normRowId}]`
+          } else {
+            label = trimmedVal
+          }
         } else {
-          label = valStr
+          label = trimmedVal
         }
         const escapedLabel = escapeMarkdownCell(label)
+        if (!escapedLabel) {
+          return ""
+        }
         const pad = "  ".repeat(indent)
-        if (isBold && escapedLabel) {
+        if (isBold) {
           return `${pad}**${escapedLabel}**`
         }
         return `${pad}${escapedLabel}`
@@ -816,9 +903,9 @@ export class TableAuditor {
       )
       for (const r of selectedRows) {
         if (r.isSectionHeader) {
-          const title = escapeMarkdownCell(r.sectionTitle ?? "")
-          const emptyCols = " |".repeat(renderCols.length - 1)
-          outLines.push(`| **${title}** |${emptyCols}`)
+          outLines.push(
+            formatSectionHeaderRow(r.sectionTitle ?? "", renderCols.length)
+          )
           continue
         }
         const rowId = r.id
@@ -887,9 +974,9 @@ export class TableAuditor {
 
     for (const r of selectedRows) {
       if (r.isSectionHeader) {
-        const title = escapeMarkdownCell(r.sectionTitle ?? "")
-        const emptyCols = " |".repeat(renderCols.length - 1)
-        outLines.push(`| **${title}** |${emptyCols}`)
+        outLines.push(
+          formatSectionHeaderRow(r.sectionTitle ?? "", renderCols.length)
+        )
         continue
       }
       const rowId = r.id

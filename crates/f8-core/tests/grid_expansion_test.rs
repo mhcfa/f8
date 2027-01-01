@@ -1718,3 +1718,469 @@ fn test_ir_model_error_preserves_typed_variant_and_diagnostic_table() {
         } if t == "BadCell"
     ));
 }
+
+#[test]
+fn test_descriptor_currency_tiers_and_row_isolation() {
+    // Table A: table.currency = Some(Eur) with descriptor columns testing cell -> col -> table -> USD
+    let table_eur = TableSpec {
+        id: TableId::from("DescCurrencyEur"),
+        title: "Descriptor Currency EUR".to_string(),
+        subtitles: Vec::new(),
+        currency: Some(CurrencyCode::Eur),
+        collapsible: false,
+        columns: vec![
+            ColumnSpec::descriptor("d_unfmt", "Label"),
+            ColumnSpec::descriptor("d_curr_tbl", "Table Curr")
+                .with_format(Some(FormatPreset::Currency)),
+            ColumnSpec::descriptor("d_curr_col", "Col Curr")
+                .with_format(Some(FormatPreset::Currency))
+                .with_currency(Some(CurrencyCode::Jpy)),
+            ColumnSpec::new("m_val").with_header("Measure"),
+        ],
+        rows: vec![
+            RowSpec::new("r1")
+                .with_format(Some(FormatPreset::Currency))
+                .with_currency(Some(CurrencyCode::Gbp))
+                .with_cells({
+                    let mut map = IndexMap::new();
+                    map.insert(ColId::from("d_unfmt"), CellInput::string("Row 1"));
+                    map.insert(ColId::from("d_curr_tbl"), CellInput::number(100.0));
+                    map.insert(ColId::from("d_curr_col"), CellInput::number(200.0));
+                    map.insert(ColId::from("m_val"), CellInput::number(300.0));
+                    map
+                }),
+            RowSpec::new("r2")
+                .with_format(Some(FormatPreset::Currency))
+                .with_currency(Some(CurrencyCode::Gbp))
+                .with_cells({
+                    let mut map = IndexMap::new();
+                    map.insert(
+                        ColId::from("d_unfmt"),
+                        CellInput::Detailed(DetailedCellInput {
+                            value: Some(ValueLiteral::Number(400.0)),
+                            format: Some(FormatPreset::Currency),
+                            currency: Some(CurrencyCode::Chf),
+                            ..Default::default()
+                        }),
+                    );
+                    map.insert(
+                        ColId::from("d_curr_tbl"),
+                        CellInput::Detailed(DetailedCellInput {
+                            value: Some(ValueLiteral::Number(500.0)),
+                            currency: Some(CurrencyCode::Chf),
+                            ..Default::default()
+                        }),
+                    );
+                    map.insert(
+                        ColId::from("d_curr_col"),
+                        CellInput::Detailed(DetailedCellInput {
+                            value: Some(ValueLiteral::Number(600.0)),
+                            currency: Some(CurrencyCode::Chf),
+                            ..Default::default()
+                        }),
+                    );
+                    map.insert(ColId::from("m_val"), CellInput::number(700.0));
+                    map
+                }),
+        ],
+        conditional_formats: Vec::new(),
+    };
+
+    let mut symbols = SymbolTable::new();
+    symbols
+        .register_table(SheetId::from("Model"), &table_eur)
+        .unwrap();
+    let cells = expand_table(&symbols, &table_eur).unwrap();
+    let cell_of = |row: &str, col: &str| {
+        cells
+            .iter()
+            .find(|c| c.id.row.as_str() == row && c.id.col.as_str() == col)
+            .unwrap()
+    };
+
+    // Unformatted descriptor isolates row format and currency
+    assert_eq!(cell_of("r1", "d_unfmt").format, None);
+    assert_eq!(cell_of("r1", "d_unfmt").currency, None);
+    // Currency-formatted descriptor falls back to table currency (EUR), ignoring row GBP without conflict
+    assert_eq!(
+        cell_of("r1", "d_curr_tbl").format,
+        Some(FormatPreset::Currency)
+    );
+    assert_eq!(
+        cell_of("r1", "d_curr_tbl").currency,
+        Some(CurrencyCode::Eur)
+    );
+    // Column currency (JPY) beats table EUR and ignores row GBP without conflict
+    assert_eq!(
+        cell_of("r1", "d_curr_col").currency,
+        Some(CurrencyCode::Jpy)
+    );
+    // Measure column still uses row currency (GBP)
+    assert_eq!(cell_of("r1", "m_val").currency, Some(CurrencyCode::Gbp));
+
+    // 0D point currency (CHF) overrides unformatted, table-default, and column currency on descriptor axes
+    assert_eq!(
+        cell_of("r2", "d_unfmt").format,
+        Some(FormatPreset::Currency)
+    );
+    assert_eq!(cell_of("r2", "d_unfmt").currency, Some(CurrencyCode::Chf));
+    assert_eq!(
+        cell_of("r2", "d_curr_tbl").currency,
+        Some(CurrencyCode::Chf)
+    );
+    assert_eq!(
+        cell_of("r2", "d_curr_col").currency,
+        Some(CurrencyCode::Chf)
+    );
+
+    // Table B: table.currency = None -> currency-formatted descriptor defaults to USD (still ignoring row GBP)
+    let table_usd = TableSpec {
+        id: TableId::from("DescCurrencyUsd"),
+        title: "Descriptor Currency USD".to_string(),
+        subtitles: Vec::new(),
+        currency: None,
+        collapsible: false,
+        columns: vec![
+            ColumnSpec::descriptor("d_curr", "USD Fallback")
+                .with_format(Some(FormatPreset::Currency)),
+        ],
+        rows: vec![
+            RowSpec::new("r1")
+                .with_format(Some(FormatPreset::Currency))
+                .with_currency(Some(CurrencyCode::Gbp))
+                .with_cells({
+                    let mut map = IndexMap::new();
+                    map.insert(ColId::from("d_curr"), CellInput::number(1250.0));
+                    map
+                }),
+        ],
+        conditional_formats: Vec::new(),
+    };
+    let mut symbols_usd = SymbolTable::new();
+    symbols_usd
+        .register_table(SheetId::from("Model"), &table_usd)
+        .unwrap();
+    let usd_cells = expand_table(&symbols_usd, &table_usd).unwrap();
+    assert_eq!(usd_cells[0].format, Some(FormatPreset::Currency));
+    assert_eq!(usd_cells[0].currency, Some(CurrencyCode::Usd));
+}
+
+#[test]
+fn test_cross_tier_0d_decimals_and_currency_validation() {
+    use f8_core::compiler::{Compiler, CompilerError, ErrorDiagnostic};
+    use f8_core::model::error::ModelError;
+    use f8_core::model::manifest::BandSpec;
+
+    let compile_err = |table: TableSpec| -> CompilerError {
+        let manifest = ProjectManifest {
+            model_name: "CrossTier0D".to_string(),
+            theme: Default::default(),
+            sheets: vec![SheetSpec {
+                name: "S1".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: false,
+                layout: Default::default(),
+                print: None,
+                bands: vec![BandSpec::single(table.id.clone())],
+            }],
+        };
+        Compiler::compile(&manifest, &[table]).unwrap_err()
+    };
+
+    // 1. 0D cell_decimals against row-inherited Integer | Date | Text across numeric, text, formula, and Null payloads
+    let payloads: Vec<(&str, DetailedCellInput)> = vec![
+        (
+            "number",
+            DetailedCellInput {
+                value: Some(ValueLiteral::Number(10.0)),
+                decimals: Some(2),
+                ..Default::default()
+            },
+        ),
+        (
+            "text",
+            DetailedCellInput {
+                value: Some(ValueLiteral::String("abc".to_string())),
+                decimals: Some(2),
+                ..Default::default()
+            },
+        ),
+        (
+            "formula",
+            DetailedCellInput {
+                expr: Some("1 + 1".to_string()),
+                decimals: Some(2),
+                ..Default::default()
+            },
+        ),
+        (
+            "null",
+            DetailedCellInput {
+                value: Some(ValueLiteral::Null),
+                decimals: Some(2),
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for preset in [
+        FormatPreset::Integer,
+        FormatPreset::Date,
+        FormatPreset::Text,
+    ] {
+        for (kind, detailed) in &payloads {
+            // Row-inherited on measure column
+            let mut row_tbl = TableSpec::new("RowPrec", "Row Prec");
+            row_tbl.columns.push(ColumnSpec::new("c1"));
+            row_tbl.rows.push(
+                RowSpec::new("r1")
+                    .with_format(Some(preset))
+                    .with_cell("c1", CellInput::Detailed(detailed.clone())),
+            );
+            let mut sym = SymbolTable::new();
+            sym.register_table(SheetId::from("S1"), &row_tbl).unwrap();
+            let ir_err = expand_table(&sym, &row_tbl).unwrap_err();
+            assert_eq!(
+                ir_err,
+                IrError::Model(ModelError::InvalidPrecisionForPreset {
+                    table: TableId::from("RowPrec"),
+                    context: "row 'r1', column 'c1' cell".to_string(),
+                    preset,
+                    decimals: 2,
+                }),
+                "row-inherited preset={preset}, payload={kind}"
+            );
+            let comp_err = compile_err(row_tbl);
+            assert!(matches!(
+                comp_err.diagnostic(),
+                ErrorDiagnostic::SpecificationError { table: Some(ref t), .. } if t == "RowPrec"
+            ));
+
+            // Column-inherited on descriptor column
+            let mut col_tbl = TableSpec::new("ColPrec", "Col Prec");
+            col_tbl
+                .columns
+                .push(ColumnSpec::descriptor("d1", "D1").with_format(Some(preset)));
+            col_tbl
+                .rows
+                .push(RowSpec::new("r1").with_cell("d1", CellInput::Detailed(detailed.clone())));
+            let mut sym = SymbolTable::new();
+            sym.register_table(SheetId::from("S1"), &col_tbl).unwrap();
+            let ir_err = expand_table(&sym, &col_tbl).unwrap_err();
+            assert_eq!(
+                ir_err,
+                IrError::Model(ModelError::InvalidPrecisionForPreset {
+                    table: TableId::from("ColPrec"),
+                    context: "row 'r1', column 'd1' cell".to_string(),
+                    preset,
+                    decimals: 2,
+                }),
+                "col-inherited preset={preset}, payload={kind}"
+            );
+        }
+    }
+
+    // 2. 0D cell_currency against non-currency resolved presets (row-inherited and col-inherited)
+    for preset in [
+        FormatPreset::Percentage,
+        FormatPreset::Number,
+        FormatPreset::Multiple,
+        FormatPreset::BasisPoints,
+        FormatPreset::Integer,
+        FormatPreset::Date,
+        FormatPreset::Text,
+    ] {
+        for detailed in [
+            DetailedCellInput {
+                value: Some(ValueLiteral::Number(10.0)),
+                currency: Some(CurrencyCode::Eur),
+                ..Default::default()
+            },
+            DetailedCellInput {
+                value: Some(ValueLiteral::Null),
+                currency: Some(CurrencyCode::Eur),
+                ..Default::default()
+            },
+            DetailedCellInput {
+                expr: Some("5".to_string()),
+                currency: Some(CurrencyCode::Eur),
+                ..Default::default()
+            },
+        ] {
+            let mut tbl = TableSpec::new("RowCurr", "Row Curr");
+            tbl.columns.push(ColumnSpec::new("c1"));
+            tbl.rows.push(
+                RowSpec::new("r1")
+                    .with_format(Some(preset))
+                    .with_cell("c1", CellInput::Detailed(detailed.clone())),
+            );
+            let mut sym = SymbolTable::new();
+            sym.register_table(SheetId::from("S1"), &tbl).unwrap();
+            let ir_err = expand_table(&sym, &tbl).unwrap_err();
+            assert_eq!(
+                ir_err,
+                IrError::Model(ModelError::InvalidCurrencyForPreset {
+                    table: TableId::from("RowCurr"),
+                    context: "row 'r1', column 'c1' cell".to_string(),
+                    preset,
+                    currency: CurrencyCode::Eur,
+                })
+            );
+            assert!(matches!(
+                compile_err(tbl).diagnostic(),
+                ErrorDiagnostic::SpecificationError { table: Some(ref t), .. } if t == "RowCurr"
+            ));
+
+            let mut col_tbl = TableSpec::new("ColCurr", "Col Curr");
+            col_tbl
+                .columns
+                .push(ColumnSpec::new("c1").with_format(Some(preset)));
+            col_tbl
+                .rows
+                .push(RowSpec::new("r1").with_cell("c1", CellInput::Detailed(detailed)));
+            let mut sym = SymbolTable::new();
+            sym.register_table(SheetId::from("S1"), &col_tbl).unwrap();
+            assert!(matches!(
+                expand_table(&sym, &col_tbl).unwrap_err(),
+                IrError::Model(ModelError::InvalidCurrencyForPreset { preset: p, .. }) if p == preset
+            ));
+        }
+    }
+
+    // 3. 0D cell_currency when effective_format is None (unformatted measure AND unformatted descriptor on Currency row)
+    let mut unfmt_measure = TableSpec::new("UnfmtMeasureCurr", "Unfmt Measure");
+    unfmt_measure.columns.push(ColumnSpec::new("c1"));
+    unfmt_measure.rows.push(RowSpec::new("r1").with_cell(
+        "c1",
+        CellInput::Detailed(DetailedCellInput {
+            value: Some(ValueLiteral::Number(10.0)),
+            currency: Some(CurrencyCode::Eur),
+            ..Default::default()
+        }),
+    ));
+    let mut sym = SymbolTable::new();
+    sym.register_table(SheetId::from("S1"), &unfmt_measure)
+        .unwrap();
+    let err_m = expand_table(&sym, &unfmt_measure).unwrap_err();
+    assert_eq!(
+        err_m,
+        IrError::CurrencyRequiresCurrencyFormat {
+            table: TableId::from("UnfmtMeasureCurr"),
+            row: RowId::from("r1"),
+            column: ColId::from("c1"),
+            currency: CurrencyCode::Eur,
+        }
+    );
+    assert!(matches!(
+        compile_err(unfmt_measure).diagnostic(),
+        ErrorDiagnostic::SpecificationError { table: Some(ref t), .. } if t == "UnfmtMeasureCurr"
+    ));
+
+    let mut unfmt_desc = TableSpec::new("UnfmtDescCurr", "Unfmt Desc");
+    unfmt_desc
+        .columns
+        .push(ColumnSpec::descriptor("d1", "Descriptor"));
+    unfmt_desc.rows.push(
+        RowSpec::new("r1")
+            .with_format(Some(FormatPreset::Currency))
+            .with_cell(
+                "d1",
+                CellInput::Detailed(DetailedCellInput {
+                    value: Some(ValueLiteral::Number(10.0)),
+                    currency: Some(CurrencyCode::Eur),
+                    ..Default::default()
+                }),
+            ),
+    );
+    let mut sym = SymbolTable::new();
+    sym.register_table(SheetId::from("S1"), &unfmt_desc)
+        .unwrap();
+    let err_d = expand_table(&sym, &unfmt_desc).unwrap_err();
+    assert_eq!(
+        err_d,
+        IrError::CurrencyRequiresCurrencyFormat {
+            table: TableId::from("UnfmtDescCurr"),
+            row: RowId::from("r1"),
+            column: ColId::from("d1"),
+            currency: CurrencyCode::Eur,
+        }
+    );
+    assert!(matches!(
+        compile_err(unfmt_desc).diagnostic(),
+        ErrorDiagnostic::SpecificationError { table: Some(ref t), .. } if t == "UnfmtDescCurr"
+    ));
+
+    // 4. Positive cases: 0D cell_format switching away clears inherited 1D currency/decimals cleanly,
+    //    and unformatted descriptor cell on Integer row with cell_decimals succeeds via descriptor isolation.
+    let mut ok_tbl = TableSpec::new("ValidCrossTier", "Valid Cross Tier");
+    ok_tbl.columns.push(ColumnSpec::descriptor("d1", "Desc"));
+    ok_tbl.columns.push(ColumnSpec::new("c1"));
+    ok_tbl
+        .columns
+        .push(ColumnSpec::new("c_int").with_format(Some(FormatPreset::Integer)));
+    ok_tbl.rows.push(
+        RowSpec::new("r_curr")
+            .with_format(Some(FormatPreset::Currency))
+            .with_decimals(Some(2))
+            .with_currency(Some(CurrencyCode::Eur))
+            .with_cell("d1", "Row Curr")
+            .with_cell(
+                "c1",
+                CellInput::Detailed(DetailedCellInput {
+                    value: Some(ValueLiteral::Number(2025.0)),
+                    format: Some(FormatPreset::Integer),
+                    ..Default::default()
+                }),
+            )
+            .with_cell(
+                "c_int",
+                CellInput::Detailed(DetailedCellInput {
+                    value: Some(ValueLiteral::Number(0.5)),
+                    format: Some(FormatPreset::Percentage),
+                    ..Default::default()
+                }),
+            ),
+    );
+    ok_tbl.rows.push(
+        RowSpec::new("r_int")
+            .with_format(Some(FormatPreset::Integer))
+            .with_cell(
+                "d1",
+                CellInput::Detailed(DetailedCellInput {
+                    value: Some(ValueLiteral::Number(12.34)),
+                    decimals: Some(2),
+                    ..Default::default()
+                }),
+            )
+            .with_cell("c1", 10.0)
+            .with_cell("c_int", 20.0),
+    );
+
+    let mut sym = SymbolTable::new();
+    sym.register_table(SheetId::from("S1"), &ok_tbl).unwrap();
+    let expanded = expand_table(&sym, &ok_tbl).unwrap();
+    let get = |r: &str, c: &str| {
+        expanded
+            .iter()
+            .find(|n| n.id.row.as_str() == r && n.id.col.as_str() == c)
+            .unwrap()
+    };
+
+    // 0D format override to Integer clears inherited currency & decimals
+    assert_eq!(get("r_curr", "c1").format, Some(FormatPreset::Integer));
+    assert_eq!(get("r_curr", "c1").decimals, None);
+    assert_eq!(get("r_curr", "c1").currency, None);
+
+    // 0D format override to Percentage clears inherited currency, keeps inherited decimals
+    assert_eq!(
+        get("r_curr", "c_int").format,
+        Some(FormatPreset::Percentage)
+    );
+    assert_eq!(get("r_curr", "c_int").decimals, Some(2));
+    assert_eq!(get("r_curr", "c_int").currency, None);
+
+    // Unformatted descriptor cell on Integer row with cell_decimals=Some(2) succeeds
+    assert_eq!(get("r_int", "d1").format, None);
+    assert_eq!(get("r_int", "d1").decimals, Some(2));
+}

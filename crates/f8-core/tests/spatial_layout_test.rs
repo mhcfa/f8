@@ -4203,3 +4203,187 @@ fn test_pass5_missing_grid_cell_fails_fast_in_auto_and_grid_modes() {
         }
     }
 }
+
+#[test]
+fn test_preset_free_decimals_reserves_trailing_pad_on_descriptor_numeric_and_text() {
+    use f8_core::model::theme::ThemeSpec;
+
+    let mut theme = Theme::corporate_navy();
+    theme.metrics.min_col_width = 1.0;
+    theme.metrics.char_width_multiplier = 1.0;
+    theme.metrics.col_padding = 0.0;
+
+    let mut table = TableSpec::new("PadTable", "Pad Table");
+    table
+        .columns
+        .push(ColumnSpec::descriptor("d_num_dec", "").with_decimals(Some(4)));
+    table
+        .columns
+        .push(ColumnSpec::descriptor("d_neg_dec", "").with_decimals(Some(4)));
+    table
+        .columns
+        .push(ColumnSpec::descriptor("d_txt_dec", "").with_decimals(Some(2)));
+    table.columns.push(ColumnSpec::descriptor("d_txt_none", ""));
+    table.columns.push(ColumnSpec::descriptor("d_num_none", ""));
+
+    table.rows.push(
+        RowSpec::new("r1")
+            .with_cell("d_num_dec", 1234.5678) // "1,234.5678" (10) + 1 pad = 11.0
+            .with_cell("d_neg_dec", -1234.5678) // "(1,234.5678)" (12) + 0 pad = 12.0
+            .with_cell("d_txt_dec", "TenCharTxt") // 10 + 1 pad = 11.0
+            .with_cell("d_txt_none", "TenCharTxt") // 10 + 0 pad = 10.0
+            .with_cell("d_num_none", 1234.5), // "1,234.5" (7) + 0 pad = 7.0
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "PresetFreePad".to_string(),
+        theme: ThemeSpec::Custom(Box::new(theme)),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: f8_core::SheetLayoutSpec::Auto,
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("PadTable")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    let sheet_layout = compiled
+        .layout_map
+        .get_sheet(&SheetId::from("Sheet1"))
+        .unwrap();
+
+    assert_eq!(sheet_layout.col_widths.get(&1), Some(&11.0));
+    assert_eq!(sheet_layout.col_widths.get(&2), Some(&12.0));
+    assert_eq!(sheet_layout.col_widths.get(&3), Some(&11.0));
+    assert_eq!(sheet_layout.col_widths.get(&4), Some(&10.0));
+    assert_eq!(sheet_layout.col_widths.get(&5), Some(&7.0));
+}
+
+#[test]
+fn test_multiline_auto_headers_and_standalone_cr_sizing_and_grid_rejection() {
+    use f8_core::compiler::CompilerError;
+    use f8_core::compiler::ir::id::CellId;
+    use f8_core::model::theme::ThemeSpec;
+
+    let mut theme = Theme::corporate_navy();
+    theme.metrics.min_col_width = 1.0;
+    theme.metrics.char_width_multiplier = 1.0;
+    theme.metrics.col_padding = 0.0;
+
+    let mut table = TableSpec::new("MultilineAuto", "Multiline Auto");
+    // Descriptor col with standalone \r data cell ("Alpha\rBeta" -> max line width 5, wrap_text = true)
+    table
+        .columns
+        .push(ColumnSpec::descriptor("item", "Line\nItem")); // max line 4
+    // Measure headers with \n, \r\n, and standalone \r (+1 trailing pad on measure headers)
+    table.columns.push(
+        ColumnSpec::new("c_lf")
+            .with_group("Historical\nActuals")
+            .with_header("Revenue\n($M)"), // widest line 7 + 1 = 8.0
+    );
+    table.columns.push(
+        ColumnSpec::new("c_crlf")
+            .with_group("Historical\nActuals")
+            .with_header("Revenue\r\n($ in millions)"), // widest line 15 + 1 = 16.0
+    );
+    table
+        .columns
+        .push(ColumnSpec::new("c_cr").with_header("Line 1\rLine 2")); // widest line 6 + 1 = 7.0
+
+    table.rows.push(
+        RowSpec::new("r1")
+            .with_cell("item", "Alpha\rBeta")
+            .with_cell("c_lf", 1.0)
+            .with_cell("c_crlf", 2.0)
+            .with_cell("c_cr", 3.0),
+    );
+
+    let auto_manifest = ProjectManifest {
+        model_name: "MultilineAutoModel".to_string(),
+        theme: ThemeSpec::Custom(Box::new(theme.clone())),
+        sheets: vec![SheetSpec {
+            name: "AutoSheet".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: f8_core::SheetLayoutSpec::Auto,
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("MultilineAuto")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&auto_manifest, &[table]).unwrap();
+    let sheet_layout = compiled
+        .layout_map
+        .get_sheet(&SheetId::from("AutoSheet"))
+        .unwrap();
+
+    // Standalone \r data cell sizes to widest line ("Alpha" = 5, NOT 10) and enables wrap_text
+    assert_eq!(sheet_layout.col_widths.get(&1), Some(&5.0));
+    let item_coord = compiled
+        .layout_map
+        .get_cell(&CellId::new("MultilineAuto", "r1", "item"))
+        .unwrap();
+    assert!(item_coord.wrap_text);
+
+    // Multiline headers size to widest line (+1 pad for measure), NOT summed length
+    assert_eq!(sheet_layout.col_widths.get(&2), Some(&8.0));
+    assert_eq!(sheet_layout.col_widths.get(&3), Some(&16.0));
+    assert_eq!(sheet_layout.col_widths.get(&4), Some(&7.0));
+
+    // Grid sheets continue rejecting \n and \r in column headers, group banners, and data cells
+    let grid_manifest = |table_id: &str| ProjectManifest {
+        model_name: "GridReject".to_string(),
+        theme: ThemeSpec::Custom(Box::new(Theme::corporate_navy())),
+        sheets: vec![SheetSpec {
+            name: "GridSheet".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: false,
+            layout: f8_core::SheetLayoutSpec::grid(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from(table_id)]),
+        }],
+    };
+
+    for bad_header in ["Rev\n($M)", "Rev\r($M)", "Rev\r\n($M)"] {
+        let mut t = TableSpec::new("BadHdr", "Bad Hdr");
+        t.columns
+            .push(ColumnSpec::new("c1").with_header(bad_header));
+        t.rows.push(RowSpec::new("r1").with_cell("c1", 1.0));
+        let err = Compiler::compile(&grid_manifest("BadHdr"), &[t]).unwrap_err();
+        assert!(matches!(
+            err,
+            CompilerError::Layout(LayoutError::GridMultilineHeader { .. })
+        ));
+    }
+
+    for bad_group in ["Hist\nAct", "Hist\rAct"] {
+        let mut t = TableSpec::new("BadGrp", "Bad Grp");
+        t.columns.push(
+            ColumnSpec::new("c1")
+                .with_group(bad_group)
+                .with_header("C1"),
+        );
+        t.rows.push(RowSpec::new("r1").with_cell("c1", 1.0));
+        let err = Compiler::compile(&grid_manifest("BadGrp"), &[t]).unwrap_err();
+        assert!(matches!(
+            err,
+            CompilerError::Layout(LayoutError::GridMultilineHeader { .. })
+        ));
+    }
+
+    for bad_cell in ["Alpha\nBeta", "Alpha\rBeta"] {
+        let mut t = TableSpec::new("BadCell", "Bad Cell");
+        t.columns.push(ColumnSpec::descriptor("d1", "Item"));
+        t.rows.push(RowSpec::new("r1").with_cell("d1", bad_cell));
+        let err = Compiler::compile(&grid_manifest("BadCell"), &[t]).unwrap_err();
+        assert!(matches!(
+            err,
+            CompilerError::Layout(LayoutError::GridMultilineCell { .. })
+        ));
+    }
+}

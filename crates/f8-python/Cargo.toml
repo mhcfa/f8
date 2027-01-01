@@ -18,6 +18,7 @@ f8-core = { workspace = true }
 indexmap = { workspace = true }
 pyo3 = { workspace = true, features = ["abi3-py312", "extension-module"] }
 pythonize = { workspace = true }
+serde = { workspace = true }
 
 [lints]
 workspace = true

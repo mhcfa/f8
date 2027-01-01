@@ -5,15 +5,15 @@ use f8_core::compiler::InspectionError as CoreInspectionError;
 use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CheckOptions, CompiledModel, DependencyTraceOptions, DiagnosticFilter, ModelMarkdownOptions,
-    RecomputedModel, parse_coordinate_tokens,
+    ActionSyntax, CheckOptions, CheckReport, CompiledModel, DependencyTraceOptions,
+    DiagnosticFilter, ModelMarkdownOptions, RecomputedModel, parse_coordinate_tokens,
 };
 use f8_core::model::id::{SheetId, TableId};
 use f8_core::model::table::ValueLiteral;
 use f8_core::value::CellValue;
 use indexmap::IndexMap;
-use serde::Deserialize;
 use serde::de::{DeserializeSeed, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -201,6 +201,12 @@ struct UnreferencedInputsRequest {
     tables: Option<Vec<TableId>>,
 }
 
+#[derive(Serialize)]
+struct CheckReportResponse {
+    report: CheckReport,
+    markdown: String,
+}
+
 #[wasm_bindgen]
 impl WasmCompiledModel {
     /// Emits the compiled OpenXML (`.xlsx`) workbook into an in-memory byte buffer.
@@ -232,7 +238,7 @@ impl WasmCompiledModel {
         to_json(&self.inner.summary())
     }
 
-    /// Runs the unified model health check and returns a JSON-encoded `CheckReport`.
+    /// Runs the unified model health check and returns a JSON-encoded `CheckReportResponse`.
     pub fn check(&self, options_json: Option<String>) -> Result<String, JsValue> {
         let opts: CheckOptions = match options_json.as_deref() {
             None => CheckOptions::default(),
@@ -242,7 +248,8 @@ impl WasmCompiledModel {
             .inner
             .check(&opts)
             .map_err(|e| map_inspection_error(&e))?;
-        to_json(&report)
+        let markdown = report.to_markdown(ActionSyntax::TypeScript);
+        to_json(&CheckReportResponse { report, markdown })
     }
 
     /// Queries structured model diagnostics with optional filtering as a JSON string.
@@ -468,7 +475,7 @@ impl WasmRecomputedModel {
         Ok(WasmRecomputedModel::new(recomputed))
     }
 
-    /// Runs the unified model health check on this recomputed view and returns a JSON-encoded `CheckReport`.
+    /// Runs the unified model health check on this recomputed view and returns a JSON-encoded `CheckReportResponse`.
     pub fn check(&self, options_json: Option<String>) -> Result<String, JsValue> {
         let opts: CheckOptions = match options_json.as_deref() {
             None => CheckOptions::default(),
@@ -478,7 +485,8 @@ impl WasmRecomputedModel {
             .inner
             .check(&opts)
             .map_err(|e| map_inspection_error(&e))?;
-        to_json(&report)
+        let markdown = report.to_markdown(ActionSyntax::TypeScript);
+        to_json(&CheckReportResponse { report, markdown })
     }
 
     /// Queries structured model diagnostics on this recomputed view with optional filtering as a JSON string.

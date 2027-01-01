@@ -2,11 +2,9 @@
 
 use std::io::Read;
 
-use f8_core::compiler::emission::{EmissionError, EmissionOptions, FormatCache, WorkbookEmitter};
+use f8_core::compiler::Compiler;
+use f8_core::compiler::emission::{EmissionError, EmissionOptions, FormatCache};
 use f8_core::compiler::ir::id::CellId;
-use f8_core::compiler::layout::LayoutPlanner;
-use f8_core::compiler::lowering::FormulaLowerer;
-use f8_core::compiler::{Compiler, ir};
 use f8_core::model::format::{SemanticStyle, Shade};
 use f8_core::model::id::{SheetId, TableId};
 use f8_core::model::manifest::{BandSpec, FreezePanes, LaneSpec, ProjectManifest, SheetSpec};
@@ -24,6 +22,80 @@ fn read_zip_entry(buffer: &[u8], name: &str) -> String {
     let mut content = String::new();
     file.read_to_string(&mut content).unwrap();
     content
+}
+
+fn extract_xml_tags(xml: &str, container: &str, item: &str) -> Vec<String> {
+    let open_container = format!("<{container}");
+    let close_container = format!("</{container}>");
+    let start = xml
+        .find(&open_container)
+        .unwrap_or_else(|| panic!("Missing <{container}> in XML"));
+    let body_start = xml[start..].find('>').unwrap() + start + 1;
+    let end = xml[body_start..].find(&close_container).unwrap() + body_start;
+    let section = &xml[body_start..end];
+    let open_item = format!("<{item}");
+    let close_item = format!("</{item}>");
+    let mut out = Vec::new();
+    let mut rest = section;
+    while let Some(pos) = rest.find(&open_item) {
+        let tail = &rest[pos..];
+        let after_name = tail.as_bytes().get(open_item.len()).copied();
+        if !matches!(after_name, Some(b'>' | b' ' | b'/')) {
+            rest = &tail[open_item.len()..];
+            continue;
+        }
+        let end_self = tail.find("/>");
+        let end_open = tail.find('>');
+        let end_close = tail.find(&close_item);
+        let len = match (end_self, end_open, end_close) {
+            (Some(s), Some(o), _) if s + 1 == o => s + 2,
+            (_, _, Some(c)) => c + close_item.len(),
+            _ => break,
+        };
+        out.push(tail[..len].to_string());
+        rest = &tail[len..];
+    }
+    out
+}
+
+fn parse_usize_attr(tag: &str, attr: &str) -> usize {
+    let needle = format!(r#"{attr}=""#);
+    let start = tag
+        .find(&needle)
+        .unwrap_or_else(|| panic!("Missing attribute {attr} in {tag}"))
+        + needle.len();
+    let end = tag[start..].find('"').unwrap() + start;
+    tag[start..end].parse().unwrap()
+}
+
+struct CellStyleXml {
+    font: String,
+    fill: String,
+    border: String,
+}
+
+fn resolve_cell_style_xml(sheet_xml: &str, styles_xml: &str, cell_ref: &str) -> CellStyleXml {
+    let fonts = extract_xml_tags(styles_xml, "fonts", "font");
+    let fills = extract_xml_tags(styles_xml, "fills", "fill");
+    let borders = extract_xml_tags(styles_xml, "borders", "border");
+    let xfs = extract_xml_tags(styles_xml, "cellXfs", "xf");
+
+    let needle = format!(r#"<c r="{cell_ref}""#);
+    let start = sheet_xml
+        .find(&needle)
+        .unwrap_or_else(|| panic!("Missing cell {cell_ref} in {sheet_xml}"));
+    let end = sheet_xml[start..].find('>').unwrap() + start + 1;
+    let c_tag = &sheet_xml[start..end];
+    let xf_idx = parse_usize_attr(c_tag, "s");
+    let xf = &xfs[xf_idx];
+    let font_id = parse_usize_attr(xf, "fontId");
+    let fill_id = parse_usize_attr(xf, "fillId");
+    let border_id = parse_usize_attr(xf, "borderId");
+    CellStyleXml {
+        font: fonts[font_id].clone(),
+        fill: fills[fill_id].clone(),
+        border: borders[border_id].clone(),
+    }
 }
 
 fn populate_table_cells(table: &mut TableSpec) {
@@ -525,6 +597,76 @@ fn test_scenario_7_input_blue_vs_formula_black_color_coding() {
 
     // Verify format cache distinguishes input vs formula styles
     assert_eq!(format_cache.len(), 3);
+
+    // Emit a real workbook and inspect xl/styles.xml <font><color rgb="..."/> entries
+    let mut table = TableSpec::new("ColorTable", "Color Coding");
+    table
+        .columns
+        .push(ColumnSpec::descriptor("line_item", "Line Item"));
+    table
+        .columns
+        .push(ColumnSpec::new("amount").with_header("Amount"));
+    table.rows.push(
+        RowSpec::new("input_rev")
+            .with_cell("line_item", CellInput::string("Revenue"))
+            .with_cell("amount", CellInput::number(100.0)),
+    );
+    table.rows.push(
+        RowSpec::new("calc_rev")
+            .with_cell("line_item", CellInput::string("Doubled Revenue"))
+            .with_cell(
+                "amount",
+                CellInput::formula("ColorTable[\"input_rev\", @col] * 2"),
+            ),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "ColorCodingModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("ColorTable")]),
+        }],
+    };
+
+    let buffer = Compiler::emit_workbook(&manifest, &[table], &EmissionOptions::default()).unwrap();
+    let sheet_xml = read_zip_entry(&buffer, "xl/worksheets/sheet1.xml");
+    let styles_xml = read_zip_entry(&buffer, "xl/styles.xml");
+
+    // Layout: Row 2 = title, Row 3 = title gutter, Row 4 = headers, Row 5 = input_rev, Row 6 = calc_rev
+    // Columns: B = line_item (descriptor), C = amount (measure)
+    let b5_desc = resolve_cell_style_xml(&sheet_xml, &styles_xml, "B5");
+    let c5_input = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C5");
+    let b6_desc = resolve_cell_style_xml(&sheet_xml, &styles_xml, "B6");
+    let c6_formula = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C6");
+
+    assert!(
+        b5_desc.font.contains(r#"<color rgb="FF000000"/>"#),
+        "Descriptor cell B5 must emit black font (#000000): {}",
+        b5_desc.font
+    );
+    assert!(
+        c5_input.font.contains(r#"<color rgb="FF0F40FF"/>"#),
+        "Measure input cell C5 must emit corporate_navy input blue (#0F40FF): {}",
+        c5_input.font
+    );
+    assert!(
+        b6_desc.font.contains(r#"<color rgb="FF000000"/>"#),
+        "Descriptor cell B6 must emit black font (#000000): {}",
+        b6_desc.font
+    );
+    assert!(
+        c6_formula.font.contains(r#"<color rgb="FF000000"/>"#),
+        "Formula cell C6 must emit formula black font (#000000): {}",
+        c6_formula.font
+    );
+    assert_ne!(c5_input.font, c6_formula.font);
+    assert_ne!(c5_input.font, b5_desc.font);
 }
 
 // ----------------------------------------------------------------------------
@@ -607,8 +749,9 @@ fn test_scenario_8_collapsible_row_group_outlining() {
     assert!(shared_strings.contains("Operating Expenses"));
     assert!(shared_strings.contains("Marketing &amp; Growth"));
 
-    // Default table has collapsible: false -> no outline brackets on rows
+    // Default table has collapsible: false -> no outline brackets or summaryBelow override
     assert!(!sheet_xml.contains("outlineLevel="));
+    assert!(!sheet_xml.contains("summaryBelow="));
 
     // OpenXML styles define indentation levels for descriptor cells and sub-headers
     assert!(styles_xml.contains("indent=\"1\""));
@@ -622,10 +765,73 @@ fn test_scenario_8_collapsible_row_group_outlining() {
             .unwrap();
 
     let coll_sheet_xml = read_zip_entry(&collapsible_buffer, "xl/worksheets/sheet1.xml");
-    // Table body rows are grouped into level 1 under the title banner
-    assert!(coll_sheet_xml.contains("outlineLevel=\"1\""));
     // Outline symbols are positioned above the range (summaryBelow="0")
     assert!(coll_sheet_xml.contains("summaryBelow=\"0\""));
+
+    // Verify exact per-row outlineLevel="1" boundaries:
+    // Title row r="2" is ungrouped; rows r="3"..="10" (gutter, headers, section headers, data rows) are level 1
+    let row_tags = extract_xml_tags(&coll_sheet_xml, "sheetData", "row");
+    let mut ungrouped_rows = Vec::new();
+    let mut outlined_level_1_rows = Vec::new();
+    for row_xml in &row_tags {
+        let open_end = row_xml.find('>').unwrap() + 1;
+        let open_tag = &row_xml[..open_end];
+        let row_num = parse_usize_attr(open_tag, "r");
+        if open_tag.contains(r#"outlineLevel="1""#) {
+            outlined_level_1_rows.push(row_num);
+        } else {
+            assert!(
+                !open_tag.contains("outlineLevel="),
+                "Unexpected outlineLevel on row {row_num}: {open_tag}"
+            );
+            ungrouped_rows.push(row_num);
+        }
+    }
+    assert_eq!(ungrouped_rows, vec![2]);
+    assert_eq!(outlined_level_1_rows, (3..=10).collect::<Vec<_>>());
+
+    // Boundary guard: single-row titleless, headerless collapsible table (start_row == end_row)
+    // must emit neither outlineLevel nor summaryBelow
+    let mut single_row_table = TableSpec::new("SingleRow", "");
+    single_row_table.collapsible = true;
+    single_row_table.columns.push(ColumnSpec::new("val"));
+    single_row_table
+        .rows
+        .push(RowSpec::new("r1").with_cell("val", CellInput::number(42.0)));
+
+    let single_manifest = ProjectManifest {
+        model_name: "SingleRowOutlineModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Single".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("SingleRow")]),
+        }],
+    };
+    let single_compiled =
+        Compiler::compile(&single_manifest, std::slice::from_ref(&single_row_table)).unwrap();
+    let single_placement = single_compiled
+        .layout_map
+        .get_table(&TableId::from("SingleRow"))
+        .expect("SingleRow placement must exist");
+    assert_eq!(single_placement.start_row, single_placement.end_row);
+
+    let single_buffer = single_compiled
+        .emit_workbook(&EmissionOptions::default())
+        .unwrap();
+    let single_sheet_xml = read_zip_entry(&single_buffer, "xl/worksheets/sheet1.xml");
+    assert!(
+        !single_sheet_xml.contains("outlineLevel="),
+        "Single-row collapsible table must not emit outlineLevel: {single_sheet_xml}"
+    );
+    assert!(
+        !single_sheet_xml.contains("summaryBelow="),
+        "Single-row collapsible table must not emit summaryBelow: {single_sheet_xml}"
+    );
 }
 
 // ----------------------------------------------------------------------------
@@ -679,17 +885,21 @@ fn test_scenario_9_save_workbook_directly_to_disk_file() {
 }
 
 // ----------------------------------------------------------------------------
-// Scenario 10: Missing Coordinate or Entity Diagnostics
+// Scenario 10: Public Emission Entrypoints Enforce Strict Error Gating
 // ----------------------------------------------------------------------------
 #[test]
-fn test_scenario_10_missing_coordinate_or_entity_diagnostics() {
-    let mut table = TableSpec::new("DiagTable", "Diagnostics");
+fn test_scenario_10_public_emission_enforces_strict_gating() {
+    let mut table = TableSpec::new("StrictTable", "Strict Gating");
     table.columns.push(ColumnSpec::new("c1"));
-    table.rows.push(RowSpec::new("r1"));
-    populate_table_cells(&mut table);
+    table
+        .rows
+        .push(RowSpec::new("err").with_cell("c1", CellInput::formula("1 / 0")));
+    table.rows.push(
+        RowSpec::new("prop").with_cell("c1", CellInput::formula("StrictTable[\"err\", @col] + 1")),
+    );
 
     let manifest = ProjectManifest {
-        model_name: "DiagModel".to_string(),
+        model_name: "StrictModel".to_string(),
         theme: Default::default(),
         sheets: vec![SheetSpec {
             name: "ModelSheet".to_string(),
@@ -698,239 +908,31 @@ fn test_scenario_10_missing_coordinate_or_entity_diagnostics() {
             show_gridlines: true,
             layout: Default::default(),
             print: None,
-            bands: SheetSpec::stacked_bands([TableId::from("DiagTable")]),
+            bands: SheetSpec::stacked_bands([TableId::from("StrictTable")]),
         }],
     };
 
-    let theme = Theme::corporate_navy();
-    let (_sym, grid) = ir::expand_workbook(&manifest, &[table.clone()]).unwrap();
-    let mut layout_map =
-        LayoutPlanner::plan(&manifest, &[table.clone()], &grid, &theme, None).unwrap();
-    let lowered_formulas = FormulaLowerer::lower_grid(&grid, &_sym, &layout_map).unwrap();
-
-    // 1. Missing cell coordinate returns MissingCell
-    let removed_cell_id = CellId::new("DiagTable", "r1", "c1");
-    layout_map.cells.shift_remove(&removed_cell_id);
-
-    let emit_res = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        &[table.clone()],
-        &grid,
-        &layout_map,
-        &lowered_formulas,
-        &theme,
-        None,
-        &EmissionOptions::default(),
-    );
-
+    let strict_opts = EmissionOptions::default().with_strict(true);
+    let compiler_err =
+        Compiler::emit_workbook(&manifest, std::slice::from_ref(&table), &strict_opts).unwrap_err();
     assert!(matches!(
-        emit_res,
-        Err(EmissionError::MissingCell { cell }) if cell == removed_cell_id
+        compiler_err,
+        f8_core::compiler::CompilerError::Emission(EmissionError::StrictCheckFailed {
+            error_count: 2,
+            root_error_count: 1,
+            ..
+        })
     ));
 
-    // 2. Missing table placement returns MissingTable
-    let mut layout_map2 =
-        LayoutPlanner::plan(&manifest, &[table.clone()], &grid, &theme, None).unwrap();
-    layout_map2.tables.shift_remove(&TableId::from("DiagTable"));
-
-    let emit_res2 = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        &[table.clone()],
-        &grid,
-        &layout_map2,
-        &lowered_formulas,
-        &theme,
-        None,
-        &EmissionOptions::default(),
-    );
-
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    let compiled_err = compiled.emit_workbook(&strict_opts).unwrap_err();
     assert!(matches!(
-        emit_res2,
-        Err(EmissionError::MissingTable { table }) if table == TableId::from("DiagTable")
-    ));
-
-    // 3. Missing sheet layout returns MissingSheet
-    let mut layout_map3 =
-        LayoutPlanner::plan(&manifest, &[table.clone()], &grid, &theme, None).unwrap();
-    layout_map3
-        .sheets
-        .shift_remove(&SheetId::from("ModelSheet"));
-
-    let emit_res3 = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        std::slice::from_ref(&table),
-        &grid,
-        &layout_map3,
-        &lowered_formulas,
-        &theme,
-        None,
-        &EmissionOptions::default(),
-    );
-
-    assert!(matches!(
-        emit_res3,
-        Err(EmissionError::MissingSheet { sheet }) if sheet == SheetId::from("ModelSheet")
-    ));
-
-    // 4. Missing grid cell returns MissingCell
-    let full_layout =
-        LayoutPlanner::plan(&manifest, std::slice::from_ref(&table), &grid, &theme, None).unwrap();
-    let empty_grid = f8_core::compiler::ir::cell::CellGrid::new();
-    let emit_res4 = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        std::slice::from_ref(&table),
-        &empty_grid,
-        &full_layout,
-        &lowered_formulas,
-        &theme,
-        None,
-        &EmissionOptions::default(),
-    );
-    assert!(matches!(
-        emit_res4,
-        Err(EmissionError::MissingCell { cell }) if cell == removed_cell_id
-    ));
-
-    // 5. Missing lowered formula or evaluated entry for a formula cell returns EmissionError
-    let mut formula_table = TableSpec::new("DiagTable", "Diagnostics");
-    formula_table.columns.push(ColumnSpec::new("c1"));
-    formula_table
-        .rows
-        .push(RowSpec::new("r1").with_cell("c1", CellInput::formula("1 + 1")));
-    let (formula_sym, formula_grid) =
-        ir::expand_workbook(&manifest, std::slice::from_ref(&formula_table)).unwrap();
-    let formula_layout = LayoutPlanner::plan(
-        &manifest,
-        std::slice::from_ref(&formula_table),
-        &formula_grid,
-        &theme,
-        None,
-    )
-    .unwrap();
-    let formula_lowered =
-        FormulaLowerer::lower_grid(&formula_grid, &formula_sym, &formula_layout).unwrap();
-    let empty_lowered = f8_core::compiler::lowering::LoweredFormulaMap::new();
-    let empty_eval = f8_core::compiler::eval::EvaluatedModel::new(
-        indexmap::IndexMap::new(),
-        indexmap::IndexMap::new(),
-        formula_sym.clone(),
-    );
-
-    // Missing lowered formula in live mode
-    let emit_res5 = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        std::slice::from_ref(&formula_table),
-        &formula_grid,
-        &formula_layout,
-        &empty_lowered,
-        &theme,
-        None,
-        &EmissionOptions::default(),
-    );
-    assert!(matches!(
-        emit_res5,
-        Err(EmissionError::MissingFormula { cell }) if cell == removed_cell_id
-    ));
-
-    // Missing evaluated cell in live cached mode when evaluated model is supplied
-    let emit_res6 = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        std::slice::from_ref(&formula_table),
-        &formula_grid,
-        &formula_layout,
-        &formula_lowered,
-        &theme,
-        Some(&empty_eval),
-        &EmissionOptions::default(),
-    );
-    assert!(matches!(
-        emit_res6,
-        Err(EmissionError::MissingEvaluatedCell { cell }) if cell == removed_cell_id
-    ));
-
-    // Missing evaluated cell in values_only mode
-    let emit_res7 = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        std::slice::from_ref(&formula_table),
-        &formula_grid,
-        &formula_layout,
-        &formula_lowered,
-        &theme,
-        Some(&empty_eval),
-        &EmissionOptions::default().with_values_only(true),
-    );
-    assert!(matches!(
-        emit_res7,
-        Err(EmissionError::MissingEvaluatedCell { cell }) if cell == removed_cell_id
-    ));
-
-    // 6. Cleared or truncated placement.col_spans fails fast with MissingTable instead of silently skipping columns
-    let mut cleared_spans_layout =
-        LayoutPlanner::plan(&manifest, std::slice::from_ref(&table), &grid, &theme, None).unwrap();
-    cleared_spans_layout
-        .tables
-        .get_mut(&TableId::from("DiagTable"))
-        .unwrap()
-        .col_spans
-        .clear();
-    let emit_res8 = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        std::slice::from_ref(&table),
-        &grid,
-        &cleared_spans_layout,
-        &lowered_formulas,
-        &theme,
-        None,
-        &EmissionOptions::default(),
-    );
-    assert!(matches!(
-        emit_res8,
-        Err(EmissionError::MissingTable { table }) if table == TableId::from("DiagTable")
-    ));
-
-    let mut two_col_table = TableSpec::new("DiagTable", "Diagnostics");
-    two_col_table
-        .columns
-        .push(ColumnSpec::descriptor("item", "Item").with_group("Group"));
-    two_col_table
-        .columns
-        .push(ColumnSpec::new("c1").with_group("Group").with_header("C1"));
-    two_col_table.rows.push(
-        RowSpec::new("r1")
-            .with_cell("item", "Row")
-            .with_cell("c1", 1.0),
-    );
-    let (two_sym, two_grid) =
-        ir::expand_workbook(&manifest, std::slice::from_ref(&two_col_table)).unwrap();
-    let mut truncated_spans_layout = LayoutPlanner::plan(
-        &manifest,
-        std::slice::from_ref(&two_col_table),
-        &two_grid,
-        &theme,
-        None,
-    )
-    .unwrap();
-    let two_lowered =
-        FormulaLowerer::lower_grid(&two_grid, &two_sym, &truncated_spans_layout).unwrap();
-    truncated_spans_layout
-        .tables
-        .get_mut(&TableId::from("DiagTable"))
-        .unwrap()
-        .col_spans
-        .truncate(1);
-    let emit_res9 = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        std::slice::from_ref(&two_col_table),
-        &two_grid,
-        &truncated_spans_layout,
-        &two_lowered,
-        &theme,
-        None,
-        &EmissionOptions::default(),
-    );
-    assert!(matches!(
-        emit_res9,
-        Err(EmissionError::MissingTable { table }) if table == TableId::from("DiagTable")
+        compiled_err,
+        f8_core::compiler::CompilerError::Emission(EmissionError::StrictCheckFailed {
+            error_count: 2,
+            root_error_count: 1,
+            ..
+        })
     ));
 }
 
@@ -1312,13 +1314,6 @@ fn test_scenario_15_column_gutter_row_formatting_and_header_border_continuity() 
         Some(xml[tag_start..tag_end].to_string())
     };
 
-    let get_style_attr = |tag: &str| -> usize {
-        let s_idx = tag.find("s=\"").unwrap();
-        let rest = &tag[s_idx + 3..];
-        let end = rest.find('"').unwrap();
-        rest[..end].parse::<usize>().unwrap()
-    };
-
     // Header bottom tier is row 4:
     // C4 is the column gutter cell on the bottom header tier -> must be emitted with bottom border
     let c4_tag = extract_cell_tag(&sheet_xml, "C4")
@@ -1354,48 +1349,71 @@ fn test_scenario_15_column_gutter_row_formatting_and_header_border_continuity() 
         .expect("C8 (gutter on Shaded row) must be emitted with background shade");
     assert!(!c8_tag.contains("t=\"s\""), "C8 gutter must be blank");
 
-    // Verify borderId on C6 style in styles.xml points to a border with double bottom
-    let c6_style_id = get_style_attr(&c6_tag);
-    // Find <xf ...> at index c6_style_id within <cellXfs>
-    let cell_xfs_start = styles_xml.find("<cellXfs").expect("<cellXfs> not found");
-    let cell_xfs_end = styles_xml[cell_xfs_start..].find("</cellXfs>").unwrap() + cell_xfs_start;
-    let cell_xfs_xml = &styles_xml[cell_xfs_start..cell_xfs_end];
-
-    let mut target_border_id: Option<usize> = None;
-    for (current_idx, xf) in cell_xfs_xml.split("<xf ").skip(1).enumerate() {
-        if current_idx == c6_style_id {
-            if let Some(b_idx) = xf.find("borderId=\"") {
-                let rest = &xf[b_idx + 10..];
-                let end = rest.find('"').unwrap();
-                target_border_id = Some(rest[..end].parse::<usize>().unwrap());
-            }
-            break;
-        }
-    }
-
-    let border_id =
-        target_border_id.expect("borderId attribute must exist on Total gutter cell xf");
-    // Verify that the border at border_id in <borders> contains double bottom
-    let borders_start = styles_xml.find("<borders").expect("<borders> not found");
-    let borders_end = styles_xml[borders_start..].find("</borders>").unwrap() + borders_start;
-    let borders_xml = &styles_xml[borders_start..borders_end];
-
-    let mut found_double_bottom = false;
-    for (b_idx, b) in borders_xml
-        .split("<border>")
-        .skip(1)
-        .chain(borders_xml.split("<border ").skip(1))
-        .enumerate()
-    {
-        if b_idx == border_id {
-            found_double_bottom =
-                b.contains("<bottom style=\"double\">") || b.contains("style=\"double\"");
-            break;
-        }
-    }
+    // Verify resolved OpenXML border and fill styles via tag-aware XML helpers
+    let c4_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C4");
+    let d4_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "D4");
     assert!(
-        found_double_bottom,
-        "Total gutter cell border must contain double bottom style"
+        c4_style.border.contains(r#"<bottom style="thin">"#),
+        "Header gutter C4 must carry thin bottom border: {}",
+        c4_style.border
+    );
+    assert!(
+        !c4_style.border.contains("<top style="),
+        "Header gutter C4 must not carry a top border: {}",
+        c4_style.border
+    );
+    assert_eq!(c4_style.border, d4_style.border);
+    assert!(
+        c4_style.fill.contains(r#"patternType="none""#),
+        "Header gutter C4 must carry no fill under corporate_navy: {}",
+        c4_style.fill
+    );
+
+    let c6_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C6");
+    assert!(
+        c6_style.border.contains(r#"<top style="thin">"#),
+        "Total gutter C6 must carry thin top border: {}",
+        c6_style.border
+    );
+    assert!(
+        c6_style.border.contains(r#"<bottom style="double">"#),
+        "Total gutter C6 must carry double bottom border: {}",
+        c6_style.border
+    );
+    assert!(
+        c6_style.fill.contains(r#"patternType="none""#),
+        "Total gutter C6 must carry no fill under corporate_navy: {}",
+        c6_style.fill
+    );
+
+    let c7_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C7");
+    assert!(
+        c7_style.border.contains(r#"<top style="thin">"#),
+        "Subtotal gutter C7 must carry thin top border: {}",
+        c7_style.border
+    );
+    assert!(
+        !c7_style.border.contains("<bottom style="),
+        "Subtotal gutter C7 must not carry a bottom border: {}",
+        c7_style.border
+    );
+    assert!(
+        c7_style.fill.contains(r#"patternType="none""#),
+        "Subtotal gutter C7 must carry no fill under corporate_navy: {}",
+        c7_style.fill
+    );
+
+    let c8_style = resolve_cell_style_xml(&sheet_xml, &styles_xml, "C8");
+    assert!(
+        !c8_style.border.contains("style="),
+        "Muted-shade gutter C8 must carry no borders: {}",
+        c8_style.border
+    );
+    assert!(
+        c8_style.fill.contains(r#"patternType="solid""#)
+            && c8_style.fill.contains(r#"rgb="FFFAFAFA""#),
+        "Muted-shade gutter C8 must carry corporate_navy shade_muted_fill (#FAFAFA): {}",
+        c8_style.fill
     );
 }
 
@@ -1769,31 +1787,9 @@ fn test_scenario_18_negative_zero_literal_and_evaluated_normalization() {
     assert!(live_xml.contains("<v>0</v>"));
 
     // 2. Values-only mode normalizes -0.0 CellValue/ValueLiteral to <v>0.0</v>
-    let mut raw_values = indexmap::IndexMap::new();
-    raw_values.insert(
-        CellId::new("NegZeroTable", "lit_neg_zero", "val"),
-        f8_core::value::CellValue::Number(-0.0),
-    );
-    raw_values.insert(
-        CellId::new("NegZeroTable", "expr_neg_zero", "val"),
-        f8_core::value::CellValue::Number(-0.0),
-    );
-    let raw_eval = f8_core::compiler::eval::EvaluatedModel::new(
-        raw_values,
-        compiled.evaluated.cell_types().clone(),
-        compiled.symbol_table.clone(),
-    );
-    let values_buf = WorkbookEmitter::emit_to_buffer(
-        &manifest,
-        &[table],
-        &compiled.grid,
-        &compiled.layout_map,
-        &compiled.lowered_map,
-        &compiled.theme,
-        Some(&raw_eval),
-        &EmissionOptions::default().with_values_only(true),
-    )
-    .unwrap();
+    let values_buf = compiled
+        .emit_workbook(&EmissionOptions::default().with_values_only(true))
+        .unwrap();
     let values_xml = read_zip_entry(&values_buf, "xl/worksheets/sheet1.xml");
     assert!(
         !values_xml.contains("<v>-0</v>") && !values_xml.contains("<v>-0.0</v>"),
@@ -1859,75 +1855,6 @@ fn test_scenario_19_formula_cache_text_collisions_and_non_finite_guard() {
             && xml.contains("t=\"str\"><f>\"#N/A\"</f>")
             && xml.contains("t=\"str\"><f>\"Hello\"</f><v>Hello</v></c>"),
         "all text formulas must carry t=\"str\" in worksheet XML: {xml}"
-    );
-
-    // Direct WorkbookEmitter call with non-finite CellValue::Number fails in cached live mode
-    let mut num_table = TableSpec::new("NanTable", "NaN");
-    num_table.columns.push(ColumnSpec::new("val"));
-    num_table.rows.push(RowSpec::new("r1").with_expr("1 + 1"));
-    let nan_manifest = ProjectManifest {
-        model_name: "NanModel".to_string(),
-        theme: Default::default(),
-        sheets: vec![SheetSpec {
-            name: "Sheet1".to_string(),
-            tab_color: None,
-            freeze_panes: None,
-            show_gridlines: true,
-            layout: Default::default(),
-            print: None,
-            bands: SheetSpec::stacked_bands([TableId::from("NanTable")]),
-        }],
-    };
-    let nan_compiled = Compiler::compile(&nan_manifest, std::slice::from_ref(&num_table)).unwrap();
-    let mut bad_values = indexmap::IndexMap::new();
-    bad_values.insert(
-        CellId::new("NanTable", "r1", "val"),
-        f8_core::value::CellValue::Number(f64::NAN),
-    );
-    let bad_eval = f8_core::compiler::eval::EvaluatedModel::new(
-        bad_values,
-        nan_compiled.evaluated.cell_types().clone(),
-        nan_compiled.symbol_table.clone(),
-    );
-    for opts in [
-        EmissionOptions::default(),
-        EmissionOptions::default().with_values_only(true),
-        EmissionOptions::default().with_omit_formula_cache(true),
-    ] {
-        assert!(
-            WorkbookEmitter::emit_to_buffer(
-                &nan_manifest,
-                std::slice::from_ref(&num_table),
-                &nan_compiled.grid,
-                &nan_compiled.layout_map,
-                &nan_compiled.lowered_map,
-                &nan_compiled.theme,
-                Some(&bad_eval),
-                &opts,
-            )
-            .is_err()
-        );
-    }
-
-    // Unevaluated literal fallback with non-finite ValueLiteral::Number also fails
-    let mut nan_lit_grid = nan_compiled.grid.clone();
-    nan_lit_grid
-        .get_mut(&CellId::new("NanTable", "r1", "val"))
-        .unwrap()
-        .payload =
-        f8_core::compiler::ir::CellPayload::Literal(f8_core::model::ValueLiteral::Number(f64::NAN));
-    assert!(
-        WorkbookEmitter::emit_to_buffer(
-            &nan_manifest,
-            &[num_table],
-            &nan_lit_grid,
-            &nan_compiled.layout_map,
-            &nan_compiled.lowered_map,
-            &nan_compiled.theme,
-            None,
-            &EmissionOptions::default(),
-        )
-        .is_err()
     );
 }
 
@@ -4062,4 +3989,1170 @@ fn test_basis_points_unscaled_parity_across_memory_layout_and_xlsx() {
     let formula_end = sheet_xml[formula_start..].find("</v>").unwrap() + formula_start;
     let formula_cached: f64 = sheet_xml[formula_start..formula_end].parse().unwrap();
     assert!((formula_cached - 85.0).abs() < 1e-11);
+}
+
+fn extract_cell_xml_element(xml: &str, cell_ref: &str) -> String {
+    let needle = format!("<c r=\"{cell_ref}\"");
+    let start = xml
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing cell {cell_ref} in worksheet XML: {xml}"));
+    let end = xml[start..]
+        .find("</c>")
+        .map(|rel| start + rel + 4)
+        .unwrap_or_else(|| panic!("unterminated <c> for {cell_ref}"));
+    xml[start..end].to_string()
+}
+
+fn extract_formula_text(cell_xml: &str) -> String {
+    let f_start = cell_xml
+        .find("<f")
+        .unwrap_or_else(|| panic!("missing <f> tag in {cell_xml}"));
+    let gt = cell_xml[f_start..]
+        .find('>')
+        .unwrap_or_else(|| panic!("malformed <f> open tag in {cell_xml}"))
+        + f_start;
+    let f_end = cell_xml[gt + 1..]
+        .find("</f>")
+        .unwrap_or_else(|| panic!("missing </f> tag in {cell_xml}"))
+        + gt
+        + 1;
+    cell_xml[gt + 1..f_end]
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+#[test]
+fn test_scenario_2_valid_tricky_sheet_names_cross_sheet_xlfn_xml_emission() {
+    // Primary multi-sheet workbook covers 7 case-insensitively distinct tricky sheet names;
+    // "Summary (BASE)" (case-variant of "Summary (Base)") is verified in a companion workbook below.
+    let sheet_specs: &[(&str, &str)] = &[
+        ("Summary (Base)", "S_base"),
+        ("Summary (PY)", "S_PY"),
+        ("Tax Base(2024)", "S_tax"),
+        ("2024BASE(1)", "S_2024"),
+        ("A.BASE(1)", "S_abase"),
+        ("O'Brien (PY)", "S_obrien"),
+        ("My _xlfn. Sheet", "S_xlfn"),
+    ];
+
+    let mut tables = Vec::new();
+    let mut sheets = Vec::new();
+
+    for &(sheet_name, table_id) in sheet_specs {
+        let mut t = TableSpec::new(table_id, table_id);
+        t.columns.push(ColumnSpec::new("k").with_header("Key"));
+        t.columns.push(ColumnSpec::new("v").with_header("Val"));
+        t.rows.push(
+            RowSpec::new("r1")
+                .with_cell("k", "alpha")
+                .with_cell("v", 10.0),
+        );
+        t.rows.push(
+            RowSpec::new("r2")
+                .with_cell("k", "beta")
+                .with_cell("v", 20.0),
+        );
+        t.rows.push(
+            RowSpec::new("r3")
+                .with_cell("k", "gamma")
+                .with_cell("v", 30.0),
+        );
+        tables.push(t);
+        sheets.push(SheetSpec {
+            name: sheet_name.to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from(table_id)]),
+        });
+    }
+
+    let mut summary = TableSpec::new("Driver", "Cross-Sheet Formulas");
+    summary
+        .columns
+        .push(ColumnSpec::new("out").with_header("Out"));
+    // Non-future references to all 8 sheets
+    for &(_, table_id) in sheet_specs {
+        summary
+            .rows
+            .push(RowSpec::new(format!("ref_{table_id}")).with_cell(
+                "out",
+                CellInput::formula(format!(r#"{table_id}["r1", "v"] + 1"#)),
+            ));
+    }
+    // Non-future formula referencing 'My _xlfn. Sheet'! paired with "XLOOKUP(1)" string literal
+    summary
+        .rows
+        .push(RowSpec::new("xlfn_sheet_with_dyn_str").with_cell(
+            "out",
+            CellInput::formula(r#"IF(S_xlfn["r1", "k"] = "XLOOKUP(1)", S_xlfn["r1", "v"], 99)"#),
+        ));
+    // Future-function XLOOKUP and STDEV.S referencing 'My _xlfn. Sheet'! and 'O''Brien (PY)'!
+    summary
+        .rows
+        .push(RowSpec::new("xlookup_xlfn_sheet").with_cell(
+            "out",
+            CellInput::formula(
+                r#"XLOOKUP("beta", S_xlfn["r1".."r3", "k"], S_xlfn["r1".."r3", "v"])"#,
+            ),
+        ));
+    summary.rows.push(RowSpec::new("xlookup_obrien").with_cell(
+        "out",
+        CellInput::formula(
+            r#"XLOOKUP("gamma", S_obrien["r1".."r3", "k"], S_obrien["r1".."r3", "v"])"#,
+        ),
+    ));
+    summary
+        .rows
+        .push(RowSpec::new("stdev_xlfn_sheet").with_cell(
+            "out",
+            CellInput::formula(r#"STDEV.S(S_xlfn["r1".."r3", "v"])"#),
+        ));
+    summary.rows.push(RowSpec::new("stdev_obrien").with_cell(
+        "out",
+        CellInput::formula(r#"STDEV.S(S_obrien["r1".."r3", "v"])"#),
+    ));
+    tables.push(summary);
+    sheets.push(SheetSpec {
+        name: "DriverSheet".to_string(),
+        tab_color: None,
+        freeze_panes: None,
+        show_gridlines: true,
+        layout: Default::default(),
+        print: None,
+        bands: SheetSpec::stacked_bands([TableId::from("Driver")]),
+    });
+
+    let manifest = ProjectManifest {
+        model_name: "TrickySheetNames".to_string(),
+        theme: Default::default(),
+        sheets,
+    };
+
+    let compiled = Compiler::compile(&manifest, &tables).expect("compile tricky sheet names");
+    let buf = compiled
+        .emit_workbook(&EmissionOptions::default())
+        .expect("emit tricky sheet names");
+    let driver_xml = read_zip_entry(&buf, "xl/worksheets/sheet8.xml");
+
+    let cell_for = |row: &str| {
+        let id = CellId::new("Driver", row, "out");
+        let a1 = &compiled.layout_map.get_cell(&id).unwrap().a1;
+        let xml = extract_cell_xml_element(&driver_xml, a1);
+        let formula = extract_formula_text(&xml);
+        let lowered = compiled.lowered_map.get(&id).unwrap();
+        assert!(
+            !lowered.contains("_xlfn.XLOOKUP") && !lowered.contains("_xlfn.STDEV.S"),
+            "LoweredFormulaMap must remain clean for {row}: {lowered}"
+        );
+        (xml, formula)
+    };
+
+    for &(sheet_name, table_id) in sheet_specs {
+        let expected_quoted = format!("'{}'!", sheet_name.replace('\'', "''"));
+        let (xml, formula) = cell_for(&format!("ref_{table_id}"));
+        assert!(
+            formula.starts_with(&expected_quoted),
+            "expected sheet qualifier {expected_quoted:?} verbatim in {formula:?}"
+        );
+        assert!(
+            !xml.contains("t=\"array\"") && !xml.contains("cm=\""),
+            "non-future ref to {sheet_name:?} must not emit array/cm attributes: {xml}"
+        );
+    }
+
+    let (xml_str, f_str) = cell_for("xlfn_sheet_with_dyn_str");
+    assert!(
+        f_str.contains("'My _xlfn. Sheet'!") && f_str.contains("\"XLOOKUP(1)\""),
+        "non-future formula with 'My _xlfn. Sheet'! and \"XLOOKUP(1)\" corrupted: {f_str}"
+    );
+    assert!(
+        !f_str.contains("_xlfn.XLOOKUP"),
+        "string literal XLOOKUP must not be prefixed: {f_str}"
+    );
+    assert!(
+        !xml_str.contains("t=\"array\"") && !xml_str.contains("cm=\""),
+        "non-future formula with 'My _xlfn. Sheet'! and \"XLOOKUP(1)\" must not set array/cm: {xml_str}"
+    );
+
+    for (row, expected_sheet) in [
+        ("xlookup_xlfn_sheet", "'My _xlfn. Sheet'!"),
+        ("xlookup_obrien", "'O''Brien (PY)'!"),
+    ] {
+        let (xml, formula) = cell_for(row);
+        assert!(
+            formula.starts_with("_xlfn.XLOOKUP(") && formula.contains(expected_sheet),
+            "expected _xlfn.XLOOKUP with {expected_sheet} in {row}: {formula}"
+        );
+        assert!(
+            xml.contains("t=\"array\"") && xml.contains("cm=\"1\""),
+            "dynamic XLOOKUP {row} must emit t=\"array\" and cm=\"1\": {xml}"
+        );
+    }
+
+    for (row, expected_sheet) in [
+        ("stdev_xlfn_sheet", "'My _xlfn. Sheet'!"),
+        ("stdev_obrien", "'O''Brien (PY)'!"),
+    ] {
+        let (xml, formula) = cell_for(row);
+        assert!(
+            formula.starts_with("_xlfn.STDEV.S(") && formula.contains(expected_sheet),
+            "expected _xlfn.STDEV.S with {expected_sheet} in {row}: {formula}"
+        );
+        assert!(
+            !xml.contains("t=\"array\"") && !xml.contains("cm=\""),
+            "non-dynamic STDEV.S {row} must NOT emit t=\"array\" or cm=\"1\": {xml}"
+        );
+    }
+
+    // Companion workbook verifying "Summary (BASE)" end-to-end cross-sheet XML emission
+    let mut base_tbl = TableSpec::new("S_BASE", "Upper Base");
+    base_tbl.columns.push(ColumnSpec::new("v").with_header("V"));
+    base_tbl.rows.push(RowSpec::new("r1").with_cell("v", 42.0));
+    let mut drv_tbl = TableSpec::new("Drv", "Driver");
+    drv_tbl
+        .columns
+        .push(ColumnSpec::new("out").with_header("Out"));
+    drv_tbl
+        .rows
+        .push(RowSpec::new("r1").with_cell("out", CellInput::formula(r#"S_BASE["r1", "v"] + 1"#)));
+    let base_manifest = ProjectManifest {
+        model_name: "SummaryUpperBase".to_string(),
+        theme: Default::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "Summary (BASE)".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("S_BASE")]),
+            },
+            SheetSpec {
+                name: "Driver".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("Drv")]),
+            },
+        ],
+    };
+    let base_compiled =
+        Compiler::compile(&base_manifest, &[base_tbl, drv_tbl]).expect("compile Summary (BASE)");
+    let base_buf = base_compiled
+        .emit_workbook(&EmissionOptions::default())
+        .expect("emit Summary (BASE)");
+    let base_drv_xml = read_zip_entry(&base_buf, "xl/worksheets/sheet2.xml");
+    let base_a1 = &base_compiled
+        .layout_map
+        .get_cell(&CellId::new("Drv", "r1", "out"))
+        .unwrap()
+        .a1;
+    let base_cell_xml = extract_cell_xml_element(&base_drv_xml, base_a1);
+    let base_formula = extract_formula_text(&base_cell_xml);
+    assert!(
+        base_formula.starts_with("'Summary (BASE)'!") && !base_formula.contains("_xlfn."),
+        "expected verbatim 'Summary (BASE)'! qualifier without _xlfn.: {base_formula}"
+    );
+    assert!(!base_cell_xml.contains("t=\"array\"") && !base_cell_xml.contains("cm=\""));
+}
+
+#[test]
+fn test_scenario_3_ast_driven_xlfn_and_xlws_with_string_literals() {
+    use std::sync::Arc;
+
+    use f8_core::compiler::{CompilerError, ErrorDiagnostic, LoweringError};
+    use f8_core::functions::{
+        EvalContext, ExcelFunction, FunctionArg, FunctionCategory, FunctionError, FunctionRegistry,
+        ParamKind, ParamType, ParameterDef,
+    };
+    use f8_core::value::{CellValue, ValueType};
+
+    #[derive(Debug)]
+    struct CustomFilterFn;
+    static FILTER_PARAMS: &[ParameterDef] = &[
+        ParameterDef::required("a", "first value", ParamKind::Scalar, ParamType::Number),
+        ParameterDef::required("b", "second value", ParamKind::Scalar, ParamType::Number),
+    ];
+    impl ExcelFunction for CustomFilterFn {
+        fn name(&self) -> &'static str {
+            "FILTER"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Lookup
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            FILTER_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            Some(ValueType::Number)
+        }
+        fn evaluate(
+            &self,
+            args: &[FunctionArg<'_>],
+            ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            let a = args[0].eval_scalar("FILTER", "a", 1, ctx)?;
+            Ok(a)
+        }
+    }
+
+    let mut registry = FunctionRegistry::standard();
+    registry.register(Arc::new(CustomFilterFn));
+
+    let mut table = TableSpec::new("T", "XLFN String Literals");
+    table.columns.push(ColumnSpec::new("k").with_header("Key"));
+    table.columns.push(ColumnSpec::new("v").with_header("Val"));
+    table.rows.push(
+        RowSpec::new("s")
+            .with_cell("k", "_xlfn.")
+            .with_cell("v", 10.0),
+    );
+    table.rows.push(
+        RowSpec::new("q")
+            .with_cell("k", "a\"_xlfn.\"b")
+            .with_cell("v", 20.0),
+    );
+    table.rows.push(
+        RowSpec::new("n")
+            .with_cell("k", "other")
+            .with_cell("v", 30.0),
+    );
+    table
+        .rows
+        .push(RowSpec::new("xlookup_xlfn").with_cell("k", "f1").with_cell(
+            "v",
+            CellInput::formula(r#"XLOOKUP("_xlfn.", T["s".."n", "k"], T["s".."n", "v"])"#),
+        ));
+    table.rows.push(
+        RowSpec::new("xlookup_escaped_quotes")
+            .with_cell("k", "f2")
+            .with_cell(
+                "v",
+                CellInput::formula(
+                    r#"XLOOKUP("a\"_xlfn.\"b", T["s".."n", "k"], T["s".."n", "v"])"#,
+                ),
+            ),
+    );
+    table.rows.push(
+        RowSpec::new("stdev_with_xlfn_str")
+            .with_cell("k", "f3")
+            .with_cell(
+                "v",
+                CellInput::formula(r#"IF(T["s", "k"] = "_xlfn.", STDEV.S(T["s".."n", "v"]), 0)"#),
+            ),
+    );
+    table.rows.push(
+        RowSpec::new("stdev_with_xlookup_str")
+            .with_cell("k", "f4")
+            .with_cell(
+                "v",
+                CellInput::formula(
+                    r#"IF(T["s", "k"] = "XLOOKUP(1)", STDEV.S(T["s".."n", "v"]), 0)"#,
+                ),
+            ),
+    );
+    table.rows.push(
+        RowSpec::new("nested_xlookup_stdev")
+            .with_cell("k", "f5")
+            .with_cell(
+                "v",
+                CellInput::formula(
+                    r#"XLOOKUP("_xlfn.", T["s".."n", "k"], T["s".."n", "v"], STDEV.S(T["s".."n", "v"]))"#,
+                ),
+            ),
+    );
+    table.rows.push(
+        RowSpec::new("custom_filter")
+            .with_cell("k", "f6")
+            .with_cell(
+                "v",
+                CellInput::formula(r#"IF(T["s", "k"] = "_xlfn.", FILTER(T["s", "v"], 1), 0)"#),
+            ),
+    );
+    table.rows.push(
+        RowSpec::new("non_future_xlfn_str")
+            .with_cell("k", "f7")
+            .with_cell(
+                "v",
+                CellInput::formula(r#"IF(T["s", "k"] = "_xlfn.", 1, 2)"#),
+            ),
+    );
+    table.rows.push(
+        RowSpec::new("non_future_escaped_xlookup_str")
+            .with_cell("k", "f8")
+            .with_cell(
+                "v",
+                CellInput::formula(r#"IF(T["s", "k"] = "say \"XLOOKUP(1)\"", 1, 2)"#),
+            ),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "XlfnAstEmission".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("T")]),
+        }],
+    };
+
+    let compiled = Compiler::compile_with_registry(&manifest, &[table], &registry)
+        .expect("compile xlfn string literal cases");
+    let buf = compiled
+        .emit_workbook(&EmissionOptions::default())
+        .expect("emit xlfn string literal cases");
+    let sheet_xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+
+    let inspect_row = |row: &str| {
+        let id = CellId::new("T", row, "v");
+        let lowered = compiled.lowered_map.get(&id).unwrap();
+        assert!(
+            !lowered.contains("_xlfn.XLOOKUP")
+                && !lowered.contains("_xlfn.STDEV.S")
+                && !lowered.contains("_xlfn._xlws.FILTER"),
+            "LoweredFormulaMap must stay clean for {row}: {lowered}"
+        );
+        let a1 = &compiled.layout_map.get_cell(&id).unwrap().a1;
+        let xml = extract_cell_xml_element(&sheet_xml, a1);
+        let formula = extract_formula_text(&xml);
+        (xml, formula)
+    };
+
+    let (xml1, f1) = inspect_row("xlookup_xlfn");
+    assert!(
+        f1.starts_with(r#"_xlfn.XLOOKUP("_xlfn.","#),
+        "expected _xlfn.XLOOKUP with \"_xlfn.\" literal: {f1}"
+    );
+    assert!(xml1.contains("t=\"array\"") && xml1.contains("cm=\"1\""));
+
+    let (xml2, f2) = inspect_row("xlookup_escaped_quotes");
+    assert!(
+        f2.starts_with(r#"_xlfn.XLOOKUP("a""_xlfn.""b","#),
+        "expected _xlfn.XLOOKUP with escaped quotes literal: {f2}"
+    );
+    assert!(xml2.contains("t=\"array\"") && xml2.contains("cm=\"1\""));
+
+    let (xml3, f3) = inspect_row("stdev_with_xlfn_str");
+    assert!(
+        f3.contains(r#""_xlfn.""#) && f3.contains("_xlfn.STDEV.S("),
+        "expected _xlfn.STDEV.S alongside \"_xlfn.\" literal: {f3}"
+    );
+    assert!(
+        !xml3.contains("t=\"array\"") && !xml3.contains("cm=\""),
+        "non-dynamic STDEV.S must not emit array/cm: {xml3}"
+    );
+
+    let (xml4, f4) = inspect_row("stdev_with_xlookup_str");
+    assert!(
+        f4.contains(r#""XLOOKUP(1)""#) && f4.contains("_xlfn.STDEV.S("),
+        "expected _xlfn.STDEV.S alongside \"XLOOKUP(1)\" literal: {f4}"
+    );
+    assert!(
+        !xml4.contains("t=\"array\"") && !xml4.contains("cm=\""),
+        "STDEV.S alongside \"XLOOKUP(1)\" string must not emit array/cm: {xml4}"
+    );
+
+    let (xml5, f5) = inspect_row("nested_xlookup_stdev");
+    assert!(
+        f5.starts_with(r#"_xlfn.XLOOKUP("_xlfn.","#) && f5.contains("_xlfn.STDEV.S("),
+        "expected nested _xlfn.XLOOKUP and _xlfn.STDEV.S: {f5}"
+    );
+    assert!(xml5.contains("t=\"array\"") && xml5.contains("cm=\"1\""));
+
+    let (xml6, f6) = inspect_row("custom_filter");
+    assert!(
+        f6.contains(r#""_xlfn.""#) && f6.contains("_xlfn._xlws.FILTER("),
+        "expected _xlfn._xlws.FILTER alongside \"_xlfn.\" literal: {f6}"
+    );
+    assert!(xml6.contains("t=\"array\"") && xml6.contains("cm=\"1\""));
+
+    let (xml7, f7) = inspect_row("non_future_xlfn_str");
+    assert!(
+        f7.starts_with("IF(") && f7.contains(r#""_xlfn.""#) && !f7.contains("_xlfn.IF"),
+        "expected unprefixed IF with \"_xlfn.\" literal: {f7}"
+    );
+    assert!(!xml7.contains("t=\"array\"") && !xml7.contains("cm=\""));
+
+    let (xml8, f8) = inspect_row("non_future_escaped_xlookup_str");
+    assert!(
+        f8.starts_with("IF(") && f8.contains(r#""say ""XLOOKUP(1)""""#) && !f8.contains("_xlfn."),
+        "expected unprefixed IF with escaped \"XLOOKUP(1)\" literal: {f8}"
+    );
+    assert!(!xml8.contains("t=\"array\"") && !xml8.contains("cm=\""));
+
+    // Verify EmissionError::Lowering maps cleanly to ErrorDiagnostic::EmissionError
+    let err = CompilerError::Emission(EmissionError::Lowering(LoweringError::SyntaxError {
+        message: "synthetic".to_string(),
+    }));
+    assert!(matches!(
+        err.diagnostic(),
+        ErrorDiagnostic::EmissionError { .. }
+    ));
+}
+
+#[test]
+fn test_scenario_4_single_lane_stacked_collapsible_tables_emit_level_one() {
+    let make_tbl = |id: &str, title: &str| {
+        let mut t = TableSpec::new(id, title).with_collapsible(true);
+        t.columns.push(ColumnSpec::descriptor("item", "Item"));
+        t.columns.push(ColumnSpec::new("val").with_header("Val"));
+        t.rows.push(
+            RowSpec::new("r1")
+                .with_cell("item", "Line 1")
+                .with_cell("val", 10.0),
+        );
+        t.rows.push(
+            RowSpec::new("r2")
+                .with_cell("item", "Line 2")
+                .with_cell("val", 20.0),
+        );
+        t
+    };
+
+    let manifest = ProjectManifest {
+        model_name: "SingleLaneStackedCollapsible".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Model".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: vec![BandSpec::new([LaneSpec::new(["T1", "T2"])])],
+        }],
+    };
+
+    let tables = vec![make_tbl("T1", "Table 1"), make_tbl("T2", "Table 2")];
+    let compiled = Compiler::compile(&manifest, &tables).expect("single-lane stacked must compile");
+    let buf = compiled
+        .emit_workbook(&EmissionOptions::default())
+        .expect("single-lane stacked must emit");
+    let xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+
+    assert!(
+        xml.contains("summaryBelow=\"0\""),
+        "expected summaryBelow=\"0\" for collapsible tables: {xml}"
+    );
+    assert!(
+        xml.contains("outlineLevel=\"1\""),
+        "expected outlineLevel=\"1\" for collapsible tables: {xml}"
+    );
+    assert!(
+        !xml.contains("outlineLevel=\"2\""),
+        "single-lane stacked collapsible tables must never nest outlineLevel=\"2\": {xml}"
+    );
+}
+
+#[test]
+fn test_scenario_5_boundary_valid_themes_and_max_bound_multiline_emission() {
+    use f8_core::model::ThemeSpec;
+
+    // 1. Max-bound multiline workbook at gutter=0.5, min=0.5, max=0.5, multiplier=10.0, padding=255.0
+    let mut extreme_theme = Theme::corporate_navy();
+    extreme_theme.metrics.gutter_col_width = 0.5;
+    extreme_theme.metrics.min_col_width = 0.5;
+    extreme_theme.metrics.max_col_width = 0.5;
+    extreme_theme.metrics.char_width_multiplier = 10.0;
+    extreme_theme.metrics.col_padding = 255.0;
+    extreme_theme.typography.title_size = 409.0;
+    extreme_theme.typography.subtitle_size = 1.0;
+    extreme_theme.typography.super_header_size = 1.0;
+    extreme_theme.typography.col_header_size = 1.0;
+    extreme_theme.typography.section_header_size = 1.0;
+    extreme_theme.typography.data_size = 409.0;
+    extreme_theme.typography.font_family = format!("{}A", "😀".repeat(15)); // 31 UTF-16 units
+
+    let mut table = TableSpec::new("ExtremeWrap", "Extreme Multiline");
+    table.columns.push(ColumnSpec::descriptor("note", "Notes"));
+    table.columns.push(ColumnSpec::new("val").with_header("V"));
+    table.rows.push(
+        RowSpec::new("r1")
+            .with_cell(
+                "note",
+                format!("{}\n{}", "A".repeat(1000), "B".repeat(1000)),
+            )
+            .with_cell("val", 42.0),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "ExtremeThemeModel".to_string(),
+        theme: ThemeSpec::Custom(Box::new(extreme_theme)),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("ExtremeWrap")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).expect("extreme valid theme compiles");
+    let buf = compiled
+        .emit_workbook(&EmissionOptions::default())
+        .expect("extreme valid theme emits without panic");
+    let sheet_xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    assert!(
+        !sheet_xml.contains("hidden=\"1\""),
+        "0.5-width gutter/columns must not emit hidden=\"1\": {sheet_xml}"
+    );
+
+    // 2. Max column width 255.0 + "Aptos\"Bad" font without print headers/footers emits cleanly
+    let mut wide_theme = Theme::corporate_navy();
+    wide_theme.metrics.gutter_col_width = 255.0;
+    wide_theme.metrics.min_col_width = 255.0;
+    wide_theme.metrics.max_col_width = 255.0;
+    wide_theme.typography.font_family = "Aptos\"Bad".to_string();
+
+    let mut t2 = TableSpec::new("Wide", "Wide");
+    t2.columns.push(ColumnSpec::new("v").with_header("V"));
+    t2.rows.push(RowSpec::new("r1").with_cell("v", 1.0));
+    let manifest2 = ProjectManifest {
+        model_name: "WideTheme".to_string(),
+        theme: ThemeSpec::Custom(Box::new(wide_theme)),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("Wide")]),
+        }],
+    };
+    let buf2 = Compiler::emit_workbook(&manifest2, &[t2], &EmissionOptions::default())
+        .expect("255.0 width and quoted font without print must emit cleanly");
+    assert_eq!(&buf2[0..4], &[0x50, 0x4B, 0x03, 0x04]);
+}
+
+#[test]
+fn test_scenario_6_omit_formula_cache_emits_default_zero_placeholder_for_numeric_and_text() {
+    let mut table = TableSpec::new("CacheTest", "Formula Cache");
+    table.columns.push(ColumnSpec::new("v").with_header("Val"));
+    table
+        .rows
+        .push(RowSpec::new("num_f").with_cell("v", CellInput::formula("1 + 1")));
+    table
+        .rows
+        .push(RowSpec::new("txt_f").with_cell("v", CellInput::formula("\"hello\"")));
+
+    let manifest = ProjectManifest {
+        model_name: "OmitCacheModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("CacheTest")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).expect("compile cache test");
+    let num_a1 = &compiled
+        .layout_map
+        .get_cell(&CellId::new("CacheTest", "num_f", "v"))
+        .unwrap()
+        .a1;
+    let txt_a1 = &compiled
+        .layout_map
+        .get_cell(&CellId::new("CacheTest", "txt_f", "v"))
+        .unwrap()
+        .a1;
+
+    // omit_formula_cache: true emits rust_xlsxwriter's default <v>0</v> for both numeric and text formulas
+    let uncached_buf = compiled
+        .emit_workbook(&EmissionOptions::default().with_omit_formula_cache(true))
+        .expect("emit uncached");
+    let uncached_xml = read_zip_entry(&uncached_buf, "xl/worksheets/sheet1.xml");
+    let num_uncached = extract_cell_xml_element(&uncached_xml, num_a1);
+    let txt_uncached = extract_cell_xml_element(&uncached_xml, txt_a1);
+
+    assert!(
+        num_uncached.contains("<f>1+1</f><v>0</v>"),
+        "expected default <v>0</v> for numeric formula under omit_formula_cache=true: {num_uncached}"
+    );
+    assert!(
+        txt_uncached.contains("<f>\"hello\"</f><v>0</v>"),
+        "expected default <v>0</v> for text formula under omit_formula_cache=true: {txt_uncached}"
+    );
+
+    // Default (omit_formula_cache: false) populates evaluated Pass 4 results
+    let cached_buf = compiled
+        .emit_workbook(&EmissionOptions::default())
+        .expect("emit cached");
+    let cached_xml = read_zip_entry(&cached_buf, "xl/worksheets/sheet1.xml");
+    let num_cached = extract_cell_xml_element(&cached_xml, num_a1);
+    let txt_cached = extract_cell_xml_element(&cached_xml, txt_a1);
+
+    assert!(
+        num_cached.contains("<f>1+1</f><v>2</v>"),
+        "expected cached <v>2</v> for numeric formula: {num_cached}"
+    );
+    assert!(
+        txt_cached.contains("t=\"str\"><f>\"hello\"</f><v>hello</v>"),
+        "expected cached <v>hello</v> for text formula: {txt_cached}"
+    );
+}
+
+fn parse_xml_elements(xml: &str, container: &str, item: &str) -> Vec<String> {
+    let open_container = format!("<{container}");
+    let close_container = format!("</{container}>");
+    let Some(start) = xml.find(&open_container) else {
+        return Vec::new();
+    };
+    let body_start = xml[start..].find('>').unwrap() + start + 1;
+    let end = xml[body_start..].find(&close_container).unwrap() + body_start;
+    let section = &xml[body_start..end];
+    let open_item = format!("<{item}");
+    let close_item = format!("</{item}>");
+    let mut out = Vec::new();
+    let mut rest = section;
+    while let Some(pos) = rest.find(&open_item) {
+        let tail = &rest[pos..];
+        let end_self = tail.find("/>");
+        let end_open = tail.find('>');
+        let end_close = tail.find(&close_item);
+        let len = match (end_self, end_open, end_close) {
+            (Some(s), Some(o), _) if s + 1 == o => s + 2,
+            (_, _, Some(c)) => c + close_item.len(),
+            _ => break,
+        };
+        out.push(tail[..len].to_string());
+        rest = &tail[len..];
+    }
+    out
+}
+
+fn parse_xml_attr_str<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!(r#"{attr}=""#);
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')? + start;
+    Some(&tag[start..end])
+}
+
+fn cell_xf_and_numfmt(
+    sheet_xml: &str,
+    styles_xml: &str,
+    cell_ref: &str,
+) -> (usize, String, Option<String>) {
+    let c_elem = extract_cell_xml_element(sheet_xml, cell_ref);
+    let xf_idx: usize = parse_xml_attr_str(&c_elem, "s")
+        .unwrap_or_else(|| panic!("missing s attr on {cell_ref}: {c_elem}"))
+        .parse()
+        .unwrap();
+    let xfs = parse_xml_elements(styles_xml, "cellXfs", "xf");
+    let xf = xfs[xf_idx].clone();
+    let num_fmt_id = parse_xml_attr_str(&xf, "numFmtId").unwrap_or("0");
+    let num_fmts = parse_xml_elements(styles_xml, "numFmts", "numFmt");
+    let code = num_fmts.into_iter().find_map(|nf| {
+        if parse_xml_attr_str(&nf, "numFmtId") == Some(num_fmt_id) {
+            parse_xml_attr_str(&nf, "formatCode").map(ToString::to_string)
+        } else {
+            None
+        }
+    });
+    (xf_idx, xf, code)
+}
+
+#[test]
+fn test_descriptor_currency_formatted_markdown_and_xlsx_emission() {
+    use f8_core::compiler::compiled::{ModelMarkdownDetail, ModelMarkdownOptions};
+    use f8_core::model::format::{CurrencyCode, FormatPreset};
+    use f8_core::model::id::{ColId, RowId};
+
+    let fmt_cell = |compiled: &f8_core::compiler::CompiledModel, t: &str, r: &str, c: &str| {
+        compiled
+            .cell_formatted(&TableId::from(t), &RowId::from(r), &ColId::from(c))
+            .unwrap()
+    };
+
+    let mut t_eur = TableSpec::new("DescCurrEur", "Descriptor Currency EUR")
+        .with_currency(Some(CurrencyCode::Eur));
+    t_eur.columns = vec![
+        ColumnSpec::descriptor("d_unfmt", "Label"),
+        ColumnSpec::descriptor("d_tbl", "Table EUR").with_format(Some(FormatPreset::Currency)),
+        ColumnSpec::descriptor("d_col", "Col JPY")
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Jpy)),
+        ColumnSpec::new("m_gbp").with_header("Measure GBP"),
+    ];
+    t_eur.rows = vec![
+        RowSpec::new("r1")
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Gbp))
+            .with_cell("d_unfmt", "Line 1")
+            .with_cell("d_tbl", 100.0)
+            .with_cell("d_col", 200.0)
+            .with_cell("m_gbp", 300.0),
+        RowSpec::new("r2")
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Gbp))
+            .with_cell(
+                "d_unfmt",
+                CellInput::Detailed(DetailedCellInput {
+                    value: Some(ValueLiteral::Number(400.0)),
+                    format: Some(FormatPreset::Currency),
+                    currency: Some(CurrencyCode::Chf),
+                    ..Default::default()
+                }),
+            )
+            .with_cell("d_tbl", 500.0)
+            .with_cell("d_col", 600.0)
+            .with_cell("m_gbp", 700.0),
+    ];
+
+    let mut t_usd = TableSpec::new("DescCurrUsd", "Descriptor Currency USD");
+    t_usd.columns = vec![
+        ColumnSpec::descriptor("d_usd", "Fallback USD").with_format(Some(FormatPreset::Currency)),
+    ];
+    t_usd.rows = vec![
+        RowSpec::new("r1")
+            .with_format(Some(FormatPreset::Currency))
+            .with_currency(Some(CurrencyCode::Gbp))
+            .with_cell("d_usd", 1250.0),
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "DescCurrModel".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([
+                TableId::from("DescCurrEur"),
+                TableId::from("DescCurrUsd"),
+            ]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[t_eur, t_usd]).unwrap();
+    assert_eq!(fmt_cell(&compiled, "DescCurrEur", "r1", "d_tbl"), "€100");
+    assert_eq!(fmt_cell(&compiled, "DescCurrEur", "r1", "d_col"), "¥200");
+    assert_eq!(fmt_cell(&compiled, "DescCurrEur", "r1", "m_gbp"), "£300");
+    assert_eq!(
+        fmt_cell(&compiled, "DescCurrEur", "r2", "d_unfmt"),
+        "CHF400"
+    );
+    assert_eq!(fmt_cell(&compiled, "DescCurrUsd", "r1", "d_usd"), "$1,250");
+
+    let md = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Values,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        md.contains("€100"),
+        "markdown missing EUR descriptor:\n{md}"
+    );
+    assert!(
+        md.contains("¥200"),
+        "markdown missing JPY descriptor:\n{md}"
+    );
+    assert!(
+        md.contains("CHF400"),
+        "markdown missing CHF descriptor:\n{md}"
+    );
+    assert!(
+        md.contains("$1,250"),
+        "markdown missing USD descriptor:\n{md}"
+    );
+
+    let buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let sheet_xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    let styles_xml = read_zip_entry(&buf, "xl/styles.xml");
+
+    for (cell_id, expected_sym) in [
+        (CellId::new("DescCurrEur", "r1", "d_tbl"), "€#,##0"),
+        (CellId::new("DescCurrEur", "r1", "d_col"), "¥#,##0"),
+        (CellId::new("DescCurrEur", "r1", "m_gbp"), "£#,##0"),
+        (
+            CellId::new("DescCurrEur", "r2", "d_unfmt"),
+            "&quot;CHF&quot;#,##0",
+        ),
+        (CellId::new("DescCurrUsd", "r1", "d_usd"), "$#,##0"),
+    ] {
+        let a1 = &compiled.layout_map.get_cell(&cell_id).unwrap().a1;
+        let (_, _, fmt_code) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, a1);
+        let code = fmt_code.unwrap_or_else(|| panic!("expected custom numFmt on {cell_id} ({a1})"));
+        assert!(
+            code.contains(expected_sym),
+            "expected {expected_sym} on {cell_id} ({a1}), got {code}"
+        );
+    }
+
+    // Unformatted descriptor cell retains native General (no custom numFmt)
+    let unfmt_a1 = &compiled
+        .layout_map
+        .get_cell(&CellId::new("DescCurrEur", "r1", "d_unfmt"))
+        .unwrap()
+        .a1;
+    let (_, _, unfmt_code) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, unfmt_a1);
+    assert_eq!(unfmt_code, None);
+}
+
+#[test]
+fn test_preset_free_decimals_xlsx_emission_parity_and_theme_opt_out() {
+    use f8_core::model::theme::ThemeSpec;
+
+    let mut table = TableSpec::new("NoPresetDec", "Preset-Free Decimals");
+    table.columns = vec![
+        ColumnSpec::descriptor("d_dec4", "Desc Dec4").with_decimals(Some(4)),
+        ColumnSpec::descriptor("d_none", "Desc None"),
+        ColumnSpec::new("m_dec4")
+            .with_header("Meas Dec4")
+            .with_decimals(Some(4)),
+        ColumnSpec::new("m_dec0")
+            .with_header("Meas Dec0")
+            .with_decimals(Some(0)),
+        ColumnSpec::new("m_none").with_header("Meas None"),
+    ];
+    table.rows = vec![
+        RowSpec::new("pos")
+            .with_cell("d_dec4", 1234.5678)
+            .with_cell("d_none", "Label")
+            .with_cell("m_dec4", 1234.5678)
+            .with_cell("m_dec0", 1234.5)
+            .with_cell("m_none", 42.0),
+        RowSpec::new("neg")
+            .with_cell("d_dec4", -1234.5678)
+            .with_cell("d_none", 9.0)
+            .with_cell("m_dec4", -1234.5678)
+            .with_cell("m_dec0", -1234.5)
+            .with_cell("m_none", -42.0),
+        RowSpec::new("zero")
+            .with_cell("d_dec4", 0.0)
+            .with_cell("d_none", "Text")
+            .with_cell("m_dec4", 0.0)
+            .with_cell("m_dec0", 0.0)
+            .with_cell("m_none", 0.0),
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "PresetFreeEmit".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("NoPresetDec")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table.clone()]).unwrap();
+    let fmt_cell = |r: &str, c: &str| {
+        compiled
+            .cell_formatted(
+                &TableId::from("NoPresetDec"),
+                &f8_core::model::id::RowId::from(r),
+                &f8_core::model::id::ColId::from(c),
+            )
+            .unwrap()
+    };
+    // In-memory parity checks across positive, negative, zero
+    assert_eq!(fmt_cell("pos", "m_dec4"), "1,234.5678");
+    assert_eq!(fmt_cell("neg", "m_dec4"), "(1,234.5678)");
+    assert_eq!(fmt_cell("zero", "m_dec4"), "0.0000");
+    assert_eq!(fmt_cell("pos", "m_dec0"), "1,235");
+    assert_eq!(fmt_cell("neg", "m_dec0"), "(1,235)");
+    assert_eq!(fmt_cell("zero", "m_dec0"), "0");
+
+    let buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let sheet_xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    let styles_xml = read_zip_entry(&buf, "xl/styles.xml");
+
+    for (col, expected_code) in [
+        (
+            "d_dec4",
+            Some("#,##0.0000_);(#,##0.0000);&quot;-&quot;_);@_)"),
+        ),
+        ("d_none", None),
+        (
+            "m_dec4",
+            Some("#,##0.0000_);(#,##0.0000);&quot;-&quot;_);@_)"),
+        ),
+        ("m_dec0", Some("#,##0_);(#,##0);&quot;-&quot;_);@_)")),
+        ("m_none", Some("General_);(General);0_);@_)")),
+    ] {
+        let a1 = &compiled
+            .layout_map
+            .get_cell(&CellId::new("NoPresetDec", "pos", col))
+            .unwrap()
+            .a1;
+        let (_, _, code) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, a1);
+        assert_eq!(
+            code.as_deref(),
+            expected_code,
+            "numFmt mismatch for col={col} ({a1})"
+        );
+    }
+
+    // Compiled theme opt-out: "General{dec}" and "{dec}" at decimals: Some(0) emit native General
+    for template in ["General{dec}", "{dec}"] {
+        let mut opt_theme = Theme::corporate_navy();
+        opt_theme.number_formats.number = template.to_string();
+        let opt_manifest = ProjectManifest {
+            model_name: "OptOutEmit".to_string(),
+            theme: ThemeSpec::Custom(Box::new(opt_theme)),
+            sheets: manifest.sheets.clone(),
+        };
+        let opt_compiled = Compiler::compile(&opt_manifest, &[table.clone()]).unwrap();
+        let opt_buf = opt_compiled
+            .emit_workbook(&EmissionOptions::default())
+            .unwrap();
+        let opt_sheet = read_zip_entry(&opt_buf, "xl/worksheets/sheet1.xml");
+        let opt_styles = read_zip_entry(&opt_buf, "xl/styles.xml");
+        let m0_a1 = &opt_compiled
+            .layout_map
+            .get_cell(&CellId::new("NoPresetDec", "pos", "m_dec0"))
+            .unwrap()
+            .a1;
+        let (_, _, m0_code) = cell_xf_and_numfmt(&opt_sheet, &opt_styles, m0_a1);
+        assert_eq!(
+            m0_code, None,
+            "template={template:?} at decimals=0 must emit native General"
+        );
+    }
+}
+
+#[test]
+fn test_multiline_auto_headers_group_banners_quote_prefix_and_cr_cell_wrap_text() {
+    let mut table = TableSpec::new("MultiHdr", "Multiline Headers");
+    table
+        .columns
+        .push(ColumnSpec::descriptor("item", "Line\nItem"));
+    table.columns.push(
+        ColumnSpec::new("h1")
+            .with_group("Historical\nActuals")
+            .with_header("Revenue\n($M)"),
+    );
+    table.columns.push(
+        ColumnSpec::new("h2")
+            .with_group("Historical\nActuals")
+            .with_header("Revenue\r\n($ in millions)"),
+    );
+    table.columns.push(
+        ColumnSpec::new("f1")
+            .with_group("Forecast")
+            .with_header("=Revenue\n($M)"),
+    );
+    table.columns.push(
+        ColumnSpec::new("f2")
+            .with_group("Forecast")
+            .with_header("Plain"),
+    );
+    table
+        .columns
+        .push(ColumnSpec::new("cr_col").with_header("Line 1\rLine 2"));
+
+    table.rows.push(
+        RowSpec::new("r1")
+            .with_cell("item", "Alpha\rBeta")
+            .with_cell("h1", 10.0)
+            .with_cell("h2", 20.0)
+            .with_cell("f1", 30.0)
+            .with_cell("f2", 40.0)
+            .with_cell("cr_col", 50.0),
+    );
+
+    let manifest = ProjectManifest {
+        model_name: "MultilineHeaderEmit".to_string(),
+        theme: Default::default(),
+        sheets: vec![SheetSpec {
+            name: "Sheet1".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("MultiHdr")]),
+        }],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[table]).unwrap();
+    let buf = compiled.emit_workbook(&EmissionOptions::default()).unwrap();
+    let sheet_xml = read_zip_entry(&buf, "xl/worksheets/sheet1.xml");
+    let styles_xml = read_zip_entry(&buf, "xl/styles.xml");
+
+    // Layout rows: Title=2, title_gutter=3, Tier0 (group)=4, Tier1 (col headers)=5, r1=6
+    // Columns: item=B, h1=C, h2=D, f1=E, f2=F, cr_col=G
+
+    // 1. Multiline group banner anchor (C4) and continuation (D4) both emit wrapText="1", centerContinuous, and share one <xf>
+    let (c4_idx, c4_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "C4");
+    let (d4_idx, d4_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "D4");
+    assert_eq!(
+        c4_idx, d4_idx,
+        "multiline centerContinuous anchor C4 and continuation D4 must share one <xf>"
+    );
+    assert!(c4_xf.contains(r#"horizontal="centerContinuous""#));
+    assert!(c4_xf.contains(r#"wrapText="1""#));
+    assert!(d4_xf.contains(r#"wrapText="1""#));
+
+    // 2. Single-line group banner (E4, F4) remains unwrapped and shares one <xf>
+    let (e4_idx, e4_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "E4");
+    let (f4_idx, _, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "F4");
+    assert_eq!(e4_idx, f4_idx);
+    assert!(e4_xf.contains(r#"horizontal="centerContinuous""#));
+    assert!(!e4_xf.contains(r#"wrapText="1""#));
+
+    // 3. Multiline column headers (B5, C5, D5, G5) emit wrapText="1"
+    for addr in ["B5", "C5", "D5", "G5"] {
+        let (_, xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, addr);
+        assert!(
+            xf.contains(r#"wrapText="1""#),
+            "multiline header {addr} must emit wrapText=\"1\": {xf}"
+        );
+    }
+
+    // 4. Formula-trigger multiline header E5 ("=Revenue\n($M)") preserves BOTH wrapText="1" and quotePrefix="1"
+    let (_, e5_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "E5");
+    assert!(
+        e5_xf.contains(r#"wrapText="1""#) && e5_xf.contains(r#"quotePrefix="1""#),
+        "formula-trigger multiline header E5 must preserve wrapText and quotePrefix: {e5_xf}"
+    );
+
+    // 5. Single-line column header F5 ("Plain") stays unwrapped
+    let (_, f5_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "F5");
+    assert!(
+        !f5_xf.contains(r#"wrapText="1""#),
+        "single-line header F5 must not set wrapText=\"1\": {f5_xf}"
+    );
+
+    // 6. Standalone \r data cell B6 ("Alpha\rBeta") emits wrapText="1"
+    let (_, b6_xf, _) = cell_xf_and_numfmt(&sheet_xml, &styles_xml, "B6");
+    assert!(
+        b6_xf.contains(r#"wrapText="1""#),
+        "standalone \\r data cell B6 must emit wrapText=\"1\": {b6_xf}"
+    );
+
+    // 7. Row heights remain automatic (no explicit ht="..." attributes on <row>)
+    assert!(
+        !sheet_xml.contains(" ht=\""),
+        "row heights must remain automatic: {sheet_xml}"
+    );
 }

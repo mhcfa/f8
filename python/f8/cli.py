@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import stat
 import sys
 from collections.abc import Sequence
 from importlib.resources import files
@@ -17,25 +19,25 @@ from pathlib import Path
 
 from f8._core import __version__, default_theme
 
-GUIDE_TOPICS: dict[str, tuple[str, str]] = {
+GUIDE_TOPICS: dict[str, tuple[tuple[str, ...], str]] = {
     "syntax": (
-        "references/syntax-and-grid.md",
+        ("references/syntax-and-grid.md",),
         "2D coordinates, builders, vector expansion, 3-tier specificity lattice",
     ),
     "layout": (
-        "references/layout-and-styling.md",
-        "Bands/lanes, auto/grid modes, print setup, formats, styles, themes",
+        ("references/layout-and-print.md", "references/styling-and-formatting.md"),
+        "Bands/lanes, auto/grid modes, print setup, formats, themes, cf",
     ),
     "functions": (
-        "references/functions.md",
+        ("references/functions.md",),
         "45 built-in Excel functions, type/empty rules, omission syntax, errors",
     ),
     "audit": (
-        "references/auditing-and-repair.md",
-        "CompiledModel, RecomputedModel, TableAuditor, Markdown/dict, F8Error",
+        ("references/inspection-and-recompute.md", "references/diagnostics-and-errors.md"),
+        "CompiledModel, CheckReport, diagnostics, emission, TableAuditor, F8Error",
     ),
     "all": (
-        "",
+        (),
         "Complete concatenated guide",
     ),
 }
@@ -54,15 +56,55 @@ def _format_topic_list() -> str:
     return "\n".join(lines) + "\n"
 
 
+def _lstat_or_none(path: Path) -> os.stat_result | None:
+    """Return lstat metadata for path, or None if the entry does not exist."""
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def _is_link_entry(path: Path, st: os.stat_result) -> bool:
+    """Return True if path is a symbolic link or Windows junction."""
+    return stat.S_ISLNK(st.st_mode) or path.is_junction()
+
+
+def _write_bytes_nofollow(path: Path, data: bytes) -> None:
+    """Write bytes to a regular file without following symlinks."""
+    o_nofollow: int = getattr(os, "O_NOFOLLOW", 0)
+    o_binary: int = getattr(os, "O_BINARY", 0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | o_nofollow | o_binary
+    fd = os.open(path, flags, 0o666)
+    try:
+        handle = os.fdopen(fd, "wb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        handle.write(data)
+
+
 def _copy_traversable(src: Traversable, dst: Path) -> None:
     """Recursively copy a Traversable directory hierarchy to a destination path."""
     if src.is_dir():
-        dst.mkdir(parents=True, exist_ok=True)
+        st = _lstat_or_none(dst)
+        if st is None:
+            dst.mkdir()
+        elif _is_link_entry(dst, st) or not stat.S_ISDIR(st.st_mode):
+            dst.unlink()
+            dst.mkdir()
         for child in src.iterdir():
             _copy_traversable(child, dst / child.name)
     elif src.is_file():
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(src.read_bytes())
+        st = _lstat_or_none(dst)
+        if st is not None:
+            if _is_link_entry(dst, st):
+                dst.unlink()
+            elif stat.S_ISDIR(st.st_mode):
+                shutil.rmtree(dst)
+            elif not stat.S_ISREG(st.st_mode):
+                dst.unlink()
+        _write_bytes_nofollow(dst, src.read_bytes())
 
 
 def _resolve_canonical(path: Path) -> Path:
@@ -97,16 +139,19 @@ def _is_self_copy(dest: Path, target_dir: Path, src: Traversable) -> bool:
     )
 
 
-def _has_existing_files(target_dir: Path) -> bool:
-    """Check if target directory exists and contains any files or directories."""
-    if not target_dir.exists():
-        return False
-    if target_dir.is_file():
-        return True
-    try:
-        return any(target_dir.iterdir())
-    except OSError:
-        return True
+def _target_collision_error(target_dir: Path) -> str | None:
+    """Return a collision error if target_dir already exists with content or wrong kind."""
+    st = _lstat_or_none(target_dir)
+    if st is None:
+        return None
+    if _is_link_entry(target_dir, st) or not stat.S_ISDIR(st.st_mode):
+        return f"Error: Target path '{target_dir}' already exists. Use --force to overwrite.\n"
+    if any(target_dir.iterdir()):
+        return (
+            f"Error: Target directory '{target_dir}' already exists and contains files. "
+            "Use --force to overwrite.\n"
+        )
+    return None
 
 
 def _run_guide(args: argparse.Namespace) -> int:
@@ -115,36 +160,56 @@ def _run_guide(args: argparse.Namespace) -> int:
         sys.stdout.write(_format_topic_list())
         return 0
 
-    resource_root = _get_skill_resource()
-    if not resource_root.is_dir():
+    try:
+        resource_root = _get_skill_resource()
+        has_root = resource_root.is_dir()
+    except OSError as err:
+        sys.stderr.write(f"Error: {err}\n")
+        return 1
+
+    if not has_root:
         sys.stderr.write("Error: Packaged f8-modeling skill resources not found.\n")
         return 1
 
     if args.all or args.topic == "all":
-        sections = [resource_root.joinpath("SKILL.md").read_text(encoding="utf-8").strip()]
-        for rel_path, _ in GUIDE_TOPICS.values():
-            if rel_path:
-                sections.append(
-                    resource_root.joinpath(*rel_path.split("/")).read_text(encoding="utf-8").strip()
-                )
+        try:
+            sections = [resource_root.joinpath("SKILL.md").read_text(encoding="utf-8").strip()]
+            for rel_paths, _ in GUIDE_TOPICS.values():
+                for rel_path in rel_paths:
+                    sections.append(
+                        resource_root.joinpath(*rel_path.split("/"))
+                        .read_text(encoding="utf-8")
+                        .strip()
+                    )
+        except OSError as err:
+            sys.stderr.write(f"Error: {err}\n")
+            return 1
         sys.stdout.write("\n\n---\n\n".join(sections) + "\n")
         return 0
 
-    if args.topic is None:
-        target = resource_root.joinpath("SKILL.md")
-    else:
-        rel_path, _ = GUIDE_TOPICS[args.topic]
-        parts = rel_path.split("/")
-        target = resource_root.joinpath(*parts)
+    rel_paths: tuple[str, ...] = (
+        ("SKILL.md",) if args.topic is None else GUIDE_TOPICS[args.topic][0]
+    )
+    targets = [resource_root.joinpath(*rel_path.split("/")) for rel_path in rel_paths]
 
-    if not target.is_file():
-        sys.stderr.write(f"Error: Guide resource '{target.name}' not found.\n")
+    contents: list[str] = []
+    try:
+        for target in targets:
+            if not target.is_file():
+                sys.stderr.write(f"Error: Guide resource '{target.name}' not found.\n")
+                return 1
+            contents.append(target.read_text(encoding="utf-8"))
+    except OSError as err:
+        sys.stderr.write(f"Error: {err}\n")
         return 1
 
-    content = target.read_text(encoding="utf-8")
-    sys.stdout.write(content)
-    if not content.endswith("\n"):
-        sys.stdout.write("\n")
+    if len(contents) == 1:
+        content = contents[0]
+        sys.stdout.write(content)
+        if not content.endswith("\n"):
+            sys.stdout.write("\n")
+    else:
+        sys.stdout.write("\n\n---\n\n".join(part.strip() for part in contents) + "\n")
     return 0
 
 
@@ -152,28 +217,27 @@ def _run_agent_init(args: argparse.Namespace) -> int:
     """Handle the 'agent init' subcommand."""
     dest = Path(args.dest)
     target_dir = dest / ".agents" / "skills" / "f8-modeling"
-    skill_resource = _get_skill_resource()
 
-    if not skill_resource.is_dir():
-        sys.stderr.write("Error: Packaged f8-modeling skill resources not found.\n")
+    try:
+        skill_resource = _get_skill_resource()
+        if not skill_resource.is_dir():
+            error_msg: str | None = "Error: Packaged f8-modeling skill resources not found.\n"
+        elif _is_self_copy(dest, target_dir, skill_resource):
+            error_msg = "Error: Destination path resolves to package resource directory.\n"
+        elif not args.force and (collision_err := _target_collision_error(target_dir)) is not None:
+            error_msg = collision_err
+        else:
+            target_dir.parent.mkdir(parents=True, exist_ok=True)
+            _copy_traversable(skill_resource, target_dir)
+            error_msg = None
+    except OSError as err:
+        sys.stderr.write(f"Error: {err}\n")
         return 1
 
-    if _is_self_copy(dest, target_dir, skill_resource):
-        sys.stderr.write("Error: Destination path resolves to package resource directory.\n")
+    if error_msg is not None:
+        sys.stderr.write(error_msg)
         return 1
 
-    if _has_existing_files(target_dir) and not args.force:
-        sys.stderr.write(
-            f"Error: Target directory '{target_dir}' already exists and contains files. "
-            "Use --force to overwrite.\n"
-        )
-        return 1
-
-    if target_dir.is_file():
-        target_dir.unlink()
-
-    target_dir.mkdir(parents=True, exist_ok=True)
-    _copy_traversable(skill_resource, target_dir)
     sys.stdout.write(f"Initialized f8-modeling skill in {target_dir}\n")
     return 0
 
@@ -182,18 +246,34 @@ def _run_theme_init(args: argparse.Namespace) -> int:
     """Handle the 'theme init' subcommand."""
     target_file = Path("theme.json")
 
-    if target_file.is_dir():
+    try:
+        st = _lstat_or_none(target_file)
+        is_link = st is not None and _is_link_entry(target_file, st)
+    except OSError as err:
+        sys.stderr.write(f"Error: {err}\n")
+        return 1
+
+    if st is not None and not is_link and stat.S_ISDIR(st.st_mode):
         sys.stderr.write(f"Error: Target path '{target_file}' is a directory.\n")
         return 1
 
-    if target_file.exists() and not args.force:
+    if st is not None and not args.force:
         sys.stderr.write(
             f"Error: Target file '{target_file}' already exists. Use --force to overwrite.\n"
         )
         return 1
 
     theme_data = default_theme()
-    target_file.write_text(json.dumps(theme_data, indent=2) + "\n", encoding="utf-8")
+    payload = (json.dumps(theme_data, indent=2) + "\n").encode("utf-8")
+
+    try:
+        if st is not None and (is_link or not stat.S_ISREG(st.st_mode)):
+            target_file.unlink()
+        _write_bytes_nofollow(target_file, payload)
+    except OSError as err:
+        sys.stderr.write(f"Error: {err}\n")
+        return 1
+
     sys.stdout.write(f"Initialized theme specification in {target_file}\n")
     return 0
 

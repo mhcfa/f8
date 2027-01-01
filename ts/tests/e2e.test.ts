@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { inflateRawSync } from "node:zlib"
@@ -347,14 +353,32 @@ describe("TypeScript End-to-End Integration Suite", () => {
       statSync(join(skillRoot, "references", "syntax-and-grid.md")).isFile()
     ).toBe(true)
     expect(
-      statSync(join(skillRoot, "references", "layout-and-styling.md")).isFile()
+      statSync(join(skillRoot, "references", "layout-and-print.md")).isFile()
+    ).toBe(true)
+    expect(
+      statSync(
+        join(skillRoot, "references", "styling-and-formatting.md")
+      ).isFile()
     ).toBe(true)
     expect(
       statSync(join(skillRoot, "references", "functions.md")).isFile()
     ).toBe(true)
     expect(
-      statSync(join(skillRoot, "references", "auditing-and-repair.md")).isFile()
+      statSync(
+        join(skillRoot, "references", "inspection-and-recompute.md")
+      ).isFile()
     ).toBe(true)
+    expect(
+      statSync(
+        join(skillRoot, "references", "diagnostics-and-errors.md")
+      ).isFile()
+    ).toBe(true)
+    expect(
+      existsSync(join(skillRoot, "references", "layout-and-styling.md"))
+    ).toBe(false)
+    expect(
+      existsSync(join(skillRoot, "references", "auditing-and-repair.md"))
+    ).toBe(false)
   })
 
   it("Scenario 2: E2E model compilation and table auditing", () => {

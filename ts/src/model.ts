@@ -1,6 +1,6 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 
-import { CheckReport, TableAuditor } from "./audit.js"
+import { createCheckReport, TableAuditor, type CheckReport } from "./audit.js"
 import {
   EmissionError,
   F8Error,
@@ -167,6 +167,11 @@ interface RawCheckReport {
   readonly root_error_count: number
   readonly warning_count: number
   readonly items: readonly RawCheckItem[]
+}
+
+interface RawCheckResponse {
+  readonly report: RawCheckReport
+  readonly markdown: string
 }
 
 interface RawTableSummary {
@@ -453,14 +458,17 @@ function mapCheckItem(raw: RawCheckItem): CheckItem {
   }
 }
 
-function mapCheckReport(raw: RawCheckReport): CheckReport {
-  return new CheckReport({
-    status: raw.status,
-    errorCount: raw.error_count,
-    rootErrorCount: raw.root_error_count,
-    warningCount: raw.warning_count,
-    items: (raw.items ?? []).map(mapCheckItem),
-  })
+function mapCheckResponse(raw: RawCheckResponse): CheckReport {
+  return createCheckReport(
+    {
+      status: raw.report.status,
+      errorCount: raw.report.error_count,
+      rootErrorCount: raw.report.root_error_count,
+      warningCount: raw.report.warning_count,
+      items: (raw.report.items ?? []).map(mapCheckItem),
+    },
+    raw.markdown
+  )
 }
 
 function mapCellNeighborInspection(
@@ -748,6 +756,28 @@ const ALLOWED_UNREFERENCED_INPUTS_OPTION_KEYS: ReadonlySet<string> = new Set([
   "tables",
 ])
 
+function assertString(
+  value: unknown,
+  method: string,
+  param: string
+): asserts value is string {
+  if (typeof value !== "string") {
+    const msg = `Invalid ${method} '${param}' argument of type '${describeValueKind(value)}': expected a string`
+    throw new SpecificationError(msg, null, msg)
+  }
+}
+
+function assertOptionalString(
+  value: unknown,
+  method: string,
+  param: string
+): asserts value is string | undefined {
+  if (value !== undefined && typeof value !== "string") {
+    const msg = `Invalid ${method} '${param}' argument of type '${describeValueKind(value)}': expected a string`
+    throw new SpecificationError(msg, null, msg)
+  }
+}
+
 function parseOptionalStringList(
   value: unknown,
   context: string,
@@ -1031,8 +1061,8 @@ export class RecomputedModel implements ModelView, Disposable {
     this.#ensureNotDisposed()
     try {
       const optionsJson = serializeCheckOptions(options)
-      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckReport
-      return mapCheckReport(raw)
+      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckResponse
+      return mapCheckResponse(raw)
     } catch (err) {
       throw toF8Error(err)
     }
@@ -1075,6 +1105,9 @@ export class RecomputedModel implements ModelView, Disposable {
   value(target: string, row?: string, col?: string): CellScalarValue {
     this.#ensureNotDisposed()
     try {
+      assertString(target, "value", "target")
+      assertOptionalString(row, "value", "row")
+      assertOptionalString(col, "value", "col")
       const val = this.#wasm.value(target, row, col)
       return val as CellScalarValue
     } catch (err) {
@@ -1087,6 +1120,9 @@ export class RecomputedModel implements ModelView, Disposable {
   num(target: string, row?: string, col?: string): number {
     this.#ensureNotDisposed()
     try {
+      assertString(target, "num", "target")
+      assertOptionalString(row, "num", "row")
+      assertOptionalString(col, "num", "col")
       return this.#wasm.num(target, row, col)
     } catch (err) {
       throw toF8Error(err)
@@ -1108,6 +1144,7 @@ export class RecomputedModel implements ModelView, Disposable {
   ): string {
     this.#ensureNotDisposed()
     try {
+      assertString(target, "formatted", "target")
       const { row, col, unit } = resolveFormattedArgs(arg2, arg3, arg4)
       return this.#wasm.formatted(target, row, col, unit)
     } catch (err) {
@@ -1229,8 +1266,8 @@ export class CompiledModel implements ModelView, Disposable {
     this.#ensureNotDisposed()
     try {
       const optionsJson = serializeCheckOptions(options)
-      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckReport
-      return mapCheckReport(raw)
+      const raw = JSON.parse(this.#wasm.check(optionsJson)) as RawCheckResponse
+      return mapCheckResponse(raw)
     } catch (err) {
       throw toF8Error(err)
     }
@@ -1331,14 +1368,14 @@ export class CompiledModel implements ModelView, Disposable {
           const msg = `Invalid toMarkdown option 'sheets' of type '${describeValueKind(opts.sheets)}': expected an array of sheet names`
           throw new SpecificationError(msg, null, msg)
         }
-        rawOptions.sheets = [...opts.sheets]
+        rawOptions.sheets = opts.sheets
       }
       if (opts?.tables !== undefined) {
         if (!Array.isArray(opts.tables)) {
           const msg = `Invalid toMarkdown option 'tables' of type '${describeValueKind(opts.tables)}': expected an array of table IDs`
           throw new SpecificationError(msg, null, msg)
         }
-        rawOptions.tables = [...opts.tables]
+        rawOptions.tables = opts.tables
       }
       return this.#wasm.toMarkdown(stringifyStrict(rawOptions))
     } catch (err) {
@@ -1351,6 +1388,9 @@ export class CompiledModel implements ModelView, Disposable {
   value(target: string, row?: string, col?: string): CellScalarValue {
     this.#ensureNotDisposed()
     try {
+      assertString(target, "value", "target")
+      assertOptionalString(row, "value", "row")
+      assertOptionalString(col, "value", "col")
       const val = this.#wasm.value(target, row, col)
       return val as CellScalarValue
     } catch (err) {
@@ -1363,6 +1403,9 @@ export class CompiledModel implements ModelView, Disposable {
   num(target: string, row?: string, col?: string): number {
     this.#ensureNotDisposed()
     try {
+      assertString(target, "num", "target")
+      assertOptionalString(row, "num", "row")
+      assertOptionalString(col, "num", "col")
       return this.#wasm.num(target, row, col)
     } catch (err) {
       throw toF8Error(err)
@@ -1384,6 +1427,7 @@ export class CompiledModel implements ModelView, Disposable {
   ): string {
     this.#ensureNotDisposed()
     try {
+      assertString(target, "formatted", "target")
       const { row, col, unit } = resolveFormattedArgs(arg2, arg3, arg4)
       return this.#wasm.formatted(target, row, col, unit)
     } catch (err) {
@@ -1396,6 +1440,9 @@ export class CompiledModel implements ModelView, Disposable {
   inspectCell(target: string, row?: string, col?: string): CellInspection {
     this.#ensureNotDisposed()
     try {
+      assertString(target, "inspectCell", "target")
+      assertOptionalString(row, "inspectCell", "row")
+      assertOptionalString(col, "inspectCell", "col")
       const raw = JSON.parse(
         this.#wasm.inspectCell(target, row, col)
       ) as RawCellInspection
@@ -1408,6 +1455,7 @@ export class CompiledModel implements ModelView, Disposable {
   inspectTable(table: string): TableInspection {
     this.#ensureNotDisposed()
     try {
+      assertString(table, "inspectTable", "table")
       const raw = JSON.parse(
         this.#wasm.inspectTable(table)
       ) as RawTableInspection
@@ -1418,12 +1466,19 @@ export class CompiledModel implements ModelView, Disposable {
   }
 
   table(table: string): TableAuditor {
-    return new TableAuditor(this.inspectTable(table))
+    this.#ensureNotDisposed()
+    try {
+      assertString(table, "table", "table")
+      return new TableAuditor(this.inspectTable(table))
+    } catch (err) {
+      throw toF8Error(err)
+    }
   }
 
   inspectSheet(sheet: string): SheetInspection {
     this.#ensureNotDisposed()
     try {
+      assertString(sheet, "inspectSheet", "sheet")
       const raw = JSON.parse(
         this.#wasm.inspectSheet(sheet)
       ) as RawSheetInspection
@@ -1451,6 +1506,7 @@ export class CompiledModel implements ModelView, Disposable {
   ): DependencyTree {
     this.#ensureNotDisposed()
     try {
+      assertString(target, "precedentsOf", "target")
       const { row, col, optionsJson } = resolveDependencyTraceArgs(
         arg2,
         arg3,
@@ -1484,6 +1540,7 @@ export class CompiledModel implements ModelView, Disposable {
   ): DependencyTree {
     this.#ensureNotDisposed()
     try {
+      assertString(target, "dependentsOf", "target")
       const { row, col, optionsJson } = resolveDependencyTraceArgs(
         arg2,
         arg3,

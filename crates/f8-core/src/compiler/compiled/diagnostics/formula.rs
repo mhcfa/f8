@@ -266,6 +266,37 @@ fn extract_direct_linear(
     Some(DirectLinear { terms, uses_sum })
 }
 
+fn collect_sum_positive_operands(
+    args: &[CallArg],
+    origin: &CellId,
+    model: &CompiledModel,
+    positive_refs: &mut IndexSet<CellId>,
+    nested_sets: &mut Vec<IndexSet<CellId>>,
+) {
+    for arg in args {
+        match arg {
+            CallArg::Expr(Expr::Reference(table_ref)) => {
+                if let Ok(slice) = resolve_table_ref(origin, table_ref, &model.symbol_table) {
+                    for target in slice.cells {
+                        if !is_null_literal_cell(&model.grid, &target) {
+                            positive_refs.insert(target);
+                        }
+                    }
+                }
+            }
+            CallArg::Expr(
+                other @ (Expr::Literal(_)
+                | Expr::Unary { .. }
+                | Expr::Binary { .. }
+                | Expr::FunctionCall { .. }),
+            ) => {
+                collect_additive_chain(other, origin, model, positive_refs, nested_sets);
+            }
+            CallArg::Omitted => {}
+        }
+    }
+}
+
 fn collect_additive_chain(
     expr: &Expr,
     origin: &CellId,
@@ -300,6 +331,13 @@ fn collect_additive_chain(
                 positive_refs.insert(target);
             }
         }
+        Expr::FunctionCall { name, args } => {
+            if name.eq_ignore_ascii_case("SUM") {
+                collect_sum_positive_operands(args, origin, model, positive_refs, nested_sets);
+            } else {
+                collect_aggregation_sets(expr, origin, model, nested_sets);
+            }
+        }
         Expr::Literal(_)
         | Expr::Unary { .. }
         | Expr::Binary {
@@ -314,8 +352,7 @@ fn collect_additive_chain(
                 | BinaryOp::Gt
                 | BinaryOp::Gte,
             ..
-        }
-        | Expr::FunctionCall { .. } => {
+        } => {
             collect_aggregation_sets(expr, origin, model, nested_sets);
         }
     }
@@ -426,38 +463,20 @@ fn collect_aggregation_sets(
         Expr::FunctionCall { name, args } => {
             if name.eq_ignore_ascii_case("SUM") {
                 let mut sum_refs = IndexSet::new();
-                for arg in args {
-                    match arg {
-                        CallArg::Expr(Expr::Reference(table_ref)) => {
-                            if let Ok(slice) =
-                                resolve_table_ref(origin, table_ref, &model.symbol_table)
-                            {
-                                for target in slice.cells {
-                                    if !is_null_literal_cell(&model.grid, &target) {
-                                        sum_refs.insert(target);
-                                    }
-                                }
-                            }
-                        }
-                        CallArg::Expr(
-                            Expr::Literal(_)
-                            | Expr::Unary { .. }
-                            | Expr::Binary { .. }
-                            | Expr::FunctionCall { .. },
-                        )
-                        | CallArg::Omitted => {}
-                    }
-                }
+                let mut nested = Vec::new();
+                collect_sum_positive_operands(args, origin, model, &mut sum_refs, &mut nested);
                 if sum_refs.len() >= 2 {
                     out.push(sum_refs);
                 }
-            }
-            for arg in args {
-                match arg {
-                    CallArg::Expr(arg_expr) => {
-                        collect_aggregation_sets(arg_expr, origin, model, out);
+                out.extend(nested);
+            } else {
+                for arg in args {
+                    match arg {
+                        CallArg::Expr(arg_expr) => {
+                            collect_aggregation_sets(arg_expr, origin, model, out);
+                        }
+                        CallArg::Omitted => {}
                     }
-                    CallArg::Omitted => {}
                 }
             }
         }

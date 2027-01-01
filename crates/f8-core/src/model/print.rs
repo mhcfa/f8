@@ -267,6 +267,23 @@ impl SheetPrintSpec {
     }
 }
 
+/// Returns `true` when `suffix` begins with optional whitespace, `+` or `-`, optional whitespace,
+/// and an ASCII digit (`0..=9`), which Excel interprets as page-number offset arithmetic after `&P`.
+fn starts_with_page_offset_suffix(suffix: &str) -> bool {
+    let trimmed = suffix.trim_start();
+    let Some(after_sign) = trimmed
+        .strip_prefix('+')
+        .or_else(|| trimmed.strip_prefix('-'))
+    else {
+        return false;
+    };
+    after_sign
+        .trim_start()
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_digit)
+}
+
 fn expand_header_footer_zone(
     sheet: &str,
     section: HeaderFooterSection,
@@ -282,6 +299,7 @@ fn expand_header_footer_zone(
     };
 
     let mut expanded = String::with_capacity(template.len());
+    let mut page_end_offsets: Vec<usize> = Vec::new();
     let mut has_dynamic_token = false;
     let mut chars = template.chars().peekable();
 
@@ -310,6 +328,7 @@ fn expand_header_footer_zone(
                     match token.as_str() {
                         "page" => {
                             expanded.push_str("&P");
+                            page_end_offsets.push(expanded.len());
                             has_dynamic_token = true;
                         }
                         "pages" => {
@@ -374,6 +393,33 @@ fn expand_header_footer_zone(
                 "expanded zone text must not contain raw Excel macro '{raw_macro}'"
             )));
         }
+    }
+
+    let guarded_offsets: Vec<usize> = page_end_offsets
+        .into_iter()
+        .filter(|&end| {
+            expanded
+                .get(end..)
+                .is_some_and(starts_with_page_offset_suffix)
+        })
+        .collect();
+
+    if !guarded_offsets.is_empty() {
+        let guard = format!("&{PRINT_HEADER_FOOTER_FONT_SIZE}");
+        let mut guarded =
+            String::with_capacity(expanded.len() + guarded_offsets.len() * guard.len());
+        let mut last = 0usize;
+        for end in guarded_offsets {
+            if let Some(chunk) = expanded.get(last..end) {
+                guarded.push_str(chunk);
+            }
+            guarded.push_str(&guard);
+            last = end;
+        }
+        if let Some(tail) = expanded.get(last..) {
+            guarded.push_str(tail);
+        }
+        return Ok(guarded);
     }
 
     Ok(expanded)

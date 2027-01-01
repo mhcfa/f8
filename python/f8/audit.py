@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping, Sequence
-from typing import Literal, cast, overload
+import re
+from collections.abc import Callable, Mapping, Sequence
+from typing import Literal, Never, cast, final, overload
 
 from f8._core import format_cell_value as _format_cell_value
-from f8._core import render_check_report_markdown as _render_check_report_markdown
 from f8.types import (
     CellScalarValue,
     CheckItem,
@@ -73,14 +73,50 @@ def unbox_cell_value(val: object) -> CellScalarValue:
     return None
 
 
+_GFM_PIPE_RE = re.compile(r"(\\*)(\|)")
+
+
+def _normalize_inline_text(text: str) -> str:
+    """Normalizes CR/LF line breaks to single spaces for inline Markdown rendering."""
+    return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+
+
 def _escape_markdown_cell(text: str) -> str:
-    """Normalizes line breaks and escapes pipe delimiters for GFM table cells."""
-    return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", r"\|")
+    """Normalizes line breaks and escapes pipes (and preceding backslashes) for GFM cells."""
+    normalized = _normalize_inline_text(text)
+    if "|" not in normalized:
+        return normalized
+    return _GFM_PIPE_RE.sub(lambda m: "\\" * (2 * len(m.group(1)) + 1) + "|", normalized)
 
 
 def _format_compact_markdown_row(cells: Sequence[str]) -> str:
     """Formats a compact unpadded GitHub-Flavored Markdown table row."""
     return "|" + "|".join(f" {cell} " if cell else " " for cell in cells) + "|"
+
+
+def _format_section_header_row(section_title: str, col_count: int) -> str:
+    """Formats a GFM section-header divider row, omitting bold markers when empty."""
+    trimmed = _normalize_inline_text(section_title).strip()
+    first_cell = f"**{_escape_markdown_cell(trimmed)}**" if trimmed else ""
+    cells = [first_cell, *("" for _ in range(max(col_count - 1, 0)))]
+    return _format_compact_markdown_row(cells)
+
+
+def _validate_optional_str_sequence(value: object, param_name: str) -> list[str] | None:
+    """Validates an optional sequence of string identifiers, rejecting bare strings and bytes."""
+    if value is None:
+        return None
+    type_name = type(value).__name__
+    if isinstance(value, (str, bytes, bytearray, memoryview)) or not isinstance(value, Sequence):
+        msg = f"{param_name} must be a sequence of strings (not {type_name})"
+        raise TypeError(msg)
+    items: list[str] = []
+    for item in cast(Sequence[object], value):
+        if not isinstance(item, str):
+            msg = f"{param_name} elements must be str, got {type(item).__name__}"
+            raise TypeError(msg)
+        items.append(item)
+    return items
 
 
 class MarkdownTable(str):
@@ -91,6 +127,21 @@ class MarkdownTable(str):
         return str(self)
 
 
+def create_check_report(raw: CheckReportDict, markdown: str) -> CheckReport:
+    """Constructs an immutable `CheckReport` from pre-rendered Rust `check()` outputs."""
+    raw_copy: CheckReportDict = copy.deepcopy(raw)
+    report = object.__new__(CheckReport)
+    object.__setattr__(report, "_raw", raw_copy)
+    object.__setattr__(report, "_status", raw_copy["status"])
+    object.__setattr__(report, "_error_count", raw_copy["error_count"])
+    object.__setattr__(report, "_root_error_count", raw_copy["root_error_count"])
+    object.__setattr__(report, "_warning_count", raw_copy["warning_count"])
+    object.__setattr__(report, "_items", raw_copy["items"])
+    object.__setattr__(report, "_markdown", markdown)
+    return report
+
+
+@final
 class CheckReport:
     """Immutable, value-equality health check summary with Markdown triage rendering."""
 
@@ -101,6 +152,7 @@ class CheckReport:
         "_root_error_count",
         "_warning_count",
         "_items",
+        "_markdown",
     )
 
     _raw: CheckReportDict
@@ -109,21 +161,32 @@ class CheckReport:
     _root_error_count: int
     _warning_count: int
     _items: list[CheckItem]
+    _markdown: str
 
-    def __init__(self, raw: CheckReportDict) -> None:
-        raw_copy: CheckReportDict = copy.deepcopy(raw)
-        object.__setattr__(self, "_raw", raw_copy)
-        object.__setattr__(self, "_status", raw_copy["status"])
-        object.__setattr__(self, "_error_count", raw_copy["error_count"])
-        object.__setattr__(self, "_root_error_count", raw_copy["root_error_count"])
-        object.__setattr__(self, "_warning_count", raw_copy["warning_count"])
-        object.__setattr__(self, "_items", raw_copy["items"])
+    def __new__(cls, *args: Never, **kwargs: Never) -> Never:
+        raise TypeError(
+            "CheckReport cannot be instantiated directly; "
+            "obtain one via compiled.check() or recomputed.check()"
+        )
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("CheckReport is immutable")
 
     def __delattr__(self, name: str) -> None:
         raise AttributeError("CheckReport is immutable")
+
+    def __copy__(self) -> CheckReport:
+        return create_check_report(self._raw, self._markdown)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> CheckReport:
+        copied = create_check_report(self._raw, self._markdown)
+        memo[id(self)] = copied
+        return copied
+
+    def __reduce__(
+        self,
+    ) -> tuple[Callable[[CheckReportDict, str], CheckReport], tuple[CheckReportDict, str]]:
+        return (create_check_report, (self.to_dict(), self._markdown))
 
     @property
     def status(self) -> CheckStatus:
@@ -160,7 +223,7 @@ class CheckReport:
         Layout (`to_markdown("layout")`) and `unreferenced_inputs` snippets target the base
         `CompiledModel`, even when the report was produced by `RecomputedModel.check()`.
         """
-        return _render_check_report_markdown(self._raw)
+        return self._markdown
 
     def _repr_markdown_(self) -> str:
         """IPython / Quarto rich Markdown representation hook."""
@@ -169,7 +232,7 @@ class CheckReport:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, CheckReport):
             return NotImplemented
-        return self._raw == other._raw
+        return self._raw == other._raw and self._markdown == other._markdown
 
     def __repr__(self) -> str:
         return (
@@ -182,10 +245,17 @@ class CheckReport:
 class _RenderColumn:
     """Internal helper representing a column prepared for 2D visual rendering."""
 
-    def __init__(self, col_id: str | None, header: str, is_descriptor: bool) -> None:
+    def __init__(
+        self,
+        col_id: str | None,
+        header: str,
+        is_descriptor: bool,
+        is_first_descriptor: bool,
+    ) -> None:
         self.id = col_id
         self.header = header
         self.is_descriptor = is_descriptor
+        self.is_first_descriptor = is_first_descriptor
 
 
 class TableAuditor:
@@ -320,9 +390,10 @@ class TableAuditor:
         cols: Sequence[str] | None = None,
     ) -> list[CellScalarValue]:
         """Returns 1D list of unboxed scalar values across measure columns (or specified cols)."""
+        validated_cols = _validate_optional_str_sequence(cols, "cols")
         if row not in self._row_set:
             raise KeyError(f"Row '{row}' not found in table '{self._id}'")
-        target_cols = self._measure_columns if cols is None else cols
+        target_cols = self._measure_columns if validated_cols is None else validated_cols
         return [self.value(row, col) for col in target_cols]
 
     def row_nums(
@@ -331,9 +402,10 @@ class TableAuditor:
         cols: Sequence[str] | None = None,
     ) -> list[float]:
         """Returns 1D list of numeric float values across measure columns (or specified cols)."""
+        validated_cols = _validate_optional_str_sequence(cols, "cols")
         if row not in self._row_set:
             raise KeyError(f"Row '{row}' not found in table '{self._id}'")
-        target_cols = self._measure_columns if cols is None else cols
+        target_cols = self._measure_columns if validated_cols is None else validated_cols
         return [self.num(row, col) for col in target_cols]
 
     def formula(self, row: str, col: str) -> str | None:
@@ -478,6 +550,9 @@ class TableAuditor:
                 "Expected one of 'values', 'formulas', 'expr', 'addresses'."
             )
 
+        validated_rows = _validate_optional_str_sequence(rows, "rows")
+        validated_cols = _validate_optional_str_sequence(cols, "cols")
+
         non_gutter_cols: list[ColumnInspection] = [
             c for c in self._raw.get("columns", []) if not c.get("is_gutter", False)
         ]
@@ -488,18 +563,18 @@ class TableAuditor:
             cid: c for c in non_gutter_cols if (cid := c.get("id")) is not None
         }
 
-        if cols is None:
+        if validated_cols is None:
             selected_cols = non_gutter_cols
         else:
-            for cid in cols:
+            for cid in validated_cols:
                 if cid not in col_spec_by_id:
                     raise KeyError(f"Column '{cid}' not found in table '{self._id}'")
-            requested_col_set = set(cols)
+            requested_col_set = set(validated_cols)
             selected_cols = [
                 c
                 for c in non_gutter_cols
                 if c.get("is_descriptor", False) and c.get("id") not in requested_col_set
-            ] + [col_spec_by_id[cid] for cid in cols]
+            ] + [col_spec_by_id[cid] for cid in validated_cols]
 
         if not selected_cols:
             return MarkdownTable("")
@@ -514,37 +589,51 @@ class TableAuditor:
         }
 
         selected_rows: list[RowInspection]
-        if rows is None:
+        if validated_rows is None:
             show_sections = True if include_section_headers is None else include_section_headers
             selected_rows = [
                 r for r in raw_rows if show_sections or not r.get("is_section_header", False)
             ]
         else:
-            for rid in rows:
+            for rid in validated_rows:
                 if rid not in row_spec_by_id:
                     raise KeyError(f"Row '{rid}' not found in table '{self._id}'")
             show_sections = False if include_section_headers is None else include_section_headers
             if not show_sections:
-                selected_rows = [row_spec_by_id[rid] for rid in rows]
+                selected_rows = [row_spec_by_id[rid] for rid in validated_rows]
             else:
-                requested_row_set = set(rows)
-                selected_rows = []
-                pending_header: RowInspection | None = None
-                for r in raw_rows:
+                row_owner_section: dict[str, tuple[int, RowInspection]] = {}
+                active_section: tuple[int, RowInspection] | None = None
+                for raw_idx, r in enumerate(raw_rows):
                     if r.get("is_section_header", False):
-                        pending_header = r
-                    elif r.get("id") in requested_row_set:
-                        if pending_header is not None:
-                            selected_rows.append(pending_header)
-                            pending_header = None
-                        selected_rows.append(r)
+                        active_section = (raw_idx, r)
+                    elif (rid := r.get("id")) is not None and active_section is not None:
+                        row_owner_section[rid] = active_section
+
+                selected_rows = []
+                current_section_idx: int | None = None
+                for rid in validated_rows:
+                    owner = row_owner_section.get(rid)
+                    owner_idx = owner[0] if owner is not None else None
+                    if owner is not None and owner_idx != current_section_idx:
+                        selected_rows.append(owner[1])
+                    current_section_idx = owner_idx
+                    selected_rows.append(row_spec_by_id[rid])
 
         render_cols: list[_RenderColumn] = []
+        seen_descriptor = False
         for c in selected_cols:
             col_id = c.get("id")
             is_descriptor = c.get("is_descriptor", False)
-            stacked_header = " ".join(h for h in c.get("headers", []) if h)
-            group = c.get("group")
+            if is_descriptor:
+                is_first_descriptor = not seen_descriptor
+                seen_descriptor = True
+            else:
+                is_first_descriptor = False
+            stacked_header = " ".join(_normalize_inline_text(h) for h in c.get("headers", []) if h)
+            raw_group = c.get("group")
+            group = _normalize_inline_text(raw_group) if raw_group else ""
+            norm_col_id = _normalize_inline_text(col_id) if col_id is not None else ""
             if group and stacked_header:
                 display_header = f"{group}: {stacked_header}"
             elif group:
@@ -552,15 +641,20 @@ class TableAuditor:
             elif stacked_header:
                 display_header = stacked_header
             else:
-                display_header = col_id or ""
+                display_header = norm_col_id
 
-            if show_ids and col_id and display_header.lower() != col_id.lower():
-                header_label = f"{display_header} [{col_id}]"
+            if show_ids and norm_col_id and display_header.lower() != norm_col_id.lower():
+                header_label = f"{display_header} [{norm_col_id}]"
             else:
                 header_label = display_header
 
             render_cols.append(
-                _RenderColumn(col_id, _escape_markdown_cell(header_label), is_descriptor)
+                _RenderColumn(
+                    col_id,
+                    _escape_markdown_cell(header_label),
+                    is_descriptor,
+                    is_first_descriptor,
+                )
             )
 
         row_indent_map: dict[str, int] = {
@@ -584,17 +678,26 @@ class TableAuditor:
                 val_str = str(raw_val) if raw_val is not None else ""
 
             if col.is_descriptor:
-                indent = row_indent_map.get(row_id, 0)
-                if not val_str:
-                    label = row_id
-                elif show_ids and val_str.lower() != row_id.lower():
-                    label = f"{val_str} [{row_id}]"
+                norm_row_id = _normalize_inline_text(row_id)
+                trimmed_val = _normalize_inline_text(val_str).strip()
+                if col.is_first_descriptor:
+                    indent = row_indent_map.get(row_id, 0)
+                    if not trimmed_val:
+                        label = norm_row_id
+                    elif show_ids and trimmed_val.lower() != norm_row_id.lower():
+                        label = f"{trimmed_val} [{norm_row_id}]"
+                    else:
+                        label = trimmed_val
                 else:
-                    label = val_str
+                    indent = 0
+                    label = trimmed_val
                 escaped_label = _escape_markdown_cell(label)
-                if is_bold and escaped_label:
-                    return f"{'  ' * indent}**{escaped_label}**"
-                return f"{'  ' * indent}{escaped_label}"
+                if not escaped_label:
+                    return ""
+                pad = "  " * indent
+                if is_bold:
+                    return f"{pad}**{escaped_label}**"
+                return f"{pad}{escaped_label}"
 
             if view == "values":
                 raw_text = val_str if val_str else "—"
@@ -627,9 +730,9 @@ class TableAuditor:
             )
             for r in selected_rows:
                 if r.get("is_section_header"):
-                    title = _escape_markdown_cell(r.get("section_title") or "")
-                    empty_cols = " |" * (len(render_cols) - 1)
-                    out_lines.append(f"| **{title}** |{empty_cols}")
+                    out_lines.append(
+                        _format_section_header_row(r.get("section_title") or "", len(render_cols))
+                    )
                     continue
                 row_id = r.get("id")
                 if not row_id:
@@ -674,9 +777,9 @@ class TableAuditor:
         # Data & section header rows
         for r in selected_rows:
             if r.get("is_section_header"):
-                title = _escape_markdown_cell(r.get("section_title") or "")
-                empty_cols = " |" * (len(render_cols) - 1)
-                out_lines.append(f"| **{title}** |{empty_cols}")
+                out_lines.append(
+                    _format_section_header_row(r.get("section_title") or "", len(render_cols))
+                )
                 continue
             row_id = r.get("id")
             if not row_id:

@@ -19,7 +19,7 @@ static STANDARD_REGISTRY: LazyLock<FunctionRegistry> = LazyLock::new(|| {
 });
 
 /// Thread-safe registry and dispatcher of built-in and user-defined Excel functions.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FunctionRegistry {
     functions: IndexMap<String, Arc<dyn ExcelFunction>>,
 }

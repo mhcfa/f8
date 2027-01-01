@@ -262,6 +262,7 @@ impl CompilerError {
                     | IrError::FormatConflict { table, .. }
                     | IrError::DecimalsConflict { table, .. }
                     | IrError::CurrencyConflict { table, .. }
+                    | IrError::CurrencyRequiresCurrencyFormat { table, .. }
                     | IrError::ShadeConflict { table, .. } => Some(table.to_string()),
                     IrError::Model(model_err) => model_error_table(model_err),
                     IrError::FormulaParse { .. } => None,
@@ -322,6 +323,7 @@ impl CompilerError {
                 EmissionError::Xlsx(_)
                 | EmissionError::InvalidColor { .. }
                 | EmissionError::Model(_)
+                | EmissionError::Lowering(_)
                 | EmissionError::MissingSheet { .. }
                 | EmissionError::MissingTable { .. }
                 | EmissionError::MissingCell { .. }
@@ -356,6 +358,7 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::EmptyRows { table }
         | ModelError::StringTooLong { table, .. }
         | ModelError::DuplicateSheetTable { table, .. }
+        | ModelError::CollapsibleTableInMultiLaneBand { table, .. }
         | ModelError::EmptyConditionalFormatRows { table, .. }
         | ModelError::EmptyConditionalFormatCols { table, .. }
         | ModelError::UnknownConditionalFormatRow { table, .. }
@@ -384,9 +387,11 @@ fn model_error_table(model_err: &ModelError) -> Option<String> {
         | ModelError::ThemeNotFound { .. }
         | ModelError::InvalidThemeColor { .. }
         | ModelError::InvalidThemeMetric { .. }
+        | ModelError::InvalidThemeFontFamily { .. }
         | ModelError::InvalidColWidthBounds { .. }
         | ModelError::MissingDecimalPlaceholder { .. }
         | ModelError::MissingCurrencySymbolPlaceholder
+        | ModelError::DecimalPrecisionOutOfBounds { .. }
         | ModelError::ThemePrecisionOutOfBounds { .. }
         | ModelError::InvalidFirstBandPageBreak { .. }
         | ModelError::PageBreakWithoutPrint { .. }

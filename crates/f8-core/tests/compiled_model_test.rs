@@ -4539,3 +4539,526 @@ fn test_inspect_sheet_rejects_inconsistent_header_placement() {
         Err(InspectionError::TableNotFound(TableId::from("T")))
     );
 }
+
+#[test]
+fn test_markdown_multi_descriptor_indent_and_trimming() {
+    use f8_core::model::table::{CellInput, DetailedCellInput, ValueLiteral};
+
+    let mut tbl = TableSpec::new("MultiDesc", "Multi Descriptor");
+    tbl.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::descriptor("unit", "Unit"),
+        ColumnSpec::new("val")
+            .with_header("Value")
+            .with_format(Some(FormatPreset::Number))
+            .with_decimals(Some(0)),
+        ColumnSpec::new("m\n1")
+            .with_header("m 1")
+            .with_format(Some(FormatPreset::Number))
+            .with_decimals(Some(0)),
+    ];
+    tbl.rows = vec![
+        RowSpec::new("revenue")
+            .with_cell(
+                "item",
+                DetailedCellInput {
+                    value: Some(ValueLiteral::String("  Revenue  ".to_string())),
+                    indent: Some(2),
+                    ..Default::default()
+                },
+            )
+            .with_cell("unit", CellInput::null())
+            .with_cell("val", 100.0)
+            .with_cell("m\n1", 1.0),
+        RowSpec::new("ws_sec")
+            .with_cell(
+                "item",
+                DetailedCellInput {
+                    value: Some(ValueLiteral::String("  Revenue  ".to_string())),
+                    indent: Some(2),
+                    ..Default::default()
+                },
+            )
+            .with_cell("unit", "   ")
+            .with_cell("val", 110.0)
+            .with_cell("m\n1", 2.0),
+        RowSpec::new("ws_nl_sec")
+            .with_cell(
+                "item",
+                DetailedCellInput {
+                    value: Some(ValueLiteral::String("Line".to_string())),
+                    indent: Some(1),
+                    ..Default::default()
+                },
+            )
+            .with_cell("unit", "  \n ")
+            .with_cell("val", 120.0)
+            .with_cell("m\n1", 3.0),
+        RowSpec::new("cogs_row")
+            .with_cell(
+                "item",
+                DetailedCellInput {
+                    value: Some(ValueLiteral::String("COGS".to_string())),
+                    indent: Some(1),
+                    ..Default::default()
+                },
+            )
+            .with_cell("unit", "USD")
+            .with_cell("val", 40.0)
+            .with_cell("m\n1", 4.0),
+        RowSpec::new("empty_prim")
+            .with_cell(
+                "item",
+                DetailedCellInput {
+                    value: Some(ValueLiteral::Null),
+                    indent: Some(2),
+                    ..Default::default()
+                },
+            )
+            .with_cell("unit", CellInput::null())
+            .with_cell("val", 5.0)
+            .with_cell("m\n1", 5.0),
+        RowSpec::new("bold_empty")
+            .with_style(Some(SemanticStyle::Total))
+            .with_cell(
+                "item",
+                DetailedCellInput {
+                    value: Some(ValueLiteral::Null),
+                    indent: Some(1),
+                    ..Default::default()
+                },
+            )
+            .with_cell("unit", CellInput::null())
+            .with_cell("val", 10.0)
+            .with_cell("m\n1", 6.0),
+        RowSpec::new("bold_both")
+            .with_style(Some(SemanticStyle::Total))
+            .with_cell(
+                "item",
+                DetailedCellInput {
+                    value: Some(ValueLiteral::String("Total".to_string())),
+                    indent: Some(1),
+                    ..Default::default()
+                },
+            )
+            .with_cell("unit", "$M")
+            .with_cell("val", 150.0)
+            .with_cell("m\n1", 7.0),
+        RowSpec::new("rev\n1")
+            .with_cell("item", "rev 1")
+            .with_cell("unit", "EUR")
+            .with_cell("val", 7.0)
+            .with_cell("m\n1", 8.0),
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "MultiDescModel".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("MultiDesc")]),
+        }],
+    };
+    let compiled = Compiler::compile(&manifest, &[tbl]).unwrap();
+
+    let md_with_ids = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Values,
+            show_ids: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let table_lines: Vec<&str> = md_with_ids
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .collect();
+    assert_eq!(
+        table_lines,
+        vec![
+            "| Item | Unit | Value [val] | m 1 |",
+            "| :--- | :--- | ---: | ---: |",
+            "|     Revenue | | 100 | 1 |",
+            "|     Revenue [ws_sec] | | 110 | 2 |",
+            "|   Line [ws_nl_sec] | | 120 | 3 |",
+            "|   COGS [cogs_row] | USD | 40 | 4 |",
+            "|     empty_prim | | 5 | 5 |",
+            "|   **bold_empty** | | **10** | **6** |",
+            "|   **Total [bold_both]** | **$M** | **150** | **7** |",
+            "| rev 1 | EUR | 7 | 8 |",
+        ]
+    );
+
+    let md_no_ids = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Values,
+            show_ids: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let table_lines_no_ids: Vec<&str> = md_no_ids
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .collect();
+    assert_eq!(
+        table_lines_no_ids,
+        vec![
+            "| Item | Unit | Value | m 1 |",
+            "| :--- | :--- | ---: | ---: |",
+            "|     Revenue | | 100 | 1 |",
+            "|     Revenue | | 110 | 2 |",
+            "|   Line | | 120 | 3 |",
+            "|   COGS | USD | 40 | 4 |",
+            "|     empty_prim | | 5 | 5 |",
+            "|   **bold_empty** | | **10** | **6** |",
+            "|   **Total** | **$M** | **150** | **7** |",
+            "| rev 1 | EUR | 7 | 8 |",
+        ]
+    );
+}
+
+#[test]
+fn test_markdown_gfm_backslash_pipe_escaping() {
+    use f8_core::model::table::CellInput;
+
+    let mut tbl = TableSpec::new("Esc", "Escaping");
+    tbl.columns = vec![
+        ColumnSpec::descriptor("item", r"A\|B"),
+        ColumnSpec::new("m1").with_header(r"C\\|D"),
+    ];
+    tbl.rows = vec![
+        RowSpec::section_header(r"Sec\|One\\|Two"),
+        RowSpec::new("r1")
+            .with_cell("item", "|")
+            .with_cell("m1", r"\|"),
+        RowSpec::new("r2")
+            .with_cell("item", "A | B")
+            .with_cell("m1", r"A\|B"),
+        RowSpec::new("r3")
+            .with_cell("item", r"A\\|B")
+            .with_cell("m1", r"A\|\|B"),
+        RowSpec::new("r4")
+            .with_cell("item", "A\\\n|B")
+            .with_cell("m1", "A\r\nB"),
+        RowSpec::new("r5")
+            .with_cell("item", "A\rB")
+            .with_cell("m1", r"A\"),
+        RowSpec::new("r6")
+            .with_cell("item", r"C:\Users\name")
+            .with_cell("m1", r#"T["a\"b", "c"]"#),
+        RowSpec::new("r7")
+            .with_cell("item", "Formula")
+            .with_cell("m1", CellInput::formula(r#"IF(TRUE, "A\\|B", "x")"#)),
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "EscModel".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("Esc")]),
+        }],
+    };
+    let compiled = Compiler::compile(&manifest, &[tbl]).unwrap();
+    let md = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Values,
+            show_ids: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let table_lines: Vec<&str> = md.lines().filter(|line| line.starts_with('|')).collect();
+
+    assert_eq!(
+        table_lines,
+        vec![
+            r"| A\\\|B | C\\\\\|D |",
+            "| :--- | ---: |",
+            r"| **Sec\\\|One\\\\\|Two** | |",
+            r"| \| | \\\| |",
+            r"| A \| B | A\\\|B |",
+            r"| A\\\\\|B | A\\\|\\\|B |",
+            r"| A\ \|B | A B |",
+            r"| A B | A\ |",
+            r#"| C:\Users\name | T["a\"b", "c"] |"#,
+            r"| Formula | A\\\|B |",
+        ]
+    );
+
+    // Every GFM row must have exactly 2 cells (3 unescaped pipes: leading, separator, trailing).
+    for line in &table_lines {
+        let mut unescaped_pipes = 0usize;
+        let mut backslashes = 0usize;
+        for ch in line.chars() {
+            match ch {
+                '\\' => backslashes += 1,
+                '|' => {
+                    if backslashes.is_multiple_of(2) {
+                        unescaped_pipes += 1;
+                    }
+                    backslashes = 0;
+                }
+                _ => backslashes = 0,
+            }
+        }
+        assert_eq!(unescaped_pipes, 3, "row split GFM columns: {line}");
+    }
+}
+
+#[test]
+fn test_markdown_empty_and_padded_section_headers() {
+    let mut multi = TableSpec::new("Multi", "Multi Col");
+    multi.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::new("m1")
+            .with_header("M1")
+            .with_format(Some(FormatPreset::Number))
+            .with_decimals(Some(0)),
+    ];
+    multi.rows = vec![
+        RowSpec::section_header("Revenue"),
+        RowSpec::new("r1")
+            .with_cell("item", "Sales")
+            .with_cell("m1", 10.0),
+        RowSpec::section_header(""),
+        RowSpec::new("r_after_empty")
+            .with_cell("item", "Top1")
+            .with_cell("m1", 20.0),
+        RowSpec::section_header("   "),
+        RowSpec::new("r_after_spaces")
+            .with_cell("item", "Top2")
+            .with_cell("m1", 30.0),
+        RowSpec::section_header("\t"),
+        RowSpec::section_header("  \r\n  "),
+        RowSpec::new("r_after_ws")
+            .with_cell("item", "Top3")
+            .with_cell("m1", 40.0),
+        RowSpec::section_header(" Costs "),
+        RowSpec::new("r_cost")
+            .with_cell("item", "COGS")
+            .with_cell("m1", 50.0),
+        RowSpec::section_header("A | B\nC"),
+        RowSpec::section_header(r"A\|B"),
+        RowSpec::new("r_last")
+            .with_cell("item", "End")
+            .with_cell("m1", 60.0),
+    ];
+
+    let mut single = TableSpec::new("Single", "Single Col");
+    single.columns = vec![
+        ColumnSpec::new("m1")
+            .with_header("M1")
+            .with_format(Some(FormatPreset::Number))
+            .with_decimals(Some(0)),
+    ];
+    single.rows = vec![
+        RowSpec::section_header(""),
+        RowSpec::section_header("   "),
+        RowSpec::section_header(" Costs "),
+        RowSpec::new("r1").with_cell("m1", 1.0),
+    ];
+
+    let manifest = ProjectManifest {
+        model_name: "SectionHeaders".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![SheetSpec {
+            name: "Main".to_string(),
+            tab_color: None,
+            freeze_panes: None,
+            show_gridlines: true,
+            layout: Default::default(),
+            print: None,
+            bands: SheetSpec::stacked_bands([TableId::from("Multi"), TableId::from("Single")]),
+        }],
+    };
+    let compiled = Compiler::compile(&manifest, &[multi, single]).unwrap();
+
+    let md_multi = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Values,
+            tables: Some(vec![TableId::from("Multi")]),
+            show_ids: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let multi_lines: Vec<&str> = md_multi
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .collect();
+    assert_eq!(
+        multi_lines,
+        vec![
+            "| Item | M1 |",
+            "| :--- | ---: |",
+            "| **Revenue** | |",
+            "| Sales | 10 |",
+            "| | |",
+            "| Top1 | 20 |",
+            "| | |",
+            "| Top2 | 30 |",
+            "| | |",
+            "| | |",
+            "| Top3 | 40 |",
+            "| **Costs** | |",
+            "| COGS | 50 |",
+            r"| **A \| B C** | |",
+            r"| **A\\\|B** | |",
+            "| End | 60 |",
+        ]
+    );
+    assert!(!md_multi.contains("****"));
+
+    let md_single = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Values,
+            tables: Some(vec![TableId::from("Single")]),
+            show_ids: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let single_lines: Vec<&str> = md_single
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .collect();
+    assert_eq!(
+        single_lines,
+        vec!["| M1 |", "| ---: |", "| |", "| |", "| **Costs** |", "| 1 |",]
+    );
+    assert!(!md_single.contains("****"));
+
+    let md_index = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Index,
+            tables: Some(vec![TableId::from("Multi")]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!md_index.contains("****"));
+    assert!(md_index.contains("- **Revenue**\n  - `r1`: Sales\n- `r_after_empty`: Top1\n- `r_after_spaces`: Top2\n- `r_after_ws`: Top3\n- **Costs**\n  - `r_cost`: COGS\n- **A | B C**\n- **A\\|B**\n  - `r_last`: End\n"));
+}
+
+#[test]
+fn test_markdown_code_span_fencing_backticks_and_spaces() {
+    use f8_core::model::table::CellInput;
+
+    let mut t1 = TableSpec::new("BacktickTbl", "Backtick Table");
+    t1.subtitles = vec![
+        "This subtitle is intentionally very wide to trigger SUBTITLE_OVERFLOW on the sheet runway"
+            .to_string(),
+    ];
+    t1.columns = vec![
+        ColumnSpec::descriptor("item", "Item"),
+        ColumnSpec::new("c`1").with_header("Col1"),
+        ColumnSpec::new(" c2 ").with_header("Col2"),
+    ];
+    t1.rows = vec![
+        RowSpec::new("a``b")
+            .with_style(Some(SemanticStyle::Total))
+            .with_cell("item", "Double Backtick")
+            .with_cell("c`1", CellInput::formula(r#"IF("`" = "`", 1 / 0, 0)"#))
+            .with_cell(" c2 ", 1.0),
+        RowSpec::new(" rev ")
+            .with_cell("item", "Spaced Row")
+            .with_cell("c`1", 2.0)
+            .with_cell(" c2 ", 3.0),
+    ];
+
+    let mut t2 = TableSpec::new("EdgeTickTbl", "Edge Tick");
+    t2.subtitles = vec!["Another intentionally very wide subtitle to trigger SUBTITLE_OVERFLOW on leading/trailing backtick sheet".to_string()];
+    t2.columns = vec![ColumnSpec::new("v").with_header("V")];
+    t2.rows = vec![RowSpec::new("`r`").with_cell("v", 1.0)];
+
+    let manifest = ProjectManifest {
+        model_name: "BacktickModel".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "P&L `24".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("BacktickTbl")]),
+            },
+            SheetSpec {
+                name: "`24".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: Default::default(),
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("EdgeTickTbl")]),
+            },
+        ],
+    };
+    let compiled = Compiler::compile(&manifest, &[t1, t2]).unwrap();
+
+    // Values view: ## Runtime Errors fences coord, sheet-qualified addr, and formula containing backticks
+    let md_values = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Values,
+            show_ids: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        md_values.contains(r#"- ```BacktickTbl["a``b", "c`1"]``` (``'P&L `24'!C6``): `#DIV/0!` (``=IF("`"="`",1/0,0)``)"#),
+        "unexpected runtime error fencing in values markdown:\n{md_values}"
+    );
+
+    // Index view: columns and rows fence backticks and paired boundary spaces
+    let md_index = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Index,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        md_index.contains("Columns: `item` (descriptor), ``c`1`` (Col1), `  c2  ` (Col2)"),
+        "unexpected column code spans in index markdown:\n{md_index}"
+    );
+    assert!(
+        md_index.contains("- **```a``b```**: Double Backtick (total)"),
+        "unexpected bold double-backtick row span in index markdown:\n{md_index}"
+    );
+    assert!(
+        md_index.contains("- `  rev  `: Spaced Row"),
+        "unexpected paired-space row span in index markdown:\n{md_index}"
+    );
+    assert!(
+        md_index.contains("- `` `r` ``"),
+        "unexpected boundary-backtick row span in index markdown:\n{md_index}"
+    );
+
+    // Layout view: ## Diagnostics fences runtime error coord/addr and layout sheet names with backticks
+    let md_layout = compiled
+        .to_markdown(&ModelMarkdownOptions {
+            detail: ModelMarkdownDetail::Layout,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        md_layout.contains(
+            r#"- [error] `RUNTIME_ERROR` ```BacktickTbl["a``b", "c`1"]``` (``'P&L `24'!C6``):"#
+        ),
+        "unexpected runtime error diagnostic fencing in layout markdown:\n{md_layout}"
+    );
+    assert!(
+        md_layout.contains("- [warning] `SUBTITLE_OVERFLOW` `BacktickTbl` (sheet ``P&L `24``):"),
+        "unexpected sheet name fencing in layout markdown:\n{md_layout}"
+    );
+    assert!(
+        md_layout.contains("- [warning] `SUBTITLE_OVERFLOW` `EdgeTickTbl` (sheet `` `24 ``):"),
+        "unexpected boundary-backtick sheet name fencing in layout markdown:\n{md_layout}"
+    );
+}

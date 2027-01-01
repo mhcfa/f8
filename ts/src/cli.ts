@@ -1,14 +1,19 @@
 #!/usr/bin/env node
 
 import {
-  copyFileSync,
+  closeSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmdirSync,
+  rmSync,
+  type Stats,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -31,28 +36,33 @@ export interface CliIo {
   readonly stdout?: (text: string) => void
   readonly stderr?: (text: string) => void
   readonly cwd?: string
+  readonly skillResourceDir?: string
 }
 
-export const GUIDE_TOPICS: Readonly<Record<string, readonly [string, string]>> =
-  {
-    syntax: [
-      "references/syntax-and-grid.md",
-      "2D coordinates, builders, vector expansion, 3-tier specificity lattice",
+export const GUIDE_TOPICS: Readonly<
+  Record<string, readonly [readonly string[], string]>
+> = {
+  syntax: [
+    ["references/syntax-and-grid.md"],
+    "2D coordinates, builders, vector expansion, 3-tier specificity lattice",
+  ],
+  layout: [
+    ["references/layout-and-print.md", "references/styling-and-formatting.md"],
+    "Bands/lanes, auto/grid modes, print setup, formats, themes, cf",
+  ],
+  functions: [
+    ["references/functions.md"],
+    "45 built-in Excel functions, type/empty rules, omission syntax, errors",
+  ],
+  audit: [
+    [
+      "references/inspection-and-recompute.md",
+      "references/diagnostics-and-errors.md",
     ],
-    layout: [
-      "references/layout-and-styling.md",
-      "Bands/lanes, auto/grid modes, print setup, formats, styles, themes",
-    ],
-    functions: [
-      "references/functions.md",
-      "45 built-in Excel functions, type/empty rules, omission syntax, errors",
-    ],
-    audit: [
-      "references/auditing-and-repair.md",
-      "CompiledModel, RecomputedModel, TableAuditor, Markdown/dict, F8Error",
-    ],
-    all: ["", "Complete concatenated guide"],
-  }
+    "CompiledModel, CheckReport, diagnostics, emission, TableAuditor, F8Error",
+  ],
+  all: [[], "Complete concatenated guide"],
+}
 
 const TOP_HELP = `usage: f8 [-h] [-V] {guide,agent,theme} ...
 
@@ -142,15 +152,85 @@ function formatTopicList(): string {
   return `${lines.join("\n")}\n`
 }
 
+function formatFsError(err: unknown): string {
+  if (err instanceof Error && err.message.length > 0) {
+    return err.message
+  }
+  return String(err)
+}
+
+function lstatOrNull(path: string): Stats | null {
+  try {
+    return lstatSync(path)
+  } catch (err: unknown) {
+    if (getErrnoCode(err) === "ENOENT") {
+      return null
+    }
+    throw err
+  }
+}
+
+function unlinkSymlinkOrFile(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch (err: unknown) {
+    if (process.platform === "win32" && getErrnoCode(err) === "EPERM") {
+      rmdirSync(path)
+      return
+    }
+    throw err
+  }
+}
+
+function writeFileNoFollow(path: string, data: Buffer | string): void {
+  const flags =
+    constants.O_WRONLY |
+    constants.O_CREAT |
+    constants.O_TRUNC |
+    constants.O_NOFOLLOW
+  const fd = openSync(path, flags, 0o666)
+  try {
+    writeFileSync(fd, data)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function appendRawSegment(base: string, segment: string): string {
+  if (base === "") {
+    return segment
+  }
+  if (base.endsWith("/") || (sep === "\\" && base.endsWith("\\"))) {
+    return `${base}${segment}`
+  }
+  return `${base}${sep}${segment}`
+}
+
 function copyDirectoryRecursive(src: string, dst: string): void {
-  const stat = statSync(src)
-  if (stat.isDirectory()) {
-    mkdirSync(dst, { recursive: true })
+  const srcStat = statSync(src)
+  if (srcStat.isDirectory()) {
+    const dstStat = lstatOrNull(dst)
+    if (dstStat === null) {
+      mkdirSync(dst)
+    } else if (dstStat.isSymbolicLink() || !dstStat.isDirectory()) {
+      unlinkSymlinkOrFile(dst)
+      mkdirSync(dst)
+    }
     for (const entry of readdirSync(src)) {
       copyDirectoryRecursive(join(src, entry), join(dst, entry))
     }
-  } else if (stat.isFile()) {
-    copyFileSync(src, dst)
+  } else if (srcStat.isFile()) {
+    const dstStat = lstatOrNull(dst)
+    if (dstStat !== null) {
+      if (dstStat.isSymbolicLink()) {
+        unlinkSymlinkOrFile(dst)
+      } else if (dstStat.isDirectory()) {
+        rmSync(dst, { recursive: true, force: false })
+      } else if (!dstStat.isFile()) {
+        unlinkSymlinkOrFile(dst)
+      }
+    }
+    writeFileNoFollow(dst, readFileSync(src))
   }
 }
 
@@ -298,39 +378,39 @@ export function isSelfCopy(
   skillDir: string,
   pkgRoot: string
 ): boolean {
-  const resolvedDest = resolveCanonical(dest)
-  const resolvedTarget = resolveCanonical(targetDir)
   const resolvedSkill = resolveCanonical(skillDir)
   const resolvedPkg = resolveCanonical(pkgRoot)
+  const candidates = [
+    resolveCanonical(dest),
+    resolveCanonical(resolve(dest)),
+    resolveCanonical(targetDir),
+    resolveCanonical(resolve(targetDir)),
+  ]
 
-  return (
-    isEqualOrSubpath(resolvedDest, resolvedSkill) ||
-    isEqualOrSubpath(resolvedTarget, resolvedSkill) ||
-    isEqualOrSubpath(resolvedDest, resolvedPkg) ||
-    isEqualOrSubpath(resolvedTarget, resolvedPkg)
+  return candidates.some(
+    (candidate) =>
+      isEqualOrSubpath(candidate, resolvedSkill) ||
+      isEqualOrSubpath(candidate, resolvedPkg)
   )
 }
 
-function hasExistingFiles(targetDir: string): boolean {
-  if (!existsSync(targetDir)) {
-    return false
+function targetCollisionError(targetDir: string): string | null {
+  const stat = lstatOrNull(targetDir)
+  if (stat === null) {
+    return null
   }
-  try {
-    const stat = statSync(targetDir)
-    if (stat.isFile()) {
-      return true
-    }
-    if (stat.isDirectory()) {
-      return readdirSync(targetDir).length > 0
-    }
-    return true
-  } catch {
-    return true
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    return `Error: Target path '${targetDir}' already exists. Use --force to overwrite.\n`
   }
+  if (readdirSync(targetDir).length > 0) {
+    return `Error: Target directory '${targetDir}' already exists and contains files. Use --force to overwrite.\n`
+  }
+  return null
 }
 
 function runGuide(
   args: readonly string[],
+  skillResourceDir: string | undefined,
   writeOut: (text: string) => void,
   writeErr: (text: string) => void
 ): number {
@@ -372,47 +452,64 @@ function runGuide(
     return 0
   }
 
-  const resourceRoot = getSkillResourceDir()
-  if (!existsSync(resourceRoot) || !statSync(resourceRoot).isDirectory()) {
-    writeErr("Error: Packaged f8-modeling skill resources not found.\n")
-    return 1
-  }
-
-  if (showAll || topic === "all") {
-    const skillMdPath = join(resourceRoot, "SKILL.md")
-    const sections = [readFileSync(skillMdPath, "utf-8").trim()]
-    for (const [relPath] of Object.values(GUIDE_TOPICS)) {
-      if (relPath) {
-        const targetPath = join(resourceRoot, ...relPath.split("/"))
-        sections.push(readFileSync(targetPath, "utf-8").trim())
+  let output: string | null = null
+  let errorMsg: string | null = null
+  try {
+    const resourceRoot = skillResourceDir ?? getSkillResourceDir()
+    if (!existsSync(resourceRoot) || !statSync(resourceRoot).isDirectory()) {
+      errorMsg = "Error: Packaged f8-modeling skill resources not found.\n"
+    } else if (showAll || topic === "all") {
+      const skillMdPath = join(resourceRoot, "SKILL.md")
+      const sections = [readFileSync(skillMdPath, "utf-8").trim()]
+      for (const [relPaths] of Object.values(GUIDE_TOPICS)) {
+        for (const relPath of relPaths) {
+          const targetPath = join(resourceRoot, ...relPath.split("/"))
+          sections.push(readFileSync(targetPath, "utf-8").trim())
+        }
+      }
+      output = `${sections.join("\n\n---\n\n")}\n`
+    } else {
+      const relPaths: readonly string[] =
+        topic === undefined ? ["SKILL.md"] : (GUIDE_TOPICS[topic]?.[0] ?? [])
+      const targetPaths = relPaths.map((relPath) =>
+        join(resourceRoot, ...relPath.split("/"))
+      )
+      const missingPath = targetPaths.find(
+        (targetPath) =>
+          !existsSync(targetPath) || !statSync(targetPath).isFile()
+      )
+      if (missingPath !== undefined) {
+        errorMsg = `Error: Guide resource '${missingPath}' not found.\n`
+      } else if (targetPaths.length === 1 && targetPaths[0] !== undefined) {
+        const content = readFileSync(targetPaths[0], "utf-8")
+        output = content.endsWith("\n") ? content : `${content}\n`
+      } else {
+        const sections = targetPaths.map((targetPath) =>
+          readFileSync(targetPath, "utf-8").trim()
+        )
+        output = `${sections.join("\n\n---\n\n")}\n`
       }
     }
-    writeOut(`${sections.join("\n\n---\n\n")}\n`)
-    return 0
-  }
-
-  let targetPath: string
-  if (topic === undefined) {
-    targetPath = join(resourceRoot, "SKILL.md")
-  } else {
-    const entry = GUIDE_TOPICS[topic]
-    const relPath = entry ? entry[0] : ""
-    targetPath = join(resourceRoot, ...relPath.split("/"))
-  }
-
-  if (!existsSync(targetPath) || !statSync(targetPath).isFile()) {
-    writeErr(`Error: Guide resource '${targetPath}' not found.\n`)
+  } catch (err: unknown) {
+    writeErr(`Error: ${formatFsError(err)}\n`)
     return 1
   }
 
-  const content = readFileSync(targetPath, "utf-8")
-  writeOut(content.endsWith("\n") ? content : `${content}\n`)
+  if (errorMsg !== null) {
+    writeErr(errorMsg)
+    return 1
+  }
+
+  if (output !== null) {
+    writeOut(output)
+  }
   return 0
 }
 
 function runAgentInit(
   args: readonly string[],
   cwd: string | undefined,
+  skillResourceDir: string | undefined,
   writeOut: (text: string) => void,
   writeErr: (text: string) => void
 ): number {
@@ -432,7 +529,7 @@ function runAgentInit(
       force = true
     } else if (arg === "--dest") {
       const next = args[i + 1]
-      if (next === undefined) {
+      if (next === undefined || next.startsWith("-")) {
         writeErr(
           "f8 agent init: error: argument --dest: expected one argument\n"
         )
@@ -448,41 +545,47 @@ function runAgentInit(
     }
   }
 
-  const destRaw =
-    cwd !== undefined && !isAbsolute(destArg)
-      ? `${cwd}${sep}${destArg}`
-      : destArg
-  const targetRaw = `${destRaw}${sep}.agents${sep}skills${sep}f8-modeling`
-  const dest = cwd !== undefined ? resolve(cwd, destArg) : destArg
-  const targetDir = join(dest, ".agents", "skills", "f8-modeling")
-  const skillResource = getSkillResourceDir()
-  const pkgRoot = getPackageRoot()
-
-  if (!existsSync(skillResource) || !statSync(skillResource).isDirectory()) {
-    writeErr("Error: Packaged f8-modeling skill resources not found.\n")
-    return 1
-  }
-
-  if (isSelfCopy(destRaw, targetRaw, skillResource, pkgRoot)) {
-    writeErr(
-      "Error: Destination path resolves to package resource directory.\n"
+  let targetDir: string
+  let errorMsg: string | null = null
+  try {
+    const baseCwd = cwd !== undefined ? resolve(cwd || ".") : process.cwd()
+    const effectiveDestArg = destArg === "" ? "." : destArg
+    const destRaw = isAbsolute(effectiveDestArg)
+      ? effectiveDestArg
+      : appendRawSegment(baseCwd, effectiveDestArg)
+    const targetRaw = appendRawSegment(
+      destRaw,
+      `.agents${sep}skills${sep}f8-modeling`
     )
+    const dest =
+      cwd !== undefined ? resolve(baseCwd, effectiveDestArg) : effectiveDestArg
+    targetDir = join(dest, ".agents", "skills", "f8-modeling")
+    const skillResource = skillResourceDir ?? getSkillResourceDir()
+    const pkgRoot = getPackageRoot()
+
+    if (!existsSync(skillResource) || !statSync(skillResource).isDirectory()) {
+      errorMsg = "Error: Packaged f8-modeling skill resources not found.\n"
+    } else if (isSelfCopy(destRaw, targetRaw, skillResource, pkgRoot)) {
+      errorMsg =
+        "Error: Destination path resolves to package resource directory.\n"
+    } else if (!force) {
+      errorMsg = targetCollisionError(targetDir)
+    }
+
+    if (errorMsg === null) {
+      mkdirSync(dirname(targetDir), { recursive: true })
+      copyDirectoryRecursive(skillResource, targetDir)
+    }
+  } catch (err: unknown) {
+    writeErr(`Error: ${formatFsError(err)}\n`)
     return 1
   }
 
-  if (hasExistingFiles(targetDir) && !force) {
-    writeErr(
-      `Error: Target directory '${targetDir}' already exists and contains files. Use --force to overwrite.\n`
-    )
+  if (errorMsg !== null) {
+    writeErr(errorMsg)
     return 1
   }
 
-  if (existsSync(targetDir) && statSync(targetDir).isFile()) {
-    unlinkSync(targetDir)
-  }
-
-  mkdirSync(targetDir, { recursive: true })
-  copyDirectoryRecursive(skillResource, targetDir)
   writeOut(`Initialized f8-modeling skill in ${targetDir}\n`)
   return 0
 }
@@ -508,15 +611,24 @@ function runThemeInit(
     }
   }
 
-  const baseCwd = cwd ?? process.cwd()
-  const targetFile = join(baseCwd, "theme.json")
+  let targetFile: string
+  let targetStat: Stats | null
+  try {
+    const baseCwd = cwd !== undefined ? resolve(cwd || ".") : process.cwd()
+    targetFile = join(baseCwd, "theme.json")
+    targetStat = lstatOrNull(targetFile)
+  } catch (err: unknown) {
+    writeErr(`Error: ${formatFsError(err)}\n`)
+    return 1
+  }
 
-  if (existsSync(targetFile) && statSync(targetFile).isDirectory()) {
+  const isLink = targetStat !== null && targetStat.isSymbolicLink()
+  if (targetStat !== null && !isLink && targetStat.isDirectory()) {
     writeErr("Error: Target path 'theme.json' is a directory.\n")
     return 1
   }
 
-  if (existsSync(targetFile) && !force) {
+  if (targetStat !== null && !force) {
     writeErr(
       "Error: Target file 'theme.json' already exists. Use --force to overwrite.\n"
     )
@@ -524,7 +636,18 @@ function runThemeInit(
   }
 
   const themeData = defaultTheme()
-  writeFileSync(targetFile, `${JSON.stringify(themeData, null, 2)}\n`, "utf-8")
+  const payload = `${JSON.stringify(themeData, null, 2)}\n`
+
+  try {
+    if (targetStat !== null && (isLink || !targetStat.isFile())) {
+      unlinkSymlinkOrFile(targetFile)
+    }
+    writeFileNoFollow(targetFile, payload)
+  } catch (err: unknown) {
+    writeErr(`Error: ${formatFsError(err)}\n`)
+    return 1
+  }
+
   writeOut("Initialized theme specification in theme.json\n")
   return 0
 }
@@ -553,7 +676,7 @@ export function main(argv?: readonly string[], io?: CliIo): number {
   }
 
   if (first === "guide") {
-    return runGuide(args.slice(1), writeOut, writeErr)
+    return runGuide(args.slice(1), io?.skillResourceDir, writeOut, writeErr)
   }
 
   if (first === "agent") {
@@ -563,7 +686,13 @@ export function main(argv?: readonly string[], io?: CliIo): number {
       return 0
     }
     if (sub === "init") {
-      return runAgentInit(args.slice(2), io?.cwd, writeOut, writeErr)
+      return runAgentInit(
+        args.slice(2),
+        io?.cwd,
+        io?.skillResourceDir,
+        writeOut,
+        writeErr
+      )
     }
     writeErr(
       `f8 agent: error: argument agent_command: invalid choice: '${sub}' (choose from 'init')\n`

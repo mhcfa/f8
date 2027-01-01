@@ -58,7 +58,7 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
 name = "f8-core"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "indexmap",
  "petgraph",
@@ -72,17 +72,18 @@ dependencies = [
 
 [[package]]
 name = "f8-python"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "f8-core",
  "indexmap",
  "pyo3",
  "pythonize",
+ "serde",
 ]
 
 [[package]]
 name = "f8-wasm"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "f8-core",
  "indexmap",

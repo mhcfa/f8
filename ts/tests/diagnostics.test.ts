@@ -242,8 +242,6 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
         ;(firstJsonItem.affectedTargets as string[]).push("MUTATED")
       }
       expect(report.items[0]?.affectedTargets).toHaveLength(5)
-      const roundtrip = new CheckReport(report.toJSON())
-      expect(roundtrip.toMarkdown()).toBe(report.toMarkdown())
 
       const md = report.toMarkdown()
       expect(md).toContain(
@@ -390,6 +388,68 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       expect(compiled.unreferencedInputs({ tables: ["Inputs"] })).toEqual([
         { table: "Inputs", row: "unused", col: "v" },
       ])
+      expect(compiled.diagnostics({ codes: ["UNREFERENCED_INPUT"] })).toEqual(
+        []
+      )
+
+      const unrefDiags = compiled.diagnostics({
+        codes: ["UNREFERENCED_INPUT"],
+        inputTables: ["Inputs"],
+      })
+      expect(unrefDiags).toHaveLength(1)
+      expect(unrefDiags[0]?.code).toBe("UNREFERENCED_INPUT")
+      expect(unrefDiags[0]?.severity).toBe("warning")
+      expect(unrefDiags[0]?.table).toBe("Inputs")
+      expect(unrefDiags[0]?.coordinate).toEqual({
+        table: "Inputs",
+        row: "unused",
+        col: "v",
+      })
+      expect(
+        compiled
+          .diagnostics({ inputTables: ["Inputs"] })
+          .some(
+            (d) =>
+              d.code === "UNREFERENCED_INPUT" &&
+              d.coordinate?.table === "Inputs" &&
+              d.coordinate.row === "unused"
+          )
+      ).toBe(true)
+
+      const unrefReport = compiled.check({ inputTables: ["Inputs"] })
+      const unrefItem = unrefReport.items.find(
+        (item) => item.code === "UNREFERENCED_INPUT"
+      )
+      expect(unrefItem).toBeDefined()
+      expect(unrefItem?.severity).toBe("warning")
+      expect(unrefItem?.count).toBe(1)
+      expect(unrefItem?.affectedTargets).toEqual(['Inputs["unused", "v"]'])
+      expect(unrefItem?.nextAction).toEqual({
+        kind: "unreferenced_inputs",
+        tables: ["Inputs"],
+      })
+      expect(Object.isFrozen(unrefItem?.nextAction)).toBe(true)
+      if (unrefItem?.nextAction.kind === "unreferenced_inputs") {
+        expect(Object.isFrozen(unrefItem.nextAction.tables)).toBe(true)
+      }
+
+      // CheckReport.toJSON() defensive copy and TypeScript unreferencedInputs snippet
+      const unrefJson = unrefReport.toJSON()
+      const unrefJsonItem = unrefJson.items.find(
+        (item) => item.code === "UNREFERENCED_INPUT"
+      )
+      expect(unrefJsonItem).toBeDefined()
+      if (unrefJsonItem?.nextAction.kind === "unreferenced_inputs") {
+        ;(unrefJsonItem.nextAction.tables as string[]).push("MUTATED")
+      }
+      expect(unrefItem?.nextAction).toEqual({
+        kind: "unreferenced_inputs",
+        tables: ["Inputs"],
+      })
+      expect(unrefReport.toMarkdown()).toContain(
+        'model.unreferencedInputs({ tables: ["Inputs"] })'
+      )
+
       expect(
         compiled
           .diagnostics({ codes: ["VECTOR_LITERAL_OVERRIDE"] })
@@ -413,6 +473,93 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       expect(inspected.cells['SumTbl["r3", "m1"]']?.note).toBe("Cell note")
       expect(inspected.cells['SumTbl["r3", "m2"]']?.note).toBeNull()
     } finally {
+      compiled.dispose()
+    }
+  })
+
+  it("Scenario 6 & 7 parity: SUBTITLE_OVERFLOW, FORMULA_COMPLEXITY, and RecomputedModel inputTables", () => {
+    const model = new Model({ name: "ParityDiagsTS" })
+
+    const sSub = model.addSheet("Subs")
+    const tClip = sSub.addTable("SubClip", "SubClip", {
+      subtitle: "A".repeat(30),
+    })
+    tClip.addColumn("c1", { header: "C1" })
+    tClip.addColumn("c2", { header: "C2" })
+    tClip.addRow("r1", { cells: { c1: 1, c2: 2 } })
+
+    const tRight = sSub.addTable("SubRight", "SubRight")
+    tRight.addColumn("c1", { header: "C1" })
+    tRight.addRow("r1", { cells: { c1: 1 } })
+
+    const tClean = sSub.addTable("SubClean", "SubClean", {
+      subtitle: "B".repeat(20),
+    })
+    tClean.addColumn("c1", { header: "C1" })
+    tClean.addRow("r1", { cells: { c1: 1 } })
+
+    sSub.setBands([
+      { lanes: [{ tables: [tClip] }, { tables: [tRight] }] },
+      tClean,
+    ])
+
+    const sMain = model.addSheet("Main")
+    const fc = sMain.addTable("FC", "FC")
+    fc.addColumn("c1", { header: "C1" })
+    for (let i = 1; i <= 50; i++) {
+      fc.addRow(`r${i}`, { cells: { c1: i } })
+    }
+    fc.addRow("sum50", {
+      cells: { c1: new Cell({ expr: 'SUM(FC["r1".."r50", @col])' }) },
+    })
+    const chain = Array.from(
+      { length: 21 },
+      (_, idx) => `FC["r${idx + 1}", @col]`
+    ).join(" + ")
+    fc.addRow("chain21", { cells: { c1: new Cell({ expr: chain }) } })
+
+    const inp = sMain.addTable("Inputs", "Inputs")
+    inp.addColumn("v", { header: "V" })
+    inp.addRow("used", { cells: { v: 10 } })
+    inp.addRow("unused", { cells: { v: 20 } })
+
+    const disp = sMain.addTable("Display", "Display")
+    disp.addColumn("v", { header: "V" })
+    disp.addRow("out", {
+      cells: { v: new Cell({ expr: 'Inputs["used", "v"] * 2' }) },
+    })
+
+    const compiled = model.compile()
+    const recomp = compiled.recompute({ 'Inputs["used", "v"]': 15 })
+    try {
+      const subDiags = compiled.diagnostics({ codes: ["SUBTITLE_OVERFLOW"] })
+      expect(subDiags.map((d) => d.table)).toEqual(["SubClip"])
+      const layoutMd = compiled.toMarkdown("layout")
+      expect(layoutMd).toContain("## Diagnostics")
+      expect(layoutMd).toContain("SUBTITLE_OVERFLOW")
+
+      const fcDiags = compiled.diagnostics({ codes: ["FORMULA_COMPLEXITY"] })
+      expect(fcDiags.map((d) => d.coordinate)).toEqual([
+        { table: "FC", row: "chain21", col: "c1" },
+      ])
+      expect(fcDiags[0]?.message).toContain("21 syntactic references")
+
+      expect(recomp.check({ inputTables: ["Inputs"] }).toJSON()).toEqual(
+        compiled.check({ inputTables: ["Inputs"] }).toJSON()
+      )
+      expect(
+        recomp.diagnostics({
+          codes: ["UNREFERENCED_INPUT"],
+          inputTables: ["Inputs"],
+        })
+      ).toEqual(
+        compiled.diagnostics({
+          codes: ["UNREFERENCED_INPUT"],
+          inputTables: ["Inputs"],
+        })
+      )
+    } finally {
+      recomp.dispose()
       compiled.dispose()
     }
   })
@@ -1024,5 +1171,127 @@ describe("Increment 1 diagnostics, audit fixes, and TypeScript SDK parity", () =
       compiled.dispose()
       cleanCompiled.dispose()
     }
+  })
+
+  it("fences backticks and normalizes newlines in CheckReport.toMarkdown and CompiledModel.toMarkdown", () => {
+    const model = new Model({ name: "BacktickAndNewline" })
+    const s1 = model.addSheet("P&L `24")
+    const t1 = s1.addTable("T1", "Backtick Table", {
+      subtitle:
+        "Intentionally very long subtitle to trigger SUBTITLE_OVERFLOW on a backtick sheet",
+    })
+    t1.addColumn("item", { role: "descriptor", header: "Item" })
+    t1.addColumn("c\r\n1", { role: "measure", header: "C1" })
+    t1.addColumn(" c2 ", { role: "measure", header: "C2" })
+    t1.addRow("rev\n1", {
+      cells: {
+        item: "Err",
+        "c\r\n1": new Cell({ expr: 'IF("`" = "`", 1 / 0, 0)' }),
+        " c2 ": 1,
+      },
+    })
+    t1.addRow("a``b", {
+      style: "total",
+      cells: { item: "Double", "c\r\n1": 2, " c2 ": 3 },
+    })
+
+    const s2 = model.addSheet("`24")
+    const t2 = s2.addTable("T2", "Edge Sheet", {
+      subtitle:
+        "Another intentionally very long subtitle to trigger SUBTITLE_OVERFLOW on edge backtick sheet",
+    })
+    t2.addColumn("v", { header: "V" })
+    t2.addRow(" rev ", { cells: { v: 1 } })
+
+    for (const [sheetName, tableId] of [
+      ["`tick`", "T3"],
+      [" Pad ", "T4"],
+    ] as const) {
+      const wideSheet = model.addSheet(sheetName, {
+        print: {
+          paperSize: "letter",
+          orientation: "portrait",
+          fit: "fit_width",
+        },
+      })
+      const wideTbl = wideSheet.addTable(tableId, tableId)
+      const cells: Record<string, number> = {}
+      for (let c = 1; c <= 20; c++) {
+        wideTbl.addColumn(`c${c}`, { header: `Col${c}` })
+        cells[`c${c}`] = c
+      }
+      wideTbl.addRow("r1", { cells })
+    }
+
+    const compiled = model.compile()
+    let report: CheckReport
+    let recompReport: CheckReport
+    let expectedMd: string
+    let expectedRecompMd: string
+    try {
+      report = compiled.check()
+      const rtItem = report.items.find((item) => item.code === "RUNTIME_ERROR")
+      expect(rtItem?.affectedTargets).toEqual(['T1["rev\n1", "c\r\n1"]'])
+
+      const printItem = report.items.find(
+        (item) => item.code === "PRINT_LOW_SCALE"
+      )
+      expect(printItem?.affectedTargets).toEqual(["`tick`", " Pad "])
+
+      expectedMd = report.toMarkdown()
+      const reportLines = expectedMd.trimEnd().split("\n")
+      expect(reportLines).toHaveLength(5)
+      expect(reportLines[2]).toContain('`T1["rev 1", "c 1"]`')
+      expect(reportLines[3]).toBe(
+        "- [warning] `PRINT_LOW_SCALE` x2: `` `tick` ``, `  Pad  ` | " +
+          'next: ``model.toMarkdown("layout", { sheets: ["`tick`", " Pad "] })``'
+      )
+      expect(reportLines[4]).toContain(
+        'next: ``model.toMarkdown("layout", { sheets: ["P&L `24", "`24"] })``'
+      )
+
+      const valuesMd = compiled.toMarkdown("values")
+      expect(valuesMd).toContain(
+        '- `T1["rev 1", "c 1"]` (``\'P&L `24\'!C6``): `#DIV/0!` (``=IF("`"="`",1/0,0)``)'
+      )
+
+      const indexMd = compiled.toMarkdown("index")
+      expect(indexMd).toContain("`c 1` (C1), `  c2  ` (C2)")
+      expect(indexMd).toContain("- **```a``b```**: Double (total)")
+      expect(indexMd).toContain("- `  rev  `")
+
+      const layoutMd = compiled.toMarkdown("layout")
+      expect(layoutMd).toContain(
+        "- [warning] `SUBTITLE_OVERFLOW` `T1` (sheet ``P&L `24``):"
+      )
+      expect(layoutMd).toContain(
+        "- [warning] `SUBTITLE_OVERFLOW` `T2` (sheet `` `24 ``):"
+      )
+
+      const recomputed = compiled.recompute({})
+      try {
+        recompReport = recomputed.check()
+        expectedRecompMd = recompReport.toMarkdown()
+        expect(expectedRecompMd).toBe(expectedMd)
+      } finally {
+        recomputed.dispose()
+      }
+    } finally {
+      compiled.dispose()
+    }
+
+    // Pre-rendered Markdown stays usable after WASM handle disposal with zero FFI calls
+    expect(report.toMarkdown()).toBe(expectedMd)
+    expect(recompReport.toMarkdown()).toBe(expectedRecompMd)
+
+    // Factory-only runtime guard rejects direct construction with TypeError
+    const RawCheckReport = CheckReport as unknown as new (
+      ...args: unknown[]
+    ) => CheckReport
+    expect(() => new RawCheckReport()).toThrow(TypeError)
+    expect(() => new RawCheckReport(report.toJSON())).toThrow(TypeError)
+    expect(
+      () => new RawCheckReport(Symbol("f8.CheckReport"), report.toJSON(), "")
+    ).toThrow(TypeError)
   })
 })

@@ -25,10 +25,24 @@ use super::{
     RuntimeErrorOrigin,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrorPosition {
+    Tail,
+    Nested,
+}
+
+#[derive(Clone, Copy)]
+struct TraceContext<'a> {
+    origin: &'a CellId,
+    values: ValueLookup<'a>,
+    symbol_table: &'a SymbolTable,
+    registry: &'a FunctionRegistry,
+}
+
 enum TraceOutcome {
     Value(CellValue),
-    /// Returned only for an unknown custom function (registered via `compile_with_registry`)
-    /// whose eager arguments contained no errors.
+    /// Returned when an expression cannot be traced cleanly under the active registry
+    /// (e.g., function absent from the active registry or `eval_expr_validated` error).
     Unknown,
 }
 
@@ -63,6 +77,14 @@ impl TraceResult {
         }
     }
 
+    fn unknown() -> Self {
+        Self {
+            outcome: TraceOutcome::Unknown,
+            direct_cell_causes: Vec::new(),
+            is_explicit_na: false,
+        }
+    }
+
     fn as_error(&self) -> Option<ExcelError> {
         match &self.outcome {
             TraceOutcome::Value(CellValue::Error(e)) => Some(*e),
@@ -85,23 +107,18 @@ fn eval_literal_ast(lit: &Literal) -> CellValue {
     }
 }
 
-fn trace_expr(
-    expr: &Expr,
-    origin: &CellId,
-    values: ValueLookup<'_>,
-    symbol_table: &SymbolTable,
-) -> TraceResult {
+fn trace_expr(expr: &Expr, ctx: TraceContext<'_>, position: ErrorPosition) -> TraceResult {
     match expr {
         Expr::Literal(lit) => TraceResult::value(eval_literal_ast(lit)),
 
         Expr::Reference(table_ref) => {
-            let Ok(slice) = resolve_table_ref(origin, table_ref, symbol_table) else {
+            let Ok(slice) = resolve_table_ref(ctx.origin, table_ref, ctx.symbol_table) else {
                 return TraceResult::local_error(ExcelError::Ref);
             };
             let Some(target) = slice.cells.first() else {
                 return TraceResult::local_error(ExcelError::Ref);
             };
-            let val = values.get(target).cloned().unwrap_or(CellValue::Empty);
+            let val = ctx.values.get(target).cloned().unwrap_or(CellValue::Empty);
             match val {
                 CellValue::Error(err) => TraceResult::propagated_error(err, vec![target.clone()]),
                 other @ (CellValue::Number(_)
@@ -115,16 +132,12 @@ fn trace_expr(
             op,
             expr: inner_expr,
         } => {
-            let inner = trace_expr(inner_expr, origin, values, symbol_table);
+            let inner = trace_expr(inner_expr, ctx, ErrorPosition::Nested);
             if let Some(err) = inner.as_error() {
                 return TraceResult::propagated_error(err, inner.direct_cell_causes);
             }
             match inner.outcome {
-                TraceOutcome::Unknown => TraceResult {
-                    outcome: TraceOutcome::Unknown,
-                    direct_cell_causes: Vec::new(),
-                    is_explicit_na: false,
-                },
+                TraceOutcome::Unknown => TraceResult::unknown(),
                 TraceOutcome::Value(val) => match val.strict_number() {
                     Ok(n) => match op {
                         UnaryOp::Neg => TraceResult::value(CellValue::number(-n)),
@@ -135,39 +148,33 @@ fn trace_expr(
         }
 
         Expr::Binary { op, left, right } => {
-            let lhs = trace_expr(left, origin, values, symbol_table);
-            let rhs = trace_expr(right, origin, values, symbol_table);
+            let lhs = trace_expr(left, ctx, ErrorPosition::Nested);
+            if let Some(err) = lhs.as_error() {
+                return TraceResult::propagated_error(err, lhs.direct_cell_causes);
+            }
+            let lv = match lhs.outcome {
+                TraceOutcome::Value(v) => v,
+                TraceOutcome::Unknown => return TraceResult::unknown(),
+            };
 
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow => {
-                    if let Some(err) = lhs.as_error() {
-                        return TraceResult::propagated_error(err, lhs.direct_cell_causes);
-                    }
-                    let lhs_num = match &lhs.outcome {
-                        TraceOutcome::Value(v) => match v.strict_number() {
-                            Ok(n) => Some(n),
-                            Err(err) => return TraceResult::local_error(err),
-                        },
-                        TraceOutcome::Unknown => None,
+                    let a = match lv.strict_number() {
+                        Ok(n) => n,
+                        Err(err) => return TraceResult::local_error(err),
                     };
 
+                    let rhs = trace_expr(right, ctx, ErrorPosition::Nested);
                     if let Some(err) = rhs.as_error() {
                         return TraceResult::propagated_error(err, rhs.direct_cell_causes);
                     }
-                    let rhs_num = match &rhs.outcome {
-                        TraceOutcome::Value(v) => match v.strict_number() {
-                            Ok(n) => Some(n),
-                            Err(err) => return TraceResult::local_error(err),
-                        },
-                        TraceOutcome::Unknown => None,
+                    let rv = match rhs.outcome {
+                        TraceOutcome::Value(v) => v,
+                        TraceOutcome::Unknown => return TraceResult::unknown(),
                     };
-
-                    let (Some(a), Some(b)) = (lhs_num, rhs_num) else {
-                        return TraceResult {
-                            outcome: TraceOutcome::Unknown,
-                            direct_cell_causes: Vec::new(),
-                            is_explicit_na: false,
-                        };
+                    let b = match rv.strict_number() {
+                        Ok(n) => n,
+                        Err(err) => return TraceResult::local_error(err),
                     };
 
                     let computed = match op {
@@ -207,22 +214,15 @@ fn trace_expr(
                 | BinaryOp::Lte
                 | BinaryOp::Gt
                 | BinaryOp::Gte => {
-                    if let Some(err) = lhs.as_error() {
-                        return TraceResult::propagated_error(err, lhs.direct_cell_causes);
-                    }
+                    let rhs = trace_expr(right, ctx, ErrorPosition::Nested);
                     if let Some(err) = rhs.as_error() {
                         return TraceResult::propagated_error(err, rhs.direct_cell_causes);
                     }
-                    let (TraceOutcome::Value(lv), TraceOutcome::Value(rv)) =
-                        (&lhs.outcome, &rhs.outcome)
-                    else {
-                        return TraceResult {
-                            outcome: TraceOutcome::Unknown,
-                            direct_cell_causes: Vec::new(),
-                            is_explicit_na: false,
-                        };
+                    let rv = match rhs.outcome {
+                        TraceOutcome::Value(v) => v,
+                        TraceOutcome::Unknown => return TraceResult::unknown(),
                     };
-                    let ord = match lv.compare_relational(rv) {
+                    let ord = match lv.compare_relational(&rv) {
                         Ok(o) => o,
                         Err(err) => return TraceResult::local_error(err),
                     };
@@ -244,9 +244,7 @@ fn trace_expr(
             }
         }
 
-        Expr::FunctionCall { name, args } => {
-            trace_function_call(expr, name, args, origin, values, symbol_table)
-        }
+        Expr::FunctionCall { name, args } => trace_function_call(expr, name, args, ctx, position),
     }
 }
 
@@ -254,9 +252,8 @@ fn trace_function_call(
     full_expr: &Expr,
     name: &str,
     args: &[CallArg],
-    origin: &CellId,
-    values: ValueLookup<'_>,
-    symbol_table: &SymbolTable,
+    ctx: TraceContext<'_>,
+    position: ErrorPosition,
 ) -> TraceResult {
     let upper = name.to_ascii_uppercase();
     match upper.as_str() {
@@ -270,16 +267,12 @@ fn trace_function_call(
             let Some(CallArg::Expr(val_expr)) = args.first() else {
                 return TraceResult::local_error(ExcelError::Value);
             };
-            let res = trace_expr(val_expr, origin, values, symbol_table);
+            let res = trace_expr(val_expr, ctx, ErrorPosition::Nested);
             match res.outcome {
                 TraceOutcome::Value(v) => {
                     TraceResult::value(CellValue::Boolean(matches!(v, CellValue::Error(_))))
                 }
-                TraceOutcome::Unknown => TraceResult {
-                    outcome: TraceOutcome::Unknown,
-                    direct_cell_causes: Vec::new(),
-                    is_explicit_na: false,
-                },
+                TraceOutcome::Unknown => TraceResult::unknown(),
             }
         }
 
@@ -287,16 +280,13 @@ fn trace_function_call(
             let Some(CallArg::Expr(cond_expr)) = args.first() else {
                 return TraceResult::local_error(ExcelError::Value);
             };
-            let cond = trace_expr(cond_expr, origin, values, symbol_table);
+            let cond = trace_expr(cond_expr, ctx, ErrorPosition::Nested);
             if let Some(err) = cond.as_error() {
                 return TraceResult::propagated_error(err, cond.direct_cell_causes);
             }
-            let TraceOutcome::Value(cond_val) = cond.outcome else {
-                return TraceResult {
-                    outcome: TraceOutcome::Unknown,
-                    direct_cell_causes: Vec::new(),
-                    is_explicit_na: false,
-                };
+            let cond_val = match cond.outcome {
+                TraceOutcome::Value(v) => v,
+                TraceOutcome::Unknown => return TraceResult::unknown(),
             };
             let branch_idx = match cond_val.strict_bool() {
                 Ok(true) => 1,
@@ -304,9 +294,7 @@ fn trace_function_call(
                 Err(err) => return TraceResult::local_error(err),
             };
             match args.get(branch_idx) {
-                Some(CallArg::Expr(branch_expr)) => {
-                    trace_expr(branch_expr, origin, values, symbol_table)
-                }
+                Some(CallArg::Expr(branch_expr)) => trace_expr(branch_expr, ctx, position),
                 Some(CallArg::Omitted) | None => TraceResult::local_error(ExcelError::Value),
             }
         }
@@ -315,16 +303,29 @@ fn trace_function_call(
             let Some(CallArg::Expr(val_expr)) = args.first() else {
                 return TraceResult::local_error(ExcelError::Value);
             };
-            let val = trace_expr(val_expr, origin, values, symbol_table);
-            if val.as_error().is_some() {
-                match args.get(1) {
-                    Some(CallArg::Expr(fallback_expr)) => {
-                        trace_expr(fallback_expr, origin, values, symbol_table)
-                    }
+            let val = trace_expr(val_expr, ctx, ErrorPosition::Nested);
+            match &val.outcome {
+                TraceOutcome::Value(CellValue::Error(_)) => match args.get(1) {
+                    Some(CallArg::Expr(fallback_expr)) => trace_expr(fallback_expr, ctx, position),
                     Some(CallArg::Omitted) | None => TraceResult::local_error(ExcelError::Value),
-                }
-            } else {
-                val
+                },
+                TraceOutcome::Unknown => match position {
+                    ErrorPosition::Tail => match args.get(1) {
+                        Some(CallArg::Expr(fallback_expr)) => {
+                            trace_expr(fallback_expr, ctx, ErrorPosition::Tail)
+                        }
+                        Some(CallArg::Omitted) | None => {
+                            TraceResult::local_error(ExcelError::Value)
+                        }
+                    },
+                    ErrorPosition::Nested => TraceResult::unknown(),
+                },
+                TraceOutcome::Value(
+                    CellValue::Number(_)
+                    | CellValue::Text(_)
+                    | CellValue::Boolean(_)
+                    | CellValue::Empty,
+                ) => val,
             }
         }
 
@@ -332,16 +333,13 @@ fn trace_function_call(
             let Some(CallArg::Expr(idx_expr)) = args.first() else {
                 return TraceResult::local_error(ExcelError::Value);
             };
-            let idx_res = trace_expr(idx_expr, origin, values, symbol_table);
+            let idx_res = trace_expr(idx_expr, ctx, ErrorPosition::Nested);
             if let Some(err) = idx_res.as_error() {
                 return TraceResult::propagated_error(err, idx_res.direct_cell_causes);
             }
-            let TraceOutcome::Value(idx_val) = idx_res.outcome else {
-                return TraceResult {
-                    outcome: TraceOutcome::Unknown,
-                    direct_cell_causes: Vec::new(),
-                    is_explicit_na: false,
-                };
+            let idx_val = match idx_res.outcome {
+                TraceOutcome::Value(v) => v,
+                TraceOutcome::Unknown => return TraceResult::unknown(),
             };
             let idx = match idx_val.strict_integer() {
                 Ok(i) => i,
@@ -354,87 +352,75 @@ fn trace_function_call(
                 return TraceResult::local_error(ExcelError::Value);
             };
             match args.get(arg_pos) {
-                Some(CallArg::Expr(choice_expr)) => {
-                    trace_expr(choice_expr, origin, values, symbol_table)
-                }
+                Some(CallArg::Expr(choice_expr)) => trace_expr(choice_expr, ctx, position),
                 Some(CallArg::Omitted) | None => TraceResult::local_error(ExcelError::Value),
             }
         }
 
-        "COUNT" => {
-            let registry = FunctionRegistry::standard_ref();
-            match eval_expr_validated(full_expr, origin, values, symbol_table, registry) {
-                Ok(v) => TraceResult::value(v),
-                Err(_) => TraceResult::local_error(ExcelError::Value),
-            }
-        }
+        "COUNT" => match eval_expr_validated(
+            full_expr,
+            ctx.origin,
+            ctx.values,
+            ctx.symbol_table,
+            ctx.registry,
+        ) {
+            Ok(v) => TraceResult::value(v),
+            Err(_) => TraceResult::unknown(),
+        },
 
-        "INDEX" => trace_index_call(args, origin, values, symbol_table),
+        "INDEX" => trace_index_call(args, ctx),
 
-        "XLOOKUP" => trace_xlookup_call(args, origin, values, symbol_table),
+        "XLOOKUP" => trace_xlookup_call(args, ctx, position),
 
-        "XMATCH" => trace_xmatch_call(args, origin, values, symbol_table),
+        "XMATCH" => trace_xmatch_call(args, ctx),
 
-        _ => trace_eager_call(full_expr, name, args, origin, values, symbol_table),
+        _ => trace_eager_call(full_expr, name, args, ctx),
     }
 }
 
-fn trace_index_call(
-    args: &[CallArg],
-    origin: &CellId,
-    values: ValueLookup<'_>,
-    symbol_table: &SymbolTable,
-) -> TraceResult {
+fn trace_index_call(args: &[CallArg], ctx: TraceContext<'_>) -> TraceResult {
     let Some(CallArg::Expr(Expr::Reference(array_ref))) = args.first() else {
         return TraceResult::local_error(ExcelError::Ref);
     };
-    let Ok(slice) = resolve_table_ref(origin, array_ref, symbol_table) else {
+    let Ok(slice) = resolve_table_ref(ctx.origin, array_ref, ctx.symbol_table) else {
         return TraceResult::local_error(ExcelError::Ref);
     };
     let Some(CallArg::Expr(row_expr)) = args.get(1) else {
         return TraceResult::local_error(ExcelError::Value);
     };
-    let row_res = trace_expr(row_expr, origin, values, symbol_table);
-    let col_res = match args.get(2) {
-        Some(CallArg::Expr(col_expr)) => Some(trace_expr(col_expr, origin, values, symbol_table)),
-        Some(CallArg::Omitted) | None => None,
-    };
-
     if slice.rows == 0 || slice.cols == 0 || slice.cells.is_empty() {
         return TraceResult::local_error(ExcelError::Ref);
     }
+
+    let row_res = trace_expr(row_expr, ctx, ErrorPosition::Nested);
     if let Some(err) = row_res.as_error() {
         return TraceResult::propagated_error(err, row_res.direct_cell_causes);
     }
-    let TraceOutcome::Value(row_val) = row_res.outcome else {
-        return TraceResult {
-            outcome: TraceOutcome::Unknown,
-            direct_cell_causes: Vec::new(),
-            is_explicit_na: false,
-        };
+    let row_val = match row_res.outcome {
+        TraceOutcome::Value(v) => v,
+        TraceOutcome::Unknown => return TraceResult::unknown(),
     };
     let row_f = match row_val.strict_number() {
         Ok(n) => n,
         Err(err) => return TraceResult::local_error(err),
     };
 
-    let col_f_opt = if let Some(cr) = col_res {
-        if let Some(err) = cr.as_error() {
-            return TraceResult::propagated_error(err, cr.direct_cell_causes);
-        }
-        let TraceOutcome::Value(col_val) = cr.outcome else {
-            return TraceResult {
-                outcome: TraceOutcome::Unknown,
-                direct_cell_causes: Vec::new(),
-                is_explicit_na: false,
+    let col_f_opt = match args.get(2) {
+        Some(CallArg::Expr(col_expr)) => {
+            let cr = trace_expr(col_expr, ctx, ErrorPosition::Nested);
+            if let Some(err) = cr.as_error() {
+                return TraceResult::propagated_error(err, cr.direct_cell_causes);
+            }
+            let col_val = match cr.outcome {
+                TraceOutcome::Value(v) => v,
+                TraceOutcome::Unknown => return TraceResult::unknown(),
             };
-        };
-        match col_val.strict_number() {
-            Ok(n) => Some(n),
-            Err(err) => return TraceResult::local_error(err),
+            match col_val.strict_number() {
+                Ok(n) => Some(n),
+                Err(err) => return TraceResult::local_error(err),
+            }
         }
-    } else {
-        None
+        Some(CallArg::Omitted) | None => None,
     };
 
     let row_num = match f64_to_strict_integer(row_f) {
@@ -466,7 +452,11 @@ fn trace_index_call(
     let Some(target_cell) = slice.cells.get(idx) else {
         return TraceResult::local_error(ExcelError::Ref);
     };
-    let val = values.get(target_cell).cloned().unwrap_or(CellValue::Empty);
+    let val = ctx
+        .values
+        .get(target_cell)
+        .cloned()
+        .unwrap_or(CellValue::Empty);
     match val {
         CellValue::Error(err) => TraceResult::propagated_error(err, vec![target_cell.clone()]),
         other @ (CellValue::Number(_)
@@ -480,24 +470,18 @@ fn trace_optional_mode_arg(
     args: &[CallArg],
     idx: usize,
     default: f64,
-    origin: &CellId,
-    values: ValueLookup<'_>,
-    symbol_table: &SymbolTable,
+    ctx: TraceContext<'_>,
 ) -> Result<f64, TraceResult> {
     match args.get(idx) {
         None | Some(CallArg::Omitted) => Ok(default),
         Some(CallArg::Expr(expr)) => {
-            let res = trace_expr(expr, origin, values, symbol_table);
+            let res = trace_expr(expr, ctx, ErrorPosition::Nested);
             if let Some(err) = res.as_error() {
                 return Err(TraceResult::propagated_error(err, res.direct_cell_causes));
             }
             match res.outcome {
                 TraceOutcome::Value(v) => v.strict_number().map_err(TraceResult::local_error),
-                TraceOutcome::Unknown => Err(TraceResult {
-                    outcome: TraceOutcome::Unknown,
-                    direct_cell_causes: Vec::new(),
-                    is_explicit_na: false,
-                }),
+                TraceOutcome::Unknown => Err(TraceResult::unknown()),
             }
         }
     }
@@ -534,9 +518,8 @@ fn trace_lookup_search(
 
 fn trace_xlookup_call(
     args: &[CallArg],
-    origin: &CellId,
-    values: ValueLookup<'_>,
-    symbol_table: &SymbolTable,
+    ctx: TraceContext<'_>,
+    position: ErrorPosition,
 ) -> TraceResult {
     let Some(CallArg::Expr(lookup_expr)) = args.first() else {
         return TraceResult::local_error(ExcelError::Value);
@@ -548,23 +531,20 @@ fn trace_xlookup_call(
         return TraceResult::local_error(ExcelError::Ref);
     };
 
-    let lookup_res = trace_expr(lookup_expr, origin, values, symbol_table);
+    let lookup_res = trace_expr(lookup_expr, ctx, ErrorPosition::Nested);
     if let Some(err) = lookup_res.as_error() {
         return TraceResult::propagated_error(err, lookup_res.direct_cell_causes);
     }
-    let TraceOutcome::Value(lookup_val) = lookup_res.outcome else {
-        return TraceResult {
-            outcome: TraceOutcome::Unknown,
-            direct_cell_causes: Vec::new(),
-            is_explicit_na: false,
-        };
+    let lookup_val = match lookup_res.outcome {
+        TraceOutcome::Value(v) => v,
+        TraceOutcome::Unknown => return TraceResult::unknown(),
     };
 
-    let mm_f = match trace_optional_mode_arg(args, 4, 0.0, origin, values, symbol_table) {
+    let mm_f = match trace_optional_mode_arg(args, 4, 0.0, ctx) {
         Ok(v) => v,
         Err(err_res) => return err_res,
     };
-    let sm_f = match trace_optional_mode_arg(args, 5, 1.0, origin, values, symbol_table) {
+    let sm_f = match trace_optional_mode_arg(args, 5, 1.0, ctx) {
         Ok(v) => v,
         Err(err_res) => return err_res,
     };
@@ -578,17 +558,17 @@ fn trace_xlookup_call(
         Err(err) => return TraceResult::local_error(err),
     };
 
-    let Ok(lookup_slice) = resolve_table_ref(origin, lookup_ref, symbol_table) else {
+    let Ok(lookup_slice) = resolve_table_ref(ctx.origin, lookup_ref, ctx.symbol_table) else {
         return TraceResult::local_error(ExcelError::Ref);
     };
-    let Ok(return_slice) = resolve_table_ref(origin, return_ref, symbol_table) else {
+    let Ok(return_slice) = resolve_table_ref(ctx.origin, return_ref, ctx.symbol_table) else {
         return TraceResult::local_error(ExcelError::Ref);
     };
 
     let lookup_vals: Vec<CellValue> = lookup_slice
         .cells
         .iter()
-        .map(|cid| values.get(cid).cloned().unwrap_or(CellValue::Empty))
+        .map(|cid| ctx.values.get(cid).cloned().unwrap_or(CellValue::Empty))
         .collect();
 
     match trace_lookup_search(
@@ -602,7 +582,11 @@ fn trace_xlookup_call(
             let Some(ret_cell) = return_slice.cells.get(idx) else {
                 return TraceResult::local_error(ExcelError::Ref);
             };
-            let val = values.get(ret_cell).cloned().unwrap_or(CellValue::Empty);
+            let val = ctx
+                .values
+                .get(ret_cell)
+                .cloned()
+                .unwrap_or(CellValue::Empty);
             match val {
                 CellValue::Error(err) => TraceResult::propagated_error(err, vec![ret_cell.clone()]),
                 other @ (CellValue::Number(_)
@@ -613,20 +597,13 @@ fn trace_xlookup_call(
         }
         Ok(None) => match args.get(3) {
             None | Some(CallArg::Omitted) => TraceResult::local_error(ExcelError::Na),
-            Some(CallArg::Expr(not_found_expr)) => {
-                trace_expr(not_found_expr, origin, values, symbol_table)
-            }
+            Some(CallArg::Expr(not_found_expr)) => trace_expr(not_found_expr, ctx, position),
         },
         Err(err_res) => err_res,
     }
 }
 
-fn trace_xmatch_call(
-    args: &[CallArg],
-    origin: &CellId,
-    values: ValueLookup<'_>,
-    symbol_table: &SymbolTable,
-) -> TraceResult {
+fn trace_xmatch_call(args: &[CallArg], ctx: TraceContext<'_>) -> TraceResult {
     let Some(CallArg::Expr(lookup_expr)) = args.first() else {
         return TraceResult::local_error(ExcelError::Value);
     };
@@ -634,23 +611,20 @@ fn trace_xmatch_call(
         return TraceResult::local_error(ExcelError::Ref);
     };
 
-    let lookup_res = trace_expr(lookup_expr, origin, values, symbol_table);
+    let lookup_res = trace_expr(lookup_expr, ctx, ErrorPosition::Nested);
     if let Some(err) = lookup_res.as_error() {
         return TraceResult::propagated_error(err, lookup_res.direct_cell_causes);
     }
-    let TraceOutcome::Value(lookup_val) = lookup_res.outcome else {
-        return TraceResult {
-            outcome: TraceOutcome::Unknown,
-            direct_cell_causes: Vec::new(),
-            is_explicit_na: false,
-        };
+    let lookup_val = match lookup_res.outcome {
+        TraceOutcome::Value(v) => v,
+        TraceOutcome::Unknown => return TraceResult::unknown(),
     };
 
-    let mm_f = match trace_optional_mode_arg(args, 2, 0.0, origin, values, symbol_table) {
+    let mm_f = match trace_optional_mode_arg(args, 2, 0.0, ctx) {
         Ok(v) => v,
         Err(err_res) => return err_res,
     };
-    let sm_f = match trace_optional_mode_arg(args, 3, 1.0, origin, values, symbol_table) {
+    let sm_f = match trace_optional_mode_arg(args, 3, 1.0, ctx) {
         Ok(v) => v,
         Err(err_res) => return err_res,
     };
@@ -664,13 +638,13 @@ fn trace_xmatch_call(
         Err(err) => return TraceResult::local_error(err),
     };
 
-    let Ok(lookup_slice) = resolve_table_ref(origin, lookup_ref, symbol_table) else {
+    let Ok(lookup_slice) = resolve_table_ref(ctx.origin, lookup_ref, ctx.symbol_table) else {
         return TraceResult::local_error(ExcelError::Ref);
     };
     let lookup_vals: Vec<CellValue> = lookup_slice
         .cells
         .iter()
-        .map(|cid| values.get(cid).cloned().unwrap_or(CellValue::Empty))
+        .map(|cid| ctx.values.get(cid).cloned().unwrap_or(CellValue::Empty))
         .collect();
 
     match trace_lookup_search(
@@ -690,48 +664,58 @@ fn trace_eager_call(
     full_expr: &Expr,
     name: &str,
     args: &[CallArg],
-    origin: &CellId,
-    values: ValueLookup<'_>,
-    symbol_table: &SymbolTable,
+    ctx: TraceContext<'_>,
 ) -> TraceResult {
     // Scan eager arguments left-to-right (and ranges in row-major order) for the first error cause.
     for arg in args {
-        let CallArg::Expr(arg_expr) = arg else {
-            continue;
-        };
-        if let Expr::Reference(table_ref) = arg_expr {
-            if let Ok(slice) = resolve_table_ref(origin, table_ref, symbol_table) {
-                for cell_id in &slice.cells {
-                    if let Some(CellValue::Error(err)) = values.get(cell_id) {
-                        return TraceResult::propagated_error(*err, vec![cell_id.clone()]);
+        match arg {
+            CallArg::Omitted => continue,
+            CallArg::Expr(Expr::Reference(table_ref)) => {
+                if let Ok(slice) = resolve_table_ref(ctx.origin, table_ref, ctx.symbol_table) {
+                    for cell_id in &slice.cells {
+                        if let Some(CellValue::Error(err)) = ctx.values.get(cell_id) {
+                            return TraceResult::propagated_error(*err, vec![cell_id.clone()]);
+                        }
                     }
                 }
             }
-            continue;
-        }
-        let res = trace_expr(arg_expr, origin, values, symbol_table);
-        if let Some(err) = res.as_error() {
-            return TraceResult::propagated_error(err, res.direct_cell_causes);
+            CallArg::Expr(
+                arg_expr @ (Expr::Literal(_)
+                | Expr::Unary { .. }
+                | Expr::Binary { .. }
+                | Expr::FunctionCall { .. }),
+            ) => {
+                let res = trace_expr(arg_expr, ctx, ErrorPosition::Nested);
+                match res.outcome {
+                    TraceOutcome::Value(CellValue::Error(err)) => {
+                        return TraceResult::propagated_error(err, res.direct_cell_causes);
+                    }
+                    TraceOutcome::Unknown => return TraceResult::unknown(),
+                    TraceOutcome::Value(
+                        CellValue::Number(_)
+                        | CellValue::Text(_)
+                        | CellValue::Boolean(_)
+                        | CellValue::Empty,
+                    ) => {}
+                }
+            }
         }
     }
 
-    // No argument errored; evaluate standard function if known, otherwise fall back without panicking.
-    let registry = FunctionRegistry::standard_ref();
-    if registry.lookup(name).is_none() {
-        return TraceResult {
-            outcome: TraceOutcome::Unknown,
-            direct_cell_causes: Vec::new(),
-            is_explicit_na: false,
-        };
+    // No argument errored; evaluate function if known in the active registry, otherwise return Unknown.
+    if ctx.registry.lookup(name).is_none() {
+        return TraceResult::unknown();
     }
 
-    match eval_expr_validated(full_expr, origin, values, symbol_table, registry) {
+    match eval_expr_validated(
+        full_expr,
+        ctx.origin,
+        ctx.values,
+        ctx.symbol_table,
+        ctx.registry,
+    ) {
         Ok(val) => TraceResult::value(val),
-        Err(_) => TraceResult {
-            outcome: TraceOutcome::Unknown,
-            direct_cell_causes: Vec::new(),
-            is_explicit_na: false,
-        },
+        Err(_) => TraceResult::unknown(),
     }
 }
 
@@ -751,6 +735,7 @@ pub(super) struct TracedRuntimeError {
 pub(super) fn trace_runtime_errors(
     model: &CompiledModel,
     values: ValueLookup<'_>,
+    registry: &FunctionRegistry,
     order: &CanonicalOrder<'_>,
 ) -> Vec<TracedRuntimeError> {
     struct Intermediate {
@@ -776,13 +761,21 @@ pub(super) fn trace_runtime_errors(
 
         let trace = match model.grid.get(cell_id).map(|node| &node.payload) {
             Some(CellPayload::Formula(expr)) => {
-                trace_expr(expr, cell_id, values, &model.symbol_table)
+                let ctx = TraceContext {
+                    origin: cell_id,
+                    values,
+                    symbol_table: &model.symbol_table,
+                    registry,
+                };
+                trace_expr(expr, ctx, ErrorPosition::Tail)
             }
             Some(CellPayload::Literal(_)) | None => TraceResult::local_error(error),
         };
 
-        if trace.direct_cell_causes.is_empty() {
-            let is_explicit_na = error == ExcelError::Na && trace.is_explicit_na;
+        let trace_matches_error = trace.as_error() == Some(error);
+        if !trace_matches_error || trace.direct_cell_causes.is_empty() {
+            let is_explicit_na =
+                trace_matches_error && error == ExcelError::Na && trace.is_explicit_na;
             traced_map.insert(
                 cell_id.clone(),
                 Intermediate {
@@ -937,7 +930,11 @@ pub(super) fn runtime_error_to_diagnostic(err: &TracedRuntimeError) -> Diagnosti
 
 /// Fast-path check for whether any error-severity runtime error exists under `values`.
 #[must_use]
-pub(crate) fn has_errors_with(model: &CompiledModel, values: ValueLookup<'_>) -> bool {
+pub(crate) fn has_errors_with(
+    model: &CompiledModel,
+    values: ValueLookup<'_>,
+    registry: &FunctionRegistry,
+) -> bool {
     let mut saw_na = false;
     for cell_id in model.graph.topological_order() {
         match values.get(cell_id) {
@@ -966,7 +963,7 @@ pub(crate) fn has_errors_with(model: &CompiledModel, values: ValueLookup<'_>) ->
         return false;
     }
     let order = CanonicalOrder::new(model);
-    trace_runtime_errors(model, values, &order)
+    trace_runtime_errors(model, values, registry, &order)
         .into_iter()
         .any(|e| e.severity == DiagnosticSeverity::Error)
 }
@@ -976,12 +973,13 @@ pub(crate) fn has_errors_with(model: &CompiledModel, values: ValueLookup<'_>) ->
 pub(crate) fn strict_check_failure_summary(
     model: &CompiledModel,
 ) -> Option<(usize, usize, Vec<CellId>)> {
-    if !has_errors_with(model, ValueLookup::Full(model.evaluated.values())) {
+    let values = ValueLookup::Full(model.evaluated.values());
+    let registry = model.registry();
+    if !has_errors_with(model, values, registry) {
         return None;
     }
     let order = CanonicalOrder::new(model);
-    let mut traced =
-        trace_runtime_errors(model, ValueLookup::Full(model.evaluated.values()), &order);
+    let mut traced = trace_runtime_errors(model, values, registry, &order);
     traced.sort_by_key(|e| order.cell_key(&e.cell_id));
 
     let error_count = traced
@@ -1000,9 +998,13 @@ pub(crate) fn strict_check_failure_summary(
 
 /// Computes root-first ordered [`CellError`] records for `CompiledModel::errors` and `RecomputedModel::errors`.
 #[must_use]
-pub(crate) fn errors_with(model: &CompiledModel, values: ValueLookup<'_>) -> Vec<CellError> {
+pub(crate) fn errors_with(
+    model: &CompiledModel,
+    values: ValueLookup<'_>,
+    registry: &FunctionRegistry,
+) -> Vec<CellError> {
     let order = CanonicalOrder::new(model);
-    let mut traced = trace_runtime_errors(model, values, &order);
+    let mut traced = trace_runtime_errors(model, values, registry, &order);
     traced.sort_by_key(|e| {
         let origin_rank = match e.origin {
             RuntimeErrorOrigin::Root => 0u8,

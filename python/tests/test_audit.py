@@ -913,16 +913,19 @@ def test_compiled_model_errors_and_workbook_markdown() -> None:
     with pytest.raises(InspectionError):
         compiled.to_markdown("layout", tables=["UnknownTable"])
 
-    # Scenario 8: Invalid detail raises ValueError (not F8Error)
+    # Scenario 8: Invalid detail raises SpecificationError (subclass of F8Error)
     from collections.abc import Callable
     from typing import cast
 
+    from f8 import F8Error, SpecificationError
+
     untyped_to_markdown = cast(Callable[[str], str], compiled.to_markdown)
     with pytest.raises(
-        ValueError,
+        SpecificationError,
         match=r"Invalid detail mode 'summary'\. Expected one of 'values', 'index', 'layout'\.",
-    ):
+    ) as exc_detail:
         untyped_to_markdown("summary")
+    assert isinstance(exc_detail.value, F8Error)
 
 
 def test_compiled_model_layout_markdown_scenarios() -> None:
@@ -1358,24 +1361,29 @@ def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals()
     from typing import cast
 
     import f8._core as core
-    from f8 import FormatDefaults, SpecificationError
+    from f8 import CellValueDict, FormatDefaults, SpecificationError
 
     # Boundary precision 14 succeeds
     assert core.format_cell_value({"Number": 1.0}, "number", decimals=14) == "1.00000000000000"
 
-    # Explicit decimals > 14 fail fast with SpecificationError
-    with pytest.raises(SpecificationError, match="maximum supported precision"):
+    # Explicit decimals > 14 fail fast with SpecificationError (table=None)
+    with pytest.raises(SpecificationError, match="maximum supported precision") as explicit_exc:
         core.format_cell_value({"Number": 1.0}, "number", decimals=15)
+    assert explicit_exc.value.table is None
     with pytest.raises(SpecificationError, match="maximum supported precision"):
         core.format_cell_value({"Number": 1.0}, None, decimals=100)
 
-    # Boolean decimals are rejected instead of coercing True -> 1 / False -> 0
+    # Boolean decimals and numeric payloads are rejected instead of coercing True -> 1 / False -> 0
     with pytest.raises(SpecificationError, match="boolean"):
         core.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, True))
     with pytest.raises(SpecificationError, match="boolean"):
         core.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, False))
+    with pytest.raises(SpecificationError, match="boolean"):
+        core.format_cell_value(cast(CellValueDict, cast(object, {"Number": True})))
+    with pytest.raises(SpecificationError, match="boolean"):
+        core.format_cell_value(cast(CellValueDict, cast(object, {"Number": False})))
 
-    # Out-of-bounds format_defaults fail fast with SpecificationError
+    # Out-of-bounds format_defaults fail fast with SpecificationError (table=None)
     bad_defaults: FormatDefaults = {
         "currency_decimals": 15,
         "number_decimals": 0,
@@ -1383,12 +1391,13 @@ def test_format_cell_value_enforces_precision_bounds_and_rejects_bool_decimals()
         "multiple_decimals": 1,
         "basis_points_decimals": 0,
     }
-    with pytest.raises(SpecificationError, match="maximum supported precision"):
+    with pytest.raises(SpecificationError, match="maximum supported precision") as defaults_exc:
         core.format_cell_value(
             {"Number": 1.0},
             "currency",
             format_defaults=bad_defaults,
         )
+    assert defaults_exc.value.table is None
 
 
 def test_basis_points_formats_unscaled() -> None:
@@ -1416,3 +1425,507 @@ def test_basis_points_formats_unscaled() -> None:
     assert compiled.formatted("SpreadTable", "small", "val") == "0 bps"
     assert core.format_cell_value({"Number": 85.0}, "basis_points", decimals=0) == "85 bps"
     assert core.format_cell_value({"Number": 0.0085}, "basis_points", decimals=0) == "0 bps"
+
+
+def _count_unescaped_gfm_pipes(line: str) -> int:
+    unescaped = 0
+    backslashes = 0
+    for ch in line:
+        if ch == "\\":
+            backslashes += 1
+        elif ch == "|":
+            if backslashes % 2 == 0:
+                unescaped += 1
+            backslashes = 0
+        else:
+            backslashes = 0
+    return unescaped
+
+
+def test_markdown_multi_descriptor_parity_and_column_permutations() -> None:
+    model = Model("MultiDescParity")
+    sheet = model.add_sheet("Main")
+    tbl = sheet.add_table("MultiDesc", "Multi Descriptor")
+    tbl.add_column("item", role="descriptor", header="Item")
+    tbl.add_column("unit", role="descriptor", header="Unit")
+    tbl.add_column("val", role="measure", header="Value", format="number", decimals=0)
+    tbl.add_column("m\n1", role="measure", header="m 1", format="number", decimals=0)
+
+    tbl.add_row(
+        "revenue",
+        cells={
+            "item": Cell("  Revenue  ", indent=2),
+            "unit": None,
+            "val": 100.0,
+            "m\n1": 1.0,
+        },
+    )
+    tbl.add_row(
+        "ws_sec",
+        cells={
+            "item": Cell("  Revenue  ", indent=2),
+            "unit": "   ",
+            "val": 110.0,
+            "m\n1": 2.0,
+        },
+    )
+    tbl.add_row(
+        "ws_nl_sec",
+        cells={
+            "item": Cell("Line", indent=1),
+            "unit": "  \n ",
+            "val": 120.0,
+            "m\n1": 3.0,
+        },
+    )
+    tbl.add_row(
+        "cogs_row",
+        cells={
+            "item": Cell("COGS", indent=1),
+            "unit": "USD",
+            "val": 40.0,
+            "m\n1": 4.0,
+        },
+    )
+    tbl.add_row(
+        "empty_prim",
+        cells={
+            "item": Cell(None, indent=2),
+            "unit": None,
+            "val": 5.0,
+            "m\n1": 5.0,
+        },
+    )
+    tbl.add_row(
+        "bold_empty",
+        style="total",
+        cells={
+            "item": Cell(None, indent=1),
+            "unit": None,
+            "val": 10.0,
+            "m\n1": 6.0,
+        },
+    )
+    tbl.add_row(
+        "bold_both",
+        style="total",
+        cells={
+            "item": Cell("Total", indent=1),
+            "unit": "$M",
+            "val": 150.0,
+            "m\n1": 7.0,
+        },
+    )
+    tbl.add_row(
+        "rev\n1",
+        cells={
+            "item": "rev 1",
+            "unit": "EUR",
+            "val": 7.0,
+            "m\n1": 8.0,
+        },
+    )
+
+    compiled = model.compile()
+    auditor = compiled.table("MultiDesc")
+
+    # Byte-for-byte parity between CompiledModel and TableAuditor compact mode
+    for show_ids in (False, True):
+        compiled_lines = [
+            line
+            for line in compiled.to_markdown("values", show_ids=show_ids).splitlines()
+            if line.startswith("|")
+        ]
+        auditor_compact = str(auditor.to_markdown("values", show_ids=show_ids, compact=True))
+        assert auditor_compact == "\n".join(compiled_lines) + "\n"
+
+    expected_with_ids = [
+        "| Item | Unit | Value [val] | m 1 |",
+        "| :--- | :--- | ---: | ---: |",
+        "|     Revenue | | 100 | 1 |",
+        "|     Revenue [ws_sec] | | 110 | 2 |",
+        "|   Line [ws_nl_sec] | | 120 | 3 |",
+        "|   COGS [cogs_row] | USD | 40 | 4 |",
+        "|     empty_prim | | 5 | 5 |",
+        "|   **bold_empty** | | **10** | **6** |",
+        "|   **Total [bold_both]** | **$M** | **150** | **7** |",
+        "| rev 1 | EUR | 7 | 8 |",
+    ]
+    assert (
+        str(auditor.to_markdown("values", show_ids=True, compact=True))
+        == "\n".join(expected_with_ids) + "\n"
+    )
+
+    # Padded mode preserves the exact same descriptor rules (no secondary row_id/indent/****)
+    padded_ids = str(auditor.to_markdown("values", show_ids=True, compact=False))
+    padded_lines = padded_ids.splitlines()
+    assert "****" not in padded_ids
+    assert "USD [cogs_row]" not in padded_ids
+    assert "  USD" not in padded_ids
+    assert "  **$M**" not in padded_ids
+    assert "**$M**" in padded_lines[8]
+    assert "rev 1 [rev 1]" not in padded_ids
+    assert "m 1 [m 1]" not in padded_lines[0]
+
+    # cols=["unit", "val"] auto-prepends "item" so "item" stays first descriptor
+    cols_unit_val = str(
+        auditor.to_markdown("values", cols=["unit", "val"], show_ids=True, compact=True)
+    ).splitlines()
+    assert cols_unit_val[0] == "| Item | Unit | Value [val] |"
+    assert cols_unit_val[5] == "|   COGS [cogs_row] | USD | 40 |"
+    assert cols_unit_val[7] == "|   **bold_empty** | | **10** |"
+
+    # cols=["unit", "item", "val"] puts "unit" first rendered descriptor
+    cols_swapped = str(
+        auditor.to_markdown("values", cols=["unit", "item", "val"], show_ids=True, compact=True)
+    ).splitlines()
+    assert cols_swapped[0] == "| Unit | Item | Value [val] |"
+    assert cols_swapped[2] == "|     revenue | Revenue | 100 |"
+    assert cols_swapped[5] == "|   USD [cogs_row] | COGS | 40 |"
+    assert cols_swapped[7] == "|   **bold_empty** | | **10** |"
+    assert cols_swapped[8] == "|   **$M [bold_both]** | **Total** | **150** |"
+
+    # cols=["val", "item"] auto-prepends unlisted "unit" before "val" so "unit" is first
+    cols_val_item = str(
+        auditor.to_markdown("values", cols=["val", "item"], show_ids=True, compact=True)
+    ).splitlines()
+    assert cols_val_item[0] == "| Unit | Value [val] | Item |"
+    assert cols_val_item[5] == "|   USD [cogs_row] | 40 | COGS |"
+
+    # Single-descriptor table with cols=["val", "item"] targets rendered descriptor in col 1
+    one_desc_model = Model("OneDescReordered")
+    one_sheet = one_desc_model.add_sheet("Main")
+    one_tbl = one_sheet.add_table("T", "Single Descriptor")
+    one_tbl.add_column("item", role="descriptor", header="Item")
+    one_tbl.add_column("val", role="measure", header="Val", format="number", decimals=0)
+    one_tbl.add_row("r1", cells={"item": Cell("Sales", indent=1), "val": 10.0})
+    one_tbl.add_row("r2", cells={"item": Cell(None, indent=2), "val": 20.0})
+    one_auditor = one_desc_model.compile().table("T")
+    reordered = str(
+        one_auditor.to_markdown("values", cols=["val", "item"], show_ids=True, compact=True)
+    ).splitlines()
+    assert reordered == [
+        "| Val | Item |",
+        "| ---: | :--- |",
+        "| 10 |   Sales [r1] |",
+        "| 20 |     r2 |",
+    ]
+
+
+def test_table_auditor_rows_order_duplicates_and_section_transitions() -> None:
+    model = Model("SectionTransitions")
+    sheet = model.add_sheet("Main")
+    tbl = sheet.add_table("T", "Sections")
+    tbl.add_column("item", role="descriptor", header="Item")
+    tbl.add_column("val", role="measure", header="Val", format="number", decimals=0)
+
+    tbl.add_row("intro", cells={"item": "Intro", "val": 1.0})
+    tbl.add_section_header("Revenue")
+    tbl.add_row("rev_a", cells={"item": "Rev A", "val": 10.0})
+    tbl.add_row("rev_b", cells={"item": "Rev B", "val": 20.0})
+    tbl.add_section_header("Unused")
+    tbl.add_section_header("Costs")
+    tbl.add_row("cogs", cells={"item": "COGS", "val": 5.0})
+    tbl.add_row("opex", cells={"item": "OpEx", "val": 6.0})
+    tbl.add_section_header("Costs")
+    tbl.add_row("other_cost", cells={"item": "Other Cost", "val": 7.0})
+
+    auditor = model.compile().table("T")
+
+    def body_labels(rows_arg: list[str], *, compact: bool) -> list[str]:
+        md = str(
+            auditor.to_markdown(
+                rows=rows_arg,
+                include_section_headers=True,
+                compact=compact,
+            )
+        )
+        lines = md.splitlines()
+        assert len(lines) >= 2
+        return [line.split("|")[1].strip() for line in lines[2:]]
+
+    for compact in (True, False):
+        # Reversed order
+        assert body_labels(["cogs", "rev_a"], compact=compact) == [
+            "**Costs**",
+            "COGS",
+            "**Revenue**",
+            "Rev A",
+        ]
+        # Interleaved order re-announces Revenue on return
+        assert body_labels(["rev_a", "cogs", "rev_b"], compact=compact) == [
+            "**Revenue**",
+            "Rev A",
+            "**Costs**",
+            "COGS",
+            "**Revenue**",
+            "Rev B",
+        ]
+        # Adjacent duplicates within same section emit header once
+        assert body_labels(["rev_a", "rev_a"], compact=compact) == [
+            "**Revenue**",
+            "Rev A",
+            "Rev A",
+        ]
+        # Returning duplicate re-emits section header
+        assert body_labels(["cogs", "rev_a", "cogs"], compact=compact) == [
+            "**Costs**",
+            "COGS",
+            "**Revenue**",
+            "Rev A",
+            "**Costs**",
+            "COGS",
+        ]
+        # Unsectioned row resets active section so returning re-announces Revenue
+        assert body_labels(["rev_a", "intro", "rev_b"], compact=compact) == [
+            "**Revenue**",
+            "Rev A",
+            "Intro",
+            "**Revenue**",
+            "Rev B",
+        ]
+        # Distinct sections sharing identical title emit separately
+        assert body_labels(["cogs", "other_cost"], compact=compact) == [
+            "**Costs**",
+            "COGS",
+            "**Costs**",
+            "Other Cost",
+        ]
+        # Empty rows emits only header and alignment rows
+        assert body_labels([], compact=compact) == []
+
+
+def test_table_auditor_sequence_validation() -> None:
+    from typing import cast
+
+    from f8.types import TableInspection
+
+    model = Model("SeqValidation")
+    sheet = model.add_sheet("Main")
+    tbl = sheet.add_table("T", "Seq")
+    tbl.add_column("a", header="A")
+    tbl.add_column("b", header="B")
+    tbl.add_column("ab", header="AB")
+    tbl.add_row("r", cells={"a": 1.0, "b": 2.0, "ab": 3.0})
+    tbl.add_row("1", cells={"a": 4.0, "b": 5.0, "ab": 6.0})
+    tbl.add_row("r1", cells={"a": 7.0, "b": 8.0, "ab": 9.0})
+
+    auditor = model.compile().table("T")
+
+    bad_inputs: list[object] = [
+        "ab",
+        "r1",
+        b"ab",
+        bytearray(b"ab"),
+        memoryview(b"ab"),
+        {"a", "b"},
+        {"a": 1},
+        123,
+        (c for c in ["a"]),
+        [123],
+        ("a", 123),
+    ]
+
+    for bad in bad_inputs:
+        bad_seq = cast(list[str], bad)
+        with pytest.raises(TypeError):
+            auditor.row_values("r1", cols=bad_seq)
+        with pytest.raises(TypeError):
+            auditor.row_values("unknown_row", cols=bad_seq)
+        with pytest.raises(TypeError):
+            auditor.row_nums("r1", cols=bad_seq)
+        with pytest.raises(TypeError):
+            auditor.row_nums("unknown_row", cols=bad_seq)
+        with pytest.raises(TypeError):
+            auditor.to_markdown(rows=bad_seq)
+        with pytest.raises(TypeError):
+            auditor.to_markdown(cols=bad_seq)
+        with pytest.raises(TypeError):
+            auditor.to_markdown(rows=bad_seq, cols=["unknown_col"])
+        with pytest.raises(TypeError):
+            auditor.to_markdown(rows=["unknown_row"], cols=bad_seq)
+
+    # Validation happens even when table has zero non-gutter columns
+    empty_insp: TableInspection = {
+        "table_id": "Empty",
+        "title": "Empty",
+        "subtitles": [],
+        "sheet": "Main",
+        "columns": [],
+        "rows": [],
+        "cells": {},
+        "format_defaults": {
+            "currency_decimals": 1,
+            "number_decimals": 0,
+            "percentage_decimals": 1,
+            "multiple_decimals": 1,
+            "basis_points_decimals": 0,
+        },
+    }
+    empty_auditor = TableAuditor(empty_insp)
+    with pytest.raises(TypeError):
+        empty_auditor.to_markdown(rows=cast(list[str], "r1"))
+    with pytest.raises(TypeError):
+        empty_auditor.to_markdown(cols=cast(list[str], "ab"))
+
+    # Valid sequences succeed and unknown string IDs still raise KeyError
+    assert auditor.row_values("r1", cols=["ab"]) == [9.0]
+    assert auditor.row_values("r1", cols=("a", "ab")) == [7.0, 9.0]
+    assert auditor.row_values("r1", cols=[]) == []
+    assert auditor.row_nums("r1", cols=("ab",)) == [9.0]
+    assert auditor.row_nums("r1", cols=[]) == []
+    assert len(str(auditor.to_markdown(rows=("r1",), cols=("ab",))).splitlines()) == 3
+    assert len(str(auditor.to_markdown(rows=[])).splitlines()) == 2
+
+    with pytest.raises(KeyError):
+        auditor.row_values("unknown_row", cols=[])
+    with pytest.raises(KeyError):
+        auditor.row_nums("r1", cols=["unknown_col"])
+    with pytest.raises(KeyError):
+        auditor.to_markdown(rows=["unknown_row"])
+    with pytest.raises(KeyError):
+        auditor.to_markdown(cols=["unknown_col"])
+
+
+def test_markdown_gfm_backslash_pipe_escaping_parity() -> None:
+    model = Model("GfmEscape")
+    sheet = model.add_sheet("Main")
+    tbl = sheet.add_table("Esc", "Escaping")
+    tbl.add_column("item", role="descriptor", header=r"A\|B")
+    tbl.add_column("m1", role="measure", header=r"C\\|D")
+
+    tbl.add_section_header(r"Sec\|One\\|Two")
+    tbl.add_row("r1", cells={"item": "|", "m1": r"\|"})
+    tbl.add_row("r2", cells={"item": "A | B", "m1": r"A\|B"})
+    tbl.add_row("r3", cells={"item": r"A\\|B", "m1": r"A\|\|B"})
+    tbl.add_row("r4", cells={"item": "A\\\n|B", "m1": "A\r\nB"})
+    tbl.add_row("r5", cells={"item": "A\rB", "m1": r"A\\"[0:2]})
+    tbl.add_row("r6", cells={"item": r"C:\Users\name", "m1": r'T["a\"b", "c"]'})
+    tbl.add_row("r7", cells={"item": "Formula", "m1": Cell(expr=r'IF(TRUE, "A\\|B", "x")')})
+
+    compiled = model.compile()
+    auditor = compiled.table("Esc")
+
+    compiled_table = (
+        "\n".join(
+            line
+            for line in compiled.to_markdown("values", show_ids=False).splitlines()
+            if line.startswith("|")
+        )
+        + "\n"
+    )
+    auditor_compact = str(auditor.to_markdown("values", show_ids=False, compact=True))
+    assert auditor_compact == compiled_table
+
+    expected_lines = [
+        r"| A\\\|B | C\\\\\|D |",
+        "| :--- | ---: |",
+        r"| **Sec\\\|One\\\\\|Two** | |",
+        r"| \| | \\\| |",
+        r"| A \| B | A\\\|B |",
+        r"| A\\\\\|B | A\\\|\\\|B |",
+        r"| A\ \|B | A B |",
+        r"| A B | A\ |",
+        r'| C:\Users\name | T["a\"b", "c"] |',
+        r"| Formula | A\\\|B |",
+    ]
+    assert auditor_compact.splitlines() == expected_lines
+
+    for mode_md in (
+        auditor_compact,
+        str(auditor.to_markdown("values", show_ids=False, compact=False)),
+        str(auditor.to_markdown("expr", show_ids=False, compact=True)),
+        str(auditor.to_markdown("formulas", show_ids=False, compact=True)),
+    ):
+        for line in mode_md.splitlines():
+            assert _count_unescaped_gfm_pipes(line) == 3, f"broken GFM row: {line}"
+
+    # Escaped quotes and backslashes in view="expr" formulas stay intact except before |
+    expr_lines = str(auditor.to_markdown("expr", show_ids=False, compact=True)).splitlines()
+    assert expr_lines[-1] == r'| Formula | IF(TRUE, "A\\\\\|B", "x") |'
+
+
+def test_markdown_empty_and_padded_section_headers_parity() -> None:
+    model = Model("SectionHeaderParity")
+    sheet = model.add_sheet("Main")
+
+    multi = sheet.add_table("Multi", "Multi")
+    multi.add_column("item", role="descriptor", header="Item")
+    multi.add_column("m1", role="measure", header="M1", format="number", decimals=0)
+    multi.add_section_header("Revenue")
+    multi.add_row("r1", cells={"item": "Sales", "m1": 10.0})
+    multi.add_section_header("")
+    multi.add_row("r_empty", cells={"item": "Top1", "m1": 20.0})
+    multi.add_section_header("   ")
+    multi.add_row("r_space", cells={"item": "Top2", "m1": 30.0})
+    multi.add_section_header("\t")
+    multi.add_section_header("  \r\n  ")
+    multi.add_row("r_ws", cells={"item": "Top3", "m1": 40.0})
+    multi.add_section_header(" Costs ")
+    multi.add_row("r_cost", cells={"item": "COGS", "m1": 50.0})
+    multi.add_section_header("A | B\nC")
+    multi.add_section_header(r"A\|B")
+    multi.add_row("r_last", cells={"item": "End", "m1": 60.0})
+
+    single = sheet.add_table("Single", "Single")
+    single.add_column("m1", role="measure", header="M1", format="number", decimals=0)
+    single.add_section_header("")
+    single.add_section_header("   ")
+    single.add_section_header("\t")
+    single.add_section_header("  \r\n  ")
+    single.add_section_header(" Costs ")
+    single.add_row("r1", cells={"m1": 1.0})
+
+    compiled = model.compile()
+
+    for table_id, expected_cols in (("Multi", None), ("Single", ["m1"])):
+        compiled_lines = [
+            line
+            for line in compiled.to_markdown(
+                "values", tables=[table_id], show_ids=False
+            ).splitlines()
+            if line.startswith("|")
+        ]
+        auditor = compiled.table(table_id)
+        compact_md = str(auditor.to_markdown("values", cols=expected_cols, compact=True))
+        padded_md = str(auditor.to_markdown("values", cols=expected_cols, compact=False))
+        assert compact_md == "\n".join(compiled_lines) + "\n"
+        assert "****" not in compact_md
+        assert "****" not in padded_md
+        assert "** Costs **" not in compact_md
+        assert "** Costs **" not in padded_md
+
+    single_compact = str(compiled.table("Single").to_markdown("values", cols=["m1"], compact=True))
+    assert single_compact.splitlines() == [
+        "| M1 |",
+        "| ---: |",
+        "| |",
+        "| |",
+        "| |",
+        "| |",
+        "| **Costs** |",
+        "| 1 |",
+    ]
+    single_padded = str(compiled.table("Single").to_markdown("values", cols=["m1"], compact=False))
+    assert single_padded.splitlines()[2:7] == [
+        "| |",
+        "| |",
+        "| |",
+        "| |",
+        "| **Costs** |",
+    ]
+
+    index_md = compiled.to_markdown("index", tables=["Multi"])
+    assert "****" not in index_md
+    assert (
+        "- **Revenue**\n"
+        "  - `r1`: Sales\n"
+        "- `r_empty`: Top1\n"
+        "- `r_space`: Top2\n"
+        "- `r_ws`: Top3\n"
+        "- **Costs**\n"
+        "  - `r_cost`: COGS\n"
+        "- **A | B C**\n"
+        "- **A\\|B**\n"
+        "  - `r_last`: End\n"
+    ) in index_md

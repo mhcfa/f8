@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict, runtime_checkable
-
-from f8._core import RecomputedModel
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 if TYPE_CHECKING:
-    from f8.audit import CheckReport as CheckReport
     from f8.builder import AxisSelector as AxisSelector
     from f8.builder import CellInputValue as CellInputValue
+    from f8.model import ModelView as ModelView
 
 type ExcelErrorVariant = Literal["Div0", "Value", "Ref", "Num", "Na", "Name"]
 
@@ -393,7 +391,26 @@ class SheetInspection(TypedDict):
 
 
 class EmissionOptions(TypedDict, total=False):
-    """Options controlling OpenXML workbook emission."""
+    """Options controlling OpenXML workbook emission.
+
+    Attributes:
+        values_only: Emit evaluated literals instead of live formulas (frozen audit
+            workbook). Frozen runtime Excel errors are written as literal text
+            strings (e.g. ``"#DIV/0!"``, ``t="s"``) because ``rust_xlsxwriter``
+            has no static error-cell API; numeric conditional-formatting rules can
+            match those strings in Excel.
+        omit_formula_cache: Skip populating Pass 4 formula results, emitting
+            ``rust_xlsxwriter``'s default ``<v>0</v>`` placeholder so Excel
+            recalculates on open. When ``False`` (default), evaluated results are
+            written into ``<v>`` tags except for ambiguous string results (such as
+            ``""``, ``"42"``, ``"TRUE"``, or ``"#N/A"``), which emit ``t="str"``
+            with an empty ``<v></v>`` cache.
+        strict: Abort emission with ``EmissionError`` if ``has_errors()`` is
+            ``True``.
+        title: Document title metadata in ``docProps/core.xml``.
+        author: Document author metadata in ``docProps/core.xml`` (default
+            ``"f8 Compiler"``).
+    """
 
     values_only: bool
     omit_formula_cache: bool
@@ -466,70 +483,6 @@ type CellOverrides = (
     | Mapping[tuple[str, str, str], CellValueLiteral]
     | Mapping[CellCoordinateKey, CellValueLiteral]
 )
-
-
-@runtime_checkable
-class ModelView(Protocol):
-    """Shared read, diagnostic, and recompute protocol for compiled and recomputed models."""
-
-    def recompute(self, overrides: CellOverrides) -> RecomputedModel:
-        """Incrementally recomputes affected downstream cells after pinning `overrides`."""
-        ...
-
-    def check(self, *, input_tables: Sequence[str] | None = None) -> CheckReport:
-        """Runs the unified model health check and returns a bounded `CheckReport`."""
-        ...
-
-    def diagnostics(
-        self,
-        *,
-        codes: Sequence[DiagnosticCode] | None = None,
-        severity: DiagnosticSeverity | None = None,
-        sheets: Sequence[str] | None = None,
-        tables: Sequence[str] | None = None,
-        roots_only: bool = False,
-        input_tables: Sequence[str] | None = None,
-    ) -> list[Diagnostic]:
-        """Queries structured model diagnostics with optional filtering."""
-        ...
-
-    def has_errors(self) -> bool:
-        """Returns `True` iff at least one error-severity runtime error is active."""
-        ...
-
-    def errors(self) -> list[CellError]:
-        """Returns all active runtime Excel domain errors sorted roots-first in canonical order."""
-        ...
-
-    def value(
-        self,
-        target: str,
-        row: str | None = None,
-        col: str | None = None,
-    ) -> CellScalarValue:
-        """Returns the unboxed scalar value (`float | str | bool | None`) for a cell coordinate."""
-        ...
-
-    def num(
-        self,
-        target: str,
-        row: str | None = None,
-        col: str | None = None,
-    ) -> float:
-        """Returns the evaluated numeric cell value as a `float` (raises `TypeError` otherwise)."""
-        ...
-
-    def formatted(
-        self,
-        target: str,
-        row: str | None = None,
-        col: str | None = None,
-        *,
-        unit: str = "",
-    ) -> str:
-        """Returns the formatted display string for a coordinate with an optional unit suffix."""
-        ...
-
 
 type TableOrient = Literal["records", "dict", "index", "split"]
 type TableViewMode = Literal["values", "formulas", "expr", "addresses"]
@@ -870,4 +823,8 @@ def __getattr__(name: str) -> object:
         from f8.builder import CellInputValue
 
         return CellInputValue
+    if name == "ModelView":
+        from f8.model import ModelView
+
+        return ModelView
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -1555,3 +1555,121 @@ fn test_scenario_7_lowered_formula_length_with_xlfn_overhead() {
         }
     ));
 }
+
+#[test]
+fn test_conditional_format_text_shadowing_simple_unicode_uppercase_folding() {
+    use CellComparisonOp::{Equal, NotEqual};
+    use ToneStyleMode::FillAndText;
+
+    let assert_shadowed = |label: &str, rules: Vec<ConditionalFormatSpec>| {
+        let table = cf_table_text(rules);
+        let err = must_err(table.validate(), label);
+        assert!(
+            matches!(
+                err,
+                ModelError::ShadowedConditionalFormatRule {
+                    rule_index: 1,
+                    ref shadowed_by,
+                    ..
+                } if shadowed_by == &[0]
+            ),
+            "{label}: expected ShadowedConditionalFormatRule(#1 by [#0]), got {err:?}"
+        );
+    };
+
+    let assert_valid = |label: &str, rules: Vec<ConditionalFormatSpec>| {
+        let table = cf_table_text(rules);
+        must(table.validate(), label);
+    };
+
+    // 1. Greek final/medial/uppercase sigma fold identically to Σ
+    assert_shadowed(
+        "Greek Equal ΟΣ before Equal Οσ",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "ΟΣ", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "Οσ", FillAndText, false),
+        ],
+    );
+    assert_shadowed(
+        "Greek Equal ΟΣ before Equal Ος (final sigma)",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "ΟΣ", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "Ος", FillAndText, false),
+        ],
+    );
+    assert_shadowed(
+        "Greek Equal Ος before Equal Οσ",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "Ος", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "Οσ", FillAndText, false),
+        ],
+    );
+    assert_shadowed(
+        "Greek NotEqual ΟΣ before NotEqual Οσ",
+        vec![
+            text_cf(&["r1"], &["s"], NotEqual, "ΟΣ", FillAndText, false),
+            text_cf(&["r1"], &["s"], NotEqual, "Οσ", FillAndText, false),
+        ],
+    );
+    // NotEqual("ΟΣ") does NOT shadow Equal("Οσ") because they are complementary predicates
+    assert_valid(
+        "Greek NotEqual ΟΣ before Equal Οσ must not shadow",
+        vec![
+            text_cf(&["r1"], &["s"], NotEqual, "ΟΣ", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "Οσ", FillAndText, false),
+        ],
+    );
+
+    // 2. Multi-scalar expansions and Turkish İ / Kelvin sign must NOT falsely shadow
+    assert_valid(
+        "Turkish dotted capital I vs i + combining dot above",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "\u{0130}", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "i\u{0307}", FillAndText, false),
+        ],
+    );
+    assert_valid(
+        "German SS vs sharp s ß",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "SS", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "ß", FillAndText, false),
+        ],
+    );
+    assert_valid(
+        "Ligature FI vs ﬁ",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "FI", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "ﬁ", FillAndText, false),
+        ],
+    );
+    assert_valid(
+        "Kelvin sign U+212A vs K",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "\u{212A}", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "K", FillAndText, false),
+        ],
+    );
+    assert_valid(
+        "Kelvin sign U+212A vs k",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "\u{212A}", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "k", FillAndText, false),
+        ],
+    );
+
+    // 3. Existing ASCII and Latin accented parity preserved
+    assert_shadowed(
+        "Latin accented É before é",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "É", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "é", FillAndText, false),
+        ],
+    );
+    assert_shadowed(
+        "ASCII PASS before pass",
+        vec![
+            text_cf(&["r1"], &["s"], Equal, "PASS", FillAndText, false),
+            text_cf(&["r1"], &["s"], Equal, "pass", FillAndText, false),
+        ],
+    );
+}

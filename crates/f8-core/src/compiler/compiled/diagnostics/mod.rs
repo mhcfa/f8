@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::compiler::compiled::CompiledModel;
 use crate::compiler::compiled::error::InspectionError;
+use crate::compiler::compiled::layout_metrics::format_code_span;
 use crate::compiler::eval::ValueLookup;
 use crate::compiler::ir::id::CellId;
 use crate::compiler::lowering::address::format_sheet_address;
 use crate::expr::ast::format_number_literal;
+use crate::functions::FunctionRegistry;
 use crate::model::format::FormatPreset;
 use crate::model::id::{ColId, RowId, SheetId, TableId};
 use crate::model::table::{ColumnSpec, RowSpec};
@@ -381,7 +383,7 @@ impl CheckReport {
                 let mut target_text = item
                     .affected_targets
                     .iter()
-                    .map(|t| format!("`{t}`"))
+                    .map(|t| format_code_span(t))
                     .collect::<Vec<_>>()
                     .join(", ");
                 if item.truncated_count > 0 {
@@ -390,10 +392,12 @@ impl CheckReport {
                     }
                     target_text.push_str(&format!("(+{} more)", item.truncated_count));
                 }
-                let action_snippet = format_next_action(&item.next_action, syntax);
+                let code_span = format_code_span(item.code.as_str());
+                let action_snippet =
+                    format_code_span(&format_next_action(&item.next_action, syntax));
                 lines.push(format!(
-                    "- [{}] `{}` x{count_label}: {target_text} | next: `{action_snippet}`",
-                    item.severity, item.code
+                    "- [{}] {code_span} x{count_label}: {target_text} | next: {action_snippet}",
+                    item.severity
                 ));
             }
         }
@@ -750,7 +754,7 @@ struct DiagnosticSortKey {
     code: DiagnosticCode,
 }
 
-pub(super) fn validate_sheet_allowlist<'a>(
+pub(in crate::compiler::compiled) fn validate_sheet_allowlist<'a>(
     model: &'a CompiledModel,
     sheets: Option<&[SheetId]>,
 ) -> Result<Option<IndexSet<&'a str>>, InspectionError> {
@@ -773,7 +777,7 @@ pub(super) fn validate_sheet_allowlist<'a>(
     Ok(Some(allowed))
 }
 
-pub(super) fn validate_table_allowlist<'a>(
+pub(in crate::compiler::compiled) fn validate_table_allowlist<'a>(
     model: &'a CompiledModel,
     tables: Option<&[TableId]>,
 ) -> Result<Option<IndexSet<&'a TableId>>, InspectionError> {
@@ -881,13 +885,14 @@ fn collect_basis_points_rounded_zero_diagnostics(
 fn collect_all_diagnostics(
     model: &CompiledModel,
     values: ValueLookup<'_>,
+    registry: &FunctionRegistry,
     input_tables: Option<&IndexSet<&TableId>>,
 ) -> Vec<Diagnostic> {
     let order = CanonicalOrder::new(model);
     let mut diagnostics = Vec::new();
 
     // 1. Runtime errors (with AST error-origin tracing & explicit NA() escalation)
-    for rt in error_trace::trace_runtime_errors(model, values, &order) {
+    for rt in error_trace::trace_runtime_errors(model, values, registry, &order) {
         diagnostics.push(error_trace::runtime_error_to_diagnostic(&rt));
     }
 
@@ -912,7 +917,12 @@ fn collect_all_diagnostics(
 }
 
 pub(crate) fn collect_base_diagnostics(model: &CompiledModel) -> Vec<Diagnostic> {
-    collect_all_diagnostics(model, ValueLookup::Full(model.evaluated.values()), None)
+    collect_all_diagnostics(
+        model,
+        ValueLookup::Full(model.evaluated.values()),
+        model.registry(),
+        None,
+    )
 }
 
 fn apply_diagnostic_filter(
@@ -974,13 +984,14 @@ pub(crate) fn filter_diagnostics(
 pub(crate) fn diagnostics_with(
     model: &CompiledModel,
     values: ValueLookup<'_>,
+    registry: &FunctionRegistry,
     filter: &DiagnosticFilter,
 ) -> Result<Vec<Diagnostic>, InspectionError> {
     let sheet_filter = validate_sheet_allowlist(model, filter.sheets.as_deref())?;
     let table_filter = validate_table_allowlist(model, filter.tables.as_deref())?;
     let input_table_filter = validate_table_allowlist(model, filter.input_tables.as_deref())?;
 
-    let all = collect_all_diagnostics(model, values, input_table_filter.as_ref());
+    let all = collect_all_diagnostics(model, values, registry, input_table_filter.as_ref());
     Ok(apply_diagnostic_filter(
         all,
         filter,
@@ -992,10 +1003,11 @@ pub(crate) fn diagnostics_with(
 pub(crate) fn check_with(
     model: &CompiledModel,
     values: ValueLookup<'_>,
+    registry: &FunctionRegistry,
     options: &CheckOptions,
 ) -> Result<CheckReport, InspectionError> {
     let input_table_filter = validate_table_allowlist(model, options.input_tables.as_deref())?;
-    let all = collect_all_diagnostics(model, values, input_table_filter.as_ref());
+    let all = collect_all_diagnostics(model, values, registry, input_table_filter.as_ref());
     Ok(build_check_report(&all))
 }
 

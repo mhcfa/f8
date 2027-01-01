@@ -258,17 +258,28 @@ def test_scenario_6_type_changing_and_null_overrides() -> None:
     t.add_row("lazy", expr='IF(T["flag", @col], T["null_cell", @col], 5)')
     compiled = m.compile()
 
-    # Type violation into arithmetic & dormant IF -> F8Error (never #VALUE!)
-    with pytest.raises(F8Error):
+    # Type violation into arithmetic & dormant IF -> exact base F8Error (never #VALUE!)
+    with pytest.raises(
+        F8Error, match=r"invalid operand type for '\+': expected number, found text"
+    ) as exc_type:
         compiled.recompute({'T["x", "c1"]': "bad"})
+    assert type(exc_type.value) is F8Error
 
-    # Null into arithmetic -> F8Error
-    with pytest.raises(F8Error):
+    # Null into arithmetic -> exact base F8Error
+    with pytest.raises(F8Error, match=r"operand for '\+' evaluated to an empty cell") as exc_null:
         compiled.recompute({'T["x", "c1"]': None})
+    assert type(exc_null.value) is F8Error
 
-    # Flipping lazy branch onto dormant Null -> F8Error
-    with pytest.raises(F8Error):
+    # Flipping lazy branch onto dormant Null -> exact base F8Error
+    with pytest.raises(
+        F8Error,
+        match=(
+            r"argument for parameter 'value_if_true' at position 2 of 'IF'"
+            r" evaluated to an empty cell"
+        ),
+    ) as exc_lazy:
         compiled.recompute({'T["flag", "c1"]': True})
+    assert type(exc_lazy.value) is F8Error
 
     # AllowInSlice SUM: Null <-> finite number succeeds with compile parity
     m2 = Model("SliceNull")
@@ -351,10 +362,16 @@ def test_scenario_7_strict_input_validation_and_bool_semantics() -> None:
             recompute_dyn({'T["num_in", "c1"]': bad_val})
 
     # Python bool strictly maps to Boolean, NOT Number!
-    with pytest.raises(F8Error):
+    with pytest.raises(
+        F8Error, match=r"invalid operand type for '\+': expected number, found boolean"
+    ) as exc_true:
         compiled.recompute({'T["num_in", "c1"]': True})
-    with pytest.raises(F8Error):
+    assert type(exc_true.value) is F8Error
+    with pytest.raises(
+        F8Error, match=r"invalid operand type for '\+': expected number, found boolean"
+    ) as exc_false:
         compiled.recompute({'T["num_in", "c1"]': False})
+    assert type(exc_false.value) is F8Error
 
     r_flag = compiled.recompute({("T", "flag", "c1"): True})
     flag_val = r_flag.value("T", "flag", "c1")
@@ -465,8 +482,11 @@ def test_recomputed_model_errors_atomicity_accessors_and_gc_chaining() -> None:
         recompute_dyn([("T[a, c1]", 1.0)])
     with pytest.raises(SpecificationError):
         r1.recompute(CustomMapping({'T["a", "c1"]': 1.0, ("T", "a", "c1"): 2.0}))
-    with pytest.raises(F8Error):
+    with pytest.raises(
+        F8Error, match=r"invalid operand type for '/': expected number, found text"
+    ) as exc_chained_type:
         r1.recompute({'T["a", "c1"]': "bad"})
+    assert type(exc_chained_type.value) is F8Error
 
     # r1 remains completely valid and unchanged after failed chained calls
     assert r1.num("T", "b", "c1") == 50.0
@@ -588,13 +608,23 @@ def test_lookup_iferror_and_persisted_error_type_parity() -> None:
     r_desc = compiled.recompute({("Cat", "r2", "code"): "Z", ("Q", "key", "v"): "Z"})
     assert r_desc.num("Q", "found", "v") == 20.0
 
-    # Selecting Null row via XLOOKUP fails Stage B with F8Error
-    with pytest.raises(F8Error):
+    # Selecting Null row via XLOOKUP fails Stage B with exact base F8Error
+    with pytest.raises(
+        F8Error,
+        match=(
+            r"argument for parameter 'return_array' at position 3 of 'XLOOKUP'"
+            r" evaluated to an empty cell"
+        ),
+    ) as exc_lookup_null:
         compiled.recompute({("Q", "key", "v"): "C"})
+    assert type(exc_lookup_null.value) is F8Error
 
     # Persisted static Some(Number) on base Error(Div0) ratio rejects x="hello" in Stage A
-    with pytest.raises(F8Error):
+    with pytest.raises(
+        F8Error, match=r"incompatible branch return types in 'IF'.*expected number, found text"
+    ) as exc_persisted_type:
         compiled.recompute({("Q", "x", "v"): "hello"})
+    assert type(exc_persisted_type.value) is F8Error
 
 
 def test_concurrent_recompute_thread_pool() -> None:
