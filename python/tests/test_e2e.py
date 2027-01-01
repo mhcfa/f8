@@ -243,9 +243,13 @@ def test_scenario_1_e2e_cli_agent_scaffolding_and_guide(
     skill_root = dest_workspace / ".agents" / "skills" / "f8-modeling"
     assert (skill_root / "SKILL.md").is_file()
     assert (skill_root / "references" / "syntax-and-grid.md").is_file()
-    assert (skill_root / "references" / "layout-and-styling.md").is_file()
+    assert (skill_root / "references" / "layout-and-print.md").is_file()
+    assert (skill_root / "references" / "styling-and-formatting.md").is_file()
     assert (skill_root / "references" / "functions.md").is_file()
-    assert (skill_root / "references" / "auditing-and-repair.md").is_file()
+    assert (skill_root / "references" / "inspection-and-recompute.md").is_file()
+    assert (skill_root / "references" / "diagnostics-and-errors.md").is_file()
+    assert not (skill_root / "references" / "layout-and-styling.md").exists()
+    assert not (skill_root / "references" / "auditing-and-repair.md").exists()
 
 
 def test_scenario_2_e2e_model_compilation_and_table_auditing() -> None:

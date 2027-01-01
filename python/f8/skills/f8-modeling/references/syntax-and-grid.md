@@ -36,7 +36,7 @@ Every formula cell reference uses explicit 2D bracket syntax:
   - Numeric literals accept integers, decimals, and scientific notation within finite `f64` bounds; overflow or malformed tokens raise `FormulaParseError`.
   - Write function names (`[A-Z][A-Z0-9_]*(\.[A-Z][A-Z0-9_]*)*`) and booleans (`TRUE`, `FALSE`) in uppercase, and active selectors as `@col`, `@row`, `@table`.
   - Lowercase functions or booleans, malformed dotted names (spaces around `.`, double/trailing dots, digit-leading segments), `null`, bare `@`, or standalone identifiers raise `FormulaParseError`.
-- Omitted arguments (`_`): Syntactically confined to direct function call arguments (`PMT(r, n, pv, _, 1)`); `_` outside call arguments raises `FormulaParseError`. Only intermediate optionals are valid (see `references/functions.md`).
+- Omitted arguments (`_`): Syntactically confined to direct function call arguments (`PMT(r, n, pv, _, 1)`); `_` outside call arguments raises `FormulaParseError`. For semantic omission of intermediate vs. trailing optionals, see `references/functions.md`.
 - Operators & precedence (high to low):
   1. `^`: Right-associative; binds tighter than unary `-` so `-2 ^ 2` evaluates to `-4` and lowers to `=-(2^2)`.
   2. Unary `-`: Right-associative (unary `+` raises `FormulaParseError`).
@@ -46,7 +46,7 @@ Every formula cell reference uses explicit 2D bracket syntax:
 - Slices & contiguity:
   - Endpoints (`start..end`) accept quoted keys, `@col`/`@row`, or `prev`/`next` offsets with `start <= end` in declared order; inverted ranges raise `ReferenceResolutionError`.
   - Row slices must span contiguous data rows (no intervening gutters or section headers), and horizontal slices must span contiguous `measure` columns (no `descriptor` or gutter columns), else `ReferenceResolutionError`.
-  - Vertical 1D slices on a single `descriptor` column (`Table["r1".."r2", "item"]`) are valid in `XLOOKUP`, `XMATCH`, `INDEX`, `AND`, and `OR`, while numeric, statistical, and financial aggregations reject `descriptor` columns (`F8Error`).
+  - Vertical 1D slices on a single `descriptor` column (`Table["r1".."r2", "item"]`) are function-governed (see `Role policy` in `references/functions.md`).
 - Offsets:
   - `col.prev`/`col.next` anchor the origin column ID in the target table and step across `measure` columns (skipping `descriptor` and gutter columns); `row.prev`/`row.next` anchor the origin row ID and step across data rows (skipping section headers and row gutters).
   - Missing origin IDs, `descriptor`-anchored column offsets, or steps past bounds raise `ReferenceResolutionError`.
@@ -91,9 +91,9 @@ compiled = f8.compile(manifest: ManifestInput, tables: Sequence[TableInput]) -> 
   - `__f8_spec__() -> tuple[ProjectManifestDict, list[TableSpecDict]]`: Raw spec serialization.
 - `Sheet`:
   - `add_table(...) -> Table`: Appends table (duplicate `id` across the model or on the same sheet, including detached sheets, raises `ValueError`; non-`bool` `collapsible` raises `TypeError`).
-  - `set_bands(bands) -> Sheet` / `bands: list[Band]`: Explicit 2D band/lane placement (defaults to 1-table vertical bands in `add_table` order; see `references/layout-and-styling.md`).
+  - `set_bands(bands) -> Sheet` / `bands: list[Band]`: Explicit 2D band/lane placement (defaults to 1-table vertical bands in `add_table` order; see `references/layout-and-print.md`).
   - `get_table(id) -> Table`: Lookup on sheet (`KeyError` if absent).
-  - `tables: list[Table]`: Tables in `add_table` order (compiled outputs follow `bands -> lanes -> tables` order).
+  - `tables: list[Table]`: Tables in `add_table` order (for compiled band/lane ordering, see `references/layout-and-print.md`).
   - `__f8_spec__() -> SheetSpecDict`: Serializes sheet (re-validates band partition if `add_table` followed `set_bands`).
 - `Table`:
   - `__f8_spec__() -> TableSpecDict`: Serializes table; `table.subtitles: list[str]` stores normalized subtitle lines.
@@ -101,7 +101,7 @@ compiled = f8.compile(manifest: ManifestInput, tables: Sequence[TableInput]) -> 
   - Raw `f8.compile()` rejects unknown keys on every manifest, sheet, band, lane, table, column, row, and cell dict (`deny_unknown_fields`, raising `SpecificationError`).
   - `name` follows Excel sheet rules (`1..=31` UTF-16 units, no `: \ / ? * [ ]`, control chars, `"`, leading/trailing `'`, `"History"`, or uppercase future-function call tokens like `BASE(` or `FILTER(`, case-insensitive unique; else `SpecificationError`). Mixed-case and non-calling names like `Summary (Base)` remain valid.
   - `tab_color` accepts `#RGB`/`#RRGGBB`/`#RRGGBBAA`; `freeze_panes=(row, col)` uses 0-indexed Excel coordinates (`row < 1,048,576`, `col < 16,384`, else `SpecificationError`).
-  - For `layout`, `col_width`, `print`, `theme`, banners, and bands see `references/layout-and-styling.md`.
+  - For `layout`, `col_width`, `print`, banners, and bands see `references/layout-and-print.md`; for `theme`, formats, styles, shades, currencies, and conditional formatting see `references/styling-and-formatting.md`.
 
 ## 3. Columns and Rows (`add_column`, `add_row`)
 
@@ -136,7 +136,7 @@ table.add_row(
 
 - Column roles (`AxisRole`):
   - `"measure"` (default): Calculable column participating in `row.expr` broadcasting and `col.prev`/`col.next` stepping.
-  - `"descriptor"`: Label/metadata column isolated from `row.expr`, `col.expr`, and row-level `format`/`decimals`/`currency`; requires explicit Tier-1 `cells` entries (see Section 1 for vertical slice eligibility).
+  - `"descriptor"`: Label/metadata column isolated from `row.expr`, `col.expr`, and row-level `format`/`decimals`/`currency`; requires explicit Tier-1 `cells` entries (see `Role policy` in `references/functions.md` for vertical slice eligibility).
 - Headers & `group`:
   - Pass `header="Title"` or stacked `headers=["T1", "T2"]` (not both, else `ValueError`).
   - `group="Banner"` renders a Tier-0 `CenterAcross` banner across contiguous columns with the same non-empty `group` (excluded from single-column width sizing).
@@ -146,6 +146,7 @@ table.add_row(
 - Validation:
   - Duplicate `id` or empty/whitespace `group` raises `ValueError` eagerly in builders (`group` also raises `SpecificationError` in raw `compile()`).
   - Empty/whitespace `col.id` or `row.id` and tables with no data columns or no data rows (including gutter-only or section-header-only tables) raise `SpecificationError`.
+  - Unknown column keys in `row.cells` raise `SpecificationError`.
 
 ## 4. 0D Cell Overrides (`Cell`, `set_cell`, `set_cells`)
 
@@ -189,10 +190,8 @@ table.set_cells(
 - Payload exclusivity & keys: `Cell` and `CellOptionsDict` / `DetailedCellDict` on new cells must set `value` XOR `expr` (`ValueError` at construction, `SpecificationError` at compile); `value=None` (or literal `None`) creates an explicit empty cell. Unknown or non-string keys in cell dicts raise `ValueError` in builders (`SpecificationError` in raw `compile()`).
 - Attribute & value constraints (`SpecificationError`):
   - Numeric literals: Rejects `NaN`, `±Inf`, and overflowing Python `int` values (outside `f64`).
+  - String & note bounds: Emitted table and cell strings (`title`, `subtitles`, column `group`/`headers`, section-header `title`, and cell string literals) are capped at `32,767` UTF-16 code units; cell and section-header `note` strings are capped at `32,713` UTF-16 code units.
   - `indent`: Integer `0..=255`; `> 0` is valid only on `descriptor` cells (rejected on `measure`).
-  - `currency`: Rejects non-`"currency"` `format` on the same spec level and rejects a 0D `cell.currency` override whenever effective `format != "currency"` (including `None`); inherited 1D `currency` clears to `None` when effective `format != "currency"`.
-  - `decimals`: Integer `0..=14`; rejects `"integer"`, `"date"`, or `"text"` on the same spec level and rejects a 0D `cell.decimals` override under those effective formats; inherited 1D `decimals` clears to `None` under those presets. When effective `format` is `None`, explicit `decimals` applies the `"number"` mask in both in-memory formatting and `.xlsx` emission.
-  - Unknown column key in `row.cells` raises `SpecificationError`.
 - Create vs. merge in `set_cell`/`set_cells`:
   - Existing 0D entry in `row.cells`: merges non-`None` metadata while preserving existing `value`/`expr` unless a new payload is supplied (omitting `value` preserves the existing payload, whereas `value=None` sets an explicit empty cell).
   - New 0D override (including cells currently filled by `row.expr`/`col.expr`): must pass `value`, `expr`, or `cell` payload, else `ValueError`.
@@ -224,3 +223,6 @@ Resolution order per `(row, col)`: `Tier 1 (0D Cell) > Tier 2 (1D Row/Col) > Tie
 
 - Lattice conflicts: Setting both `row.expr` and `col.expr`, differing `row`/`col` `format`, `decimals`, `currency`, or non-`"none"` `shade`, unassigned cells, or missing Tier-1 descriptor entries raise `SpecificationError`.
 - Defaults: `currency` defaults apply only when effective `format == "currency"`; `descriptor` columns ignore row-level `format`, `decimals`, and `currency`; Tier-3 `decimals` stays `None` on `cell.decimals` while formatting and emission use the theme preset default.
+- Format-bound attribute validation & clearing (`SpecificationError`):
+  - `currency`: Rejects non-`"currency"` `format` on the same spec level and rejects a 0D `cell.currency` override whenever effective `format != "currency"` (including `None`); inherited 1D `currency` clears to `None` when effective `format != "currency"`.
+  - `decimals`: Integer `0..=14`; rejects `"integer"`, `"date"`, or `"text"` on the same spec level and rejects a 0D `cell.decimals` override under those effective formats; inherited 1D `decimals` clears to `None` under those presets (for `format=None` with explicit `decimals`, see `FormatPreset` in `references/styling-and-formatting.md`).

@@ -63,15 +63,28 @@ def test_guide_default_prints_skill_overview(capsys: pytest.CaptureFixture[str])
 
 @pytest.mark.parametrize("topic", ["syntax", "layout", "functions", "audit"])
 def test_guide_specific_topic(topic: str, capsys: pytest.CaptureFixture[str]) -> None:
-    """Scenario 2: Output specific topic guide to stdout."""
+    """Scenario 2: Output specific topic guide (single or multi-file) to stdout."""
     exit_code = main(["guide", topic])
     assert exit_code == 0
     captured = capsys.readouterr()
-    rel_path, _ = GUIDE_TOPICS[topic]
-    target_res = files("f8").joinpath("skills", "f8-modeling", *rel_path.split("/"))
-    expected_content = target_res.read_text(encoding="utf-8")
+    rel_paths, _ = GUIDE_TOPICS[topic]
+    root = files("f8").joinpath("skills", "f8-modeling")
+    if len(rel_paths) == 1:
+        expected_content = root.joinpath(*rel_paths[0].split("/")).read_text(encoding="utf-8")
+    else:
+        sections = [
+            root.joinpath(*rel_path.split("/")).read_text(encoding="utf-8").strip()
+            for rel_path in rel_paths
+        ]
+        expected_content = "\n\n---\n\n".join(sections) + "\n"
     assert captured.out == expected_content
     assert captured.err == ""
+    if topic == "layout":
+        assert "# Layout and Print Reference" in captured.out
+        assert "# Styling and Formatting Reference" in captured.out
+    elif topic == "audit":
+        assert "# Inspection, Recompute, and Emission Reference" in captured.out
+        assert "# Diagnostics and Errors Reference" in captured.out
 
 
 def test_guide_list_topics(capsys: pytest.CaptureFixture[str]) -> None:
@@ -102,13 +115,53 @@ def test_guide_all_concatenated(args: list[str], capsys: pytest.CaptureFixture[s
     sections = [
         root.joinpath("SKILL.md").read_text(encoding="utf-8").strip(),
         root.joinpath("references", "syntax-and-grid.md").read_text(encoding="utf-8").strip(),
-        root.joinpath("references", "layout-and-styling.md").read_text(encoding="utf-8").strip(),
+        root.joinpath("references", "layout-and-print.md").read_text(encoding="utf-8").strip(),
+        root.joinpath("references", "styling-and-formatting.md")
+        .read_text(encoding="utf-8")
+        .strip(),
         root.joinpath("references", "functions.md").read_text(encoding="utf-8").strip(),
-        root.joinpath("references", "auditing-and-repair.md").read_text(encoding="utf-8").strip(),
+        root.joinpath("references", "inspection-and-recompute.md")
+        .read_text(encoding="utf-8")
+        .strip(),
+        root.joinpath("references", "diagnostics-and-errors.md")
+        .read_text(encoding="utf-8")
+        .strip(),
     ]
     expected = "\n\n---\n\n".join(sections) + "\n"
     assert captured.out == expected
     assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    ("topic", "present_rel", "missing_rel"),
+    [
+        ("layout", "references/layout-and-print.md", "references/styling-and-formatting.md"),
+        ("layout", "references/styling-and-formatting.md", "references/layout-and-print.md"),
+        ("audit", "references/inspection-and-recompute.md", "references/diagnostics-and-errors.md"),
+        ("audit", "references/diagnostics-and-errors.md", "references/inspection-and-recompute.md"),
+    ],
+)
+def test_guide_multifile_topic_missing_resource_reports_error(
+    topic: str,
+    present_rel: str,
+    missing_rel: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Multi-file topics fail cleanly without partial stdout when any constituent file is absent."""
+    partial_root = tmp_path / f"partial_{topic}"
+    present_path = partial_root.joinpath(*present_rel.split("/"))
+    present_path.parent.mkdir(parents=True, exist_ok=True)
+    present_path.write_text("# Present\n", encoding="utf-8")
+
+    monkeypatch.setattr(cli_module, "_get_skill_resource", lambda: partial_root)
+    exit_code = main(["guide", topic])
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    missing_name = Path(missing_rel).name
+    assert captured.err == f"Error: Guide resource '{missing_name}' not found.\n"
 
 
 def test_guide_help_lists_topics(capsys: pytest.CaptureFixture[str]) -> None:
@@ -142,9 +195,13 @@ def test_agent_init_empty_workspace(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert skill_dir.is_dir()
     assert (skill_dir / "SKILL.md").is_file()
     assert (skill_dir / "references" / "syntax-and-grid.md").is_file()
-    assert (skill_dir / "references" / "layout-and-styling.md").is_file()
+    assert (skill_dir / "references" / "layout-and-print.md").is_file()
+    assert (skill_dir / "references" / "styling-and-formatting.md").is_file()
     assert (skill_dir / "references" / "functions.md").is_file()
-    assert (skill_dir / "references" / "auditing-and-repair.md").is_file()
+    assert (skill_dir / "references" / "inspection-and-recompute.md").is_file()
+    assert (skill_dir / "references" / "diagnostics-and-errors.md").is_file()
+    assert not (skill_dir / "references" / "layout-and-styling.md").exists()
+    assert not (skill_dir / "references" / "auditing-and-repair.md").exists()
 
     # Invariant: zero code files in skill scaffolding
     code_files = [
@@ -455,9 +512,11 @@ def _assert_scaffolded_skill_tree(skill_dir: Path) -> None:
     expected_files = [
         "SKILL.md",
         "references/syntax-and-grid.md",
-        "references/layout-and-styling.md",
+        "references/layout-and-print.md",
+        "references/styling-and-formatting.md",
         "references/functions.md",
-        "references/auditing-and-repair.md",
+        "references/inspection-and-recompute.md",
+        "references/diagnostics-and-errors.md",
     ]
     pkg_root = files("f8").joinpath("skills", "f8-modeling")
     for rel in expected_files:
@@ -465,6 +524,8 @@ def _assert_scaffolded_skill_tree(skill_dir: Path) -> None:
         target = skill_dir.joinpath(*parts)
         _assert_regular_non_executable_file(target)
         assert target.read_bytes() == pkg_root.joinpath(*parts).read_bytes()
+    assert not (skill_dir / "references" / "layout-and-styling.md").exists()
+    assert not (skill_dir / "references" / "auditing-and-repair.md").exists()
 
 
 def test_theme_init_dangling_and_loop_symlinks(

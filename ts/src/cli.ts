@@ -36,28 +36,33 @@ export interface CliIo {
   readonly stdout?: (text: string) => void
   readonly stderr?: (text: string) => void
   readonly cwd?: string
+  readonly skillResourceDir?: string
 }
 
-export const GUIDE_TOPICS: Readonly<Record<string, readonly [string, string]>> =
-  {
-    syntax: [
-      "references/syntax-and-grid.md",
-      "2D coordinates, builders, vector expansion, 3-tier specificity lattice",
+export const GUIDE_TOPICS: Readonly<
+  Record<string, readonly [readonly string[], string]>
+> = {
+  syntax: [
+    ["references/syntax-and-grid.md"],
+    "2D coordinates, builders, vector expansion, 3-tier specificity lattice",
+  ],
+  layout: [
+    ["references/layout-and-print.md", "references/styling-and-formatting.md"],
+    "Bands/lanes, auto/grid modes, print setup, formats, themes, cf",
+  ],
+  functions: [
+    ["references/functions.md"],
+    "45 built-in Excel functions, type/empty rules, omission syntax, errors",
+  ],
+  audit: [
+    [
+      "references/inspection-and-recompute.md",
+      "references/diagnostics-and-errors.md",
     ],
-    layout: [
-      "references/layout-and-styling.md",
-      "Bands/lanes, auto/grid modes, print setup, formats, themes, cf",
-    ],
-    functions: [
-      "references/functions.md",
-      "45 built-in Excel functions, type/empty rules, omission syntax, errors",
-    ],
-    audit: [
-      "references/auditing-and-repair.md",
-      "CompiledModel, CheckReport, diagnostics, emission, TableAuditor, F8Error",
-    ],
-    all: ["", "Complete concatenated guide"],
-  }
+    "CompiledModel, CheckReport, diagnostics, emission, TableAuditor, F8Error",
+  ],
+  all: [[], "Complete concatenated guide"],
+}
 
 const TOP_HELP = `usage: f8 [-h] [-V] {guide,agent,theme} ...
 
@@ -405,6 +410,7 @@ function targetCollisionError(targetDir: string): string | null {
 
 function runGuide(
   args: readonly string[],
+  skillResourceDir: string | undefined,
   writeOut: (text: string) => void,
   writeErr: (text: string) => void
 ): number {
@@ -449,34 +455,39 @@ function runGuide(
   let output: string | null = null
   let errorMsg: string | null = null
   try {
-    const resourceRoot = getSkillResourceDir()
+    const resourceRoot = skillResourceDir ?? getSkillResourceDir()
     if (!existsSync(resourceRoot) || !statSync(resourceRoot).isDirectory()) {
       errorMsg = "Error: Packaged f8-modeling skill resources not found.\n"
     } else if (showAll || topic === "all") {
       const skillMdPath = join(resourceRoot, "SKILL.md")
       const sections = [readFileSync(skillMdPath, "utf-8").trim()]
-      for (const [relPath] of Object.values(GUIDE_TOPICS)) {
-        if (relPath) {
+      for (const [relPaths] of Object.values(GUIDE_TOPICS)) {
+        for (const relPath of relPaths) {
           const targetPath = join(resourceRoot, ...relPath.split("/"))
           sections.push(readFileSync(targetPath, "utf-8").trim())
         }
       }
       output = `${sections.join("\n\n---\n\n")}\n`
     } else {
-      let targetPath: string
-      if (topic === undefined) {
-        targetPath = join(resourceRoot, "SKILL.md")
-      } else {
-        const entry = GUIDE_TOPICS[topic]
-        const relPath = entry ? entry[0] : ""
-        targetPath = join(resourceRoot, ...relPath.split("/"))
-      }
-
-      if (!existsSync(targetPath) || !statSync(targetPath).isFile()) {
-        errorMsg = `Error: Guide resource '${targetPath}' not found.\n`
-      } else {
-        const content = readFileSync(targetPath, "utf-8")
+      const relPaths: readonly string[] =
+        topic === undefined ? ["SKILL.md"] : (GUIDE_TOPICS[topic]?.[0] ?? [])
+      const targetPaths = relPaths.map((relPath) =>
+        join(resourceRoot, ...relPath.split("/"))
+      )
+      const missingPath = targetPaths.find(
+        (targetPath) =>
+          !existsSync(targetPath) || !statSync(targetPath).isFile()
+      )
+      if (missingPath !== undefined) {
+        errorMsg = `Error: Guide resource '${missingPath}' not found.\n`
+      } else if (targetPaths.length === 1 && targetPaths[0] !== undefined) {
+        const content = readFileSync(targetPaths[0], "utf-8")
         output = content.endsWith("\n") ? content : `${content}\n`
+      } else {
+        const sections = targetPaths.map((targetPath) =>
+          readFileSync(targetPath, "utf-8").trim()
+        )
+        output = `${sections.join("\n\n---\n\n")}\n`
       }
     }
   } catch (err: unknown) {
@@ -498,6 +509,7 @@ function runGuide(
 function runAgentInit(
   args: readonly string[],
   cwd: string | undefined,
+  skillResourceDir: string | undefined,
   writeOut: (text: string) => void,
   writeErr: (text: string) => void
 ): number {
@@ -548,7 +560,7 @@ function runAgentInit(
     const dest =
       cwd !== undefined ? resolve(baseCwd, effectiveDestArg) : effectiveDestArg
     targetDir = join(dest, ".agents", "skills", "f8-modeling")
-    const skillResource = getSkillResourceDir()
+    const skillResource = skillResourceDir ?? getSkillResourceDir()
     const pkgRoot = getPackageRoot()
 
     if (!existsSync(skillResource) || !statSync(skillResource).isDirectory()) {
@@ -664,7 +676,7 @@ export function main(argv?: readonly string[], io?: CliIo): number {
   }
 
   if (first === "guide") {
-    return runGuide(args.slice(1), writeOut, writeErr)
+    return runGuide(args.slice(1), io?.skillResourceDir, writeOut, writeErr)
   }
 
   if (first === "agent") {
@@ -674,7 +686,13 @@ export function main(argv?: readonly string[], io?: CliIo): number {
       return 0
     }
     if (sub === "init") {
-      return runAgentInit(args.slice(2), io?.cwd, writeOut, writeErr)
+      return runAgentInit(
+        args.slice(2),
+        io?.cwd,
+        io?.skillResourceDir,
+        writeOut,
+        writeErr
+      )
     }
     writeErr(
       `f8 agent: error: argument agent_command: invalid choice: '${sub}' (choose from 'init')\n`

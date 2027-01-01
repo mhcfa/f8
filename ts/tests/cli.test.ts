@@ -28,13 +28,17 @@ import {
 } from "../src/cli.js"
 import { defaultTheme, ensureInitSync, Model, VERSION } from "../src/index.js"
 
-function createCaptureIo(cwd?: string): {
+function createCaptureIo(
+  cwd?: string,
+  skillResourceDir?: string
+): {
   readonly out: () => string
   readonly err: () => string
   readonly io: {
     readonly stdout: (text: string) => void
     readonly stderr: (text: string) => void
     readonly cwd?: string
+    readonly skillResourceDir?: string
   }
 } {
   let outBuf = ""
@@ -50,6 +54,7 @@ function createCaptureIo(cwd?: string): {
         errBuf += text
       },
       ...(cwd !== undefined ? { cwd } : {}),
+      ...(skillResourceDir !== undefined ? { skillResourceDir } : {}),
     },
   }
 }
@@ -130,11 +135,31 @@ describe("TypeScript CLI and module runner entrypoints", () => {
       const exitCode = main(["guide", topic], cap.io)
       expect(exitCode).toBe(0)
       const entry = GUIDE_TOPICS[topic]
-      const relPath = entry ? entry[0] : ""
-      const targetPath = join(getSkillResourceDir(), ...relPath.split("/"))
-      const expectedContent = readFileSync(targetPath, "utf-8")
+      const relPaths = entry ? entry[0] : []
+      const root = getSkillResourceDir()
+      let expectedContent: string
+      if (relPaths.length === 1 && relPaths[0] !== undefined) {
+        expectedContent = readFileSync(
+          join(root, ...relPaths[0].split("/")),
+          "utf-8"
+        )
+      } else {
+        const sections = relPaths.map((relPath) =>
+          readFileSync(join(root, ...relPath.split("/")), "utf-8").trim()
+        )
+        expectedContent = `${sections.join("\n\n---\n\n")}\n`
+      }
       expect(cap.out()).toBe(expectedContent)
       expect(cap.err()).toBe("")
+      if (topic === "layout") {
+        expect(cap.out()).toContain("# Layout and Print Reference")
+        expect(cap.out()).toContain("# Styling and Formatting Reference")
+      } else if (topic === "audit") {
+        expect(cap.out()).toContain(
+          "# Inspection, Recompute, and Emission Reference"
+        )
+        expect(cap.out()).toContain("# Diagnostics and Errors Reference")
+      }
     }
   )
 
@@ -169,18 +194,67 @@ describe("TypeScript CLI and module runner entrypoints", () => {
           "utf-8"
         ).trim(),
         readFileSync(
-          join(root, "references", "layout-and-styling.md"),
+          join(root, "references", "layout-and-print.md"),
+          "utf-8"
+        ).trim(),
+        readFileSync(
+          join(root, "references", "styling-and-formatting.md"),
           "utf-8"
         ).trim(),
         readFileSync(join(root, "references", "functions.md"), "utf-8").trim(),
         readFileSync(
-          join(root, "references", "auditing-and-repair.md"),
+          join(root, "references", "inspection-and-recompute.md"),
+          "utf-8"
+        ).trim(),
+        readFileSync(
+          join(root, "references", "diagnostics-and-errors.md"),
           "utf-8"
         ).trim(),
       ]
       const expected = `${sections.join("\n\n---\n\n")}\n`
       expect(cap.out()).toBe(expected)
       expect(cap.err()).toBe("")
+    }
+  )
+
+  it.each([
+    [
+      "layout",
+      "references/layout-and-print.md",
+      "references/styling-and-formatting.md",
+    ],
+    [
+      "layout",
+      "references/styling-and-formatting.md",
+      "references/layout-and-print.md",
+    ],
+    [
+      "audit",
+      "references/inspection-and-recompute.md",
+      "references/diagnostics-and-errors.md",
+    ],
+    [
+      "audit",
+      "references/diagnostics-and-errors.md",
+      "references/inspection-and-recompute.md",
+    ],
+  ] as const)(
+    "reports missing resource cleanly for multi-file topic '%s' when %s is absent",
+    (topic, presentRel, missingRel) => {
+      const tmpDir = makeTempDir()
+      const partialRoot = join(tmpDir, `partial_${topic}`)
+      const presentPath = join(partialRoot, ...presentRel.split("/"))
+      mkdirSync(join(partialRoot, "references"), { recursive: true })
+      writeFileSync(presentPath, "# Present\n", "utf-8")
+
+      const cap = createCaptureIo(undefined, partialRoot)
+      const exitCode = main(["guide", topic], cap.io)
+      expect(exitCode).toBe(1)
+      expect(cap.out()).toBe("")
+      const missingPath = join(partialRoot, ...missingRel.split("/"))
+      expect(cap.err()).toBe(
+        `Error: Guide resource '${missingPath}' not found.\n`
+      )
     }
   )
 
@@ -217,14 +291,32 @@ describe("TypeScript CLI and module runner entrypoints", () => {
       statSync(join(skillDir, "references", "syntax-and-grid.md")).isFile()
     ).toBe(true)
     expect(
-      statSync(join(skillDir, "references", "layout-and-styling.md")).isFile()
+      statSync(join(skillDir, "references", "layout-and-print.md")).isFile()
+    ).toBe(true)
+    expect(
+      statSync(
+        join(skillDir, "references", "styling-and-formatting.md")
+      ).isFile()
     ).toBe(true)
     expect(
       statSync(join(skillDir, "references", "functions.md")).isFile()
     ).toBe(true)
     expect(
-      statSync(join(skillDir, "references", "auditing-and-repair.md")).isFile()
+      statSync(
+        join(skillDir, "references", "inspection-and-recompute.md")
+      ).isFile()
     ).toBe(true)
+    expect(
+      statSync(
+        join(skillDir, "references", "diagnostics-and-errors.md")
+      ).isFile()
+    ).toBe(true)
+    expect(
+      existsSync(join(skillDir, "references", "layout-and-styling.md"))
+    ).toBe(false)
+    expect(
+      existsSync(join(skillDir, "references", "auditing-and-repair.md"))
+    ).toBe(false)
 
     const allFiles = collectFilesRecursive(skillDir)
     const codeFiles = allFiles.filter(
@@ -397,33 +489,24 @@ describe("TypeScript CLI and module runner entrypoints", () => {
     const repoRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)))
     const srcCli = join(repoRoot, "ts", "src", "cli.ts")
     const distCli = join(repoRoot, "dist", "src", "cli.js")
-    const distLayout = join(
-      repoRoot,
-      "dist",
-      "skills",
-      "f8-modeling",
-      "references",
-      "layout-and-styling.md"
-    )
+    const distSkillRoot = join(repoRoot, "dist", "skills", "f8-modeling")
     const skillFiles = [
       ["SKILL.md"],
       ["references", "syntax-and-grid.md"],
-      ["references", "layout-and-styling.md"],
+      ["references", "layout-and-print.md"],
+      ["references", "styling-and-formatting.md"],
       ["references", "functions.md"],
-      ["references", "auditing-and-repair.md"],
+      ["references", "inspection-and-recompute.md"],
+      ["references", "diagnostics-and-errors.md"],
     ]
     const needsRebuild =
       !existsSync(distCli) ||
       statSync(distCli).mtimeMs < statSync(srcCli).mtimeMs ||
+      existsSync(join(distSkillRoot, "references", "layout-and-styling.md")) ||
+      existsSync(join(distSkillRoot, "references", "auditing-and-repair.md")) ||
       skillFiles.some((parts) => {
         const srcPath = join(repoRoot, "ts", "skills", "f8-modeling", ...parts)
-        const distPath = join(
-          repoRoot,
-          "dist",
-          "skills",
-          "f8-modeling",
-          ...parts
-        )
+        const distPath = join(distSkillRoot, ...parts)
         return (
           !existsSync(distPath) ||
           statSync(distPath).mtimeMs < statSync(srcPath).mtimeMs
@@ -455,7 +538,41 @@ describe("TypeScript CLI and module runner entrypoints", () => {
     )
     expect(layoutResult.status).toBe(0)
     expect(layoutResult.stderr).toBe("")
-    expect(layoutResult.stdout).toBe(readFileSync(distLayout, "utf-8"))
+    expect(layoutResult.stdout).toBe(
+      `${[
+        readFileSync(
+          join(distSkillRoot, "references", "layout-and-print.md"),
+          "utf-8"
+        ).trim(),
+        readFileSync(
+          join(distSkillRoot, "references", "styling-and-formatting.md"),
+          "utf-8"
+        ).trim(),
+      ].join("\n\n---\n\n")}\n`
+    )
+
+    const auditResult = spawnSync(
+      process.execPath,
+      [distCli, "guide", "audit"],
+      {
+        cwd: repoRoot,
+        encoding: "utf-8",
+      }
+    )
+    expect(auditResult.status).toBe(0)
+    expect(auditResult.stderr).toBe("")
+    expect(auditResult.stdout).toBe(
+      `${[
+        readFileSync(
+          join(distSkillRoot, "references", "inspection-and-recompute.md"),
+          "utf-8"
+        ).trim(),
+        readFileSync(
+          join(distSkillRoot, "references", "diagnostics-and-errors.md"),
+          "utf-8"
+        ).trim(),
+      ].join("\n\n---\n\n")}\n`
+    )
 
     const destFlagResult = spawnSync(
       process.execPath,
@@ -562,9 +679,11 @@ describe("TypeScript CLI and module runner entrypoints", () => {
     const expectedFiles = [
       ["SKILL.md"],
       ["references", "syntax-and-grid.md"],
-      ["references", "layout-and-styling.md"],
+      ["references", "layout-and-print.md"],
+      ["references", "styling-and-formatting.md"],
       ["references", "functions.md"],
-      ["references", "auditing-and-repair.md"],
+      ["references", "inspection-and-recompute.md"],
+      ["references", "diagnostics-and-errors.md"],
     ]
     const pkgRoot = getSkillResourceDir()
     for (const parts of expectedFiles) {
@@ -574,6 +693,12 @@ describe("TypeScript CLI and module runner entrypoints", () => {
         readFileSync(join(pkgRoot, ...parts))
       )
     }
+    expect(
+      existsSync(join(skillDir, "references", "layout-and-styling.md"))
+    ).toBe(false)
+    expect(
+      existsSync(join(skillDir, "references", "auditing-and-repair.md"))
+    ).toBe(false)
   }
 
   it("Hardening Scenario 1: theme init rejects dangling/loop symlinks without --force and replaces safely", () => {

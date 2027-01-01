@@ -19,25 +19,25 @@ from pathlib import Path
 
 from f8._core import __version__, default_theme
 
-GUIDE_TOPICS: dict[str, tuple[str, str]] = {
+GUIDE_TOPICS: dict[str, tuple[tuple[str, ...], str]] = {
     "syntax": (
-        "references/syntax-and-grid.md",
+        ("references/syntax-and-grid.md",),
         "2D coordinates, builders, vector expansion, 3-tier specificity lattice",
     ),
     "layout": (
-        "references/layout-and-styling.md",
+        ("references/layout-and-print.md", "references/styling-and-formatting.md"),
         "Bands/lanes, auto/grid modes, print setup, formats, themes, cf",
     ),
     "functions": (
-        "references/functions.md",
+        ("references/functions.md",),
         "45 built-in Excel functions, type/empty rules, omission syntax, errors",
     ),
     "audit": (
-        "references/auditing-and-repair.md",
+        ("references/inspection-and-recompute.md", "references/diagnostics-and-errors.md"),
         "CompiledModel, CheckReport, diagnostics, emission, TableAuditor, F8Error",
     ),
     "all": (
-        "",
+        (),
         "Complete concatenated guide",
     ),
 }
@@ -174,8 +174,8 @@ def _run_guide(args: argparse.Namespace) -> int:
     if args.all or args.topic == "all":
         try:
             sections = [resource_root.joinpath("SKILL.md").read_text(encoding="utf-8").strip()]
-            for rel_path, _ in GUIDE_TOPICS.values():
-                if rel_path:
+            for rel_paths, _ in GUIDE_TOPICS.values():
+                for rel_path in rel_paths:
                     sections.append(
                         resource_root.joinpath(*rel_path.split("/"))
                         .read_text(encoding="utf-8")
@@ -187,25 +187,29 @@ def _run_guide(args: argparse.Namespace) -> int:
         sys.stdout.write("\n\n---\n\n".join(sections) + "\n")
         return 0
 
-    if args.topic is None:
-        target = resource_root.joinpath("SKILL.md")
-    else:
-        rel_path, _ = GUIDE_TOPICS[args.topic]
-        target = resource_root.joinpath(*rel_path.split("/"))
+    rel_paths: tuple[str, ...] = (
+        ("SKILL.md",) if args.topic is None else GUIDE_TOPICS[args.topic][0]
+    )
+    targets = [resource_root.joinpath(*rel_path.split("/")) for rel_path in rel_paths]
 
+    contents: list[str] = []
     try:
-        content = target.read_text(encoding="utf-8") if target.is_file() else None
+        for target in targets:
+            if not target.is_file():
+                sys.stderr.write(f"Error: Guide resource '{target.name}' not found.\n")
+                return 1
+            contents.append(target.read_text(encoding="utf-8"))
     except OSError as err:
         sys.stderr.write(f"Error: {err}\n")
         return 1
 
-    if content is None:
-        sys.stderr.write(f"Error: Guide resource '{target.name}' not found.\n")
-        return 1
-
-    sys.stdout.write(content)
-    if not content.endswith("\n"):
-        sys.stdout.write("\n")
+    if len(contents) == 1:
+        content = contents[0]
+        sys.stdout.write(content)
+        if not content.endswith("\n"):
+            sys.stdout.write("\n")
+    else:
+        sys.stdout.write("\n\n---\n\n".join(part.strip() for part in contents) + "\n")
     return 0
 
 
