@@ -1,46 +1,44 @@
 # Layout and Print Reference
 
-Table visual structure, 2D `BandInput`/`LaneInput` sheet placement, `auto` vs. `grid` layout contracts, and `SheetPrintSpecInput`/`HeaderFooterInput` page setup.
-
 ## 1. Table Structure, Banners, and Spacing
 
-```ts
-table.addSectionHeader(title: string, options?: { indent?: number; note?: string }): this
-table.addRowGutter(): this
-table.addColumnGutter(): this
-```
+Entrypoints: `table.addSectionHeader(title, { indent?, note? })`, `table.addRowGutter()`, and `table.addColumnGutter()` (`f8-engine` `.d.ts`).
 
-- Section headers & gutters:
-  - `addSectionHeader`: Consumes 1 physical row at the table's start column with section-header styling, optional `indent` and `note`, and zero calculation cells.
-  - `addRowGutter` / `addColumnGutter`: Consumes 1 blank physical row or narrow column (`gutter_col_width = 2.0` default) with zero calculation cells. Row formatting continues across column gutters; row gutters stay blank (for formula slice contiguity and offset/selector skipping across gutters and section headers, see `references/syntax-and-grid.md`).
-- Title banners, subtitles & collapsing:
-  - `title`: Non-empty (non-whitespace) `title` emits a banner spanning from the table's start column to the sheet's rightmost column in the last lane of any band, or to that lane's rightmost column in non-last lanes. Subtitles, headers, section headers, body borders, and widths stay bounded to the table's own columns.
-  - `subtitle`: Single `string` or `readonly string[]` (normalized to `table.subtitles: readonly string[]`), emitting 1 row per entry beneath `title` (empty/whitespace entries throw `SpecificationError`; omit or pass `[]` when unused). Any `title` or `subtitle` inserts a 1-row blank buffer before headers/body; blank `title` with no `subtitle` omits both banner and buffer.
-  - `collapsible: true`: Groups rows below the table's first physical row in an Excel outline with summary symbols above. Valid only in single-lane bands (`band.lanes.length === 1`, single or vertically stacked tables); multi-lane bands throw `SpecificationError` at compile time.
+### Section Headers & Gutters
+
+- `addSectionHeader`: Consumes 1 physical row at the table's start column with section-header styling, optional `indent` and `note`, and zero calculation cells.
+- `addRowGutter` & `addColumnGutter`: Consume 1 blank physical row or narrow column (`gutter_col_width = 2.0` default) with zero calculation cells.
+- Gutter styling: Row formatting continues across column gutters while row gutters stay blank (see `references/syntax-and-grid.md` for slice contiguity and selector skipping).
+
+### Title Banners, Subtitles & Collapsing
+
+- `title` banner: Non-whitespace `title` spans from the table's start column to the sheet's rightmost column in the last lane, or that lane's rightmost column otherwise.
+- Table-bounded chrome: Subtitles, headers, section headers, body borders, and widths stay bounded to the table's own columns.
+- `subtitle`: String or `readonly string[]` (normalized to `table.subtitles`) emitting 1 row per entry beneath `title`; empty or whitespace entries throw `SpecificationError` (omit or `[]`).
+- Banner buffer: Any `title` or `subtitle` inserts a 1-row blank buffer before headers or body; blank `title` with no `subtitle` omits both banner and buffer.
+- `collapsible: true`: Groups rows below the table's first physical row in an Excel outline with summary symbols above.
+- `collapsible` restriction (`SpecificationError`): Valid only in single-lane bands (`band.lanes.length === 1`, single or vertically stacked tables); multi-lane bands fail at compile.
 
 ## 2. 2D Worksheet Placement (`BandInput`, `LaneInput`, `setBands`)
 
-```ts
-export type TableRef = string | Table
-export interface LaneInput { readonly tables: readonly TableRef[]; readonly tableGap?: number }
-export type LaneInputItem = LaneInput | TableRef
-export interface BandInput {
-  readonly lanes: readonly LaneInputItem[]
-  readonly gap?: number
-  readonly laneGap?: number
-  readonly pageBreakBefore?: boolean
-}
-export type BandInputItem = BandInput | TableRef
+Entrypoint: `sheet.setBands(bands)` (`BandInput`, `LaneInput`, `BandInputItem`, `LaneInputItem`, and `TableRef` in `f8-engine` `.d.ts`).
 
-sheet.setBands(bands: readonly BandInputItem[]): this
-```
+### Canvas, Shorthand & Ordering
 
-- Canvas & defaults: Row 1 and Column A are reserved blank margins; Band `0` starts at `B2`. Without `setBands`, each table gets its own 1-lane, 1-table vertical band in `addTable` order. Default spacing: `gap = 2` rows between bands, `laneGap = 1` column between lanes, `tableGap = 2` rows between tables in a lane.
-- Bare `TableRef` shorthand: Pass a `Table` or `string` ID directly in `setBands([...])` for a 1-table band or inside `lanes: [...]` for a 1-table lane (`{ lanes: [left, right] }`, `{ lanes: [{ tables: [tl, bl] }, tr] }`, `{ lanes: [card], gap: 1 }`). Multi-table vertical lanes require explicit `{ tables: [...] }` objects (nested `TableRef[]` arrays are rejected).
-- Non-overlap & ordering: Tables cannot overlap; each lane's width is the max end column across its tables, shifting subsequent lanes right automatically. Compiled outputs (`summary()`, `inspectSheet()`, `toMarkdown()`, and canonical tie-breaking in `diagnostics()` / `errors()`) follow `bands -> lanes -> tables` order.
-- Validation:
-  - Enforces exact partition of all tables on the sheet (re-validated on `toSpec()` if `addTable` follows `setBands`); `setBands([])` is valid on an empty sheet, and calling `setBands` again replaces the layout.
-  - Eager builder errors (`Error`): Empty `lanes`/`tables`, nested arrays or invalid items, negative/non-integer gaps, unused gaps (`gap` on Band `0`, `laneGap` on 1-lane band, `tableGap` on 1-table lane), foreign/duplicate/missing tables, and `pageBreakBefore: true` on Band `0`.
+- Canvas margins: Row 1 and Column A are reserved blank margins, so Band `0` starts at `B2`.
+- Default vertical bands: Without `setBands`, each table gets its own 1-lane, 1-table vertical band in `addTable` order.
+- Default spacing: `gap = 2` rows between bands, `laneGap = 1` column between lanes, and `tableGap = 2` rows between tables in a lane.
+- Bare `TableRef` shorthand: Pass a `Table` or ID directly in `setBands` for a 1-table band or inside `lanes` for a 1-table lane.
+- Multi-table lanes: Vertical multi-table lanes require explicit `{ tables: [...] }` objects because nested arrays are rejected.
+- Non-overlap: Tables cannot overlap; each lane's width is the max end column across its tables, shifting subsequent lanes right automatically.
+- Compiled order: `summary()`, `inspectSheet()`, `toMarkdown()`, and canonical tie-breaking in `diagnostics()` and `errors()` follow `bands -> lanes -> tables` order.
+
+### Band Partition & Validation
+
+- Partition contract: `setBands` enforces an exact partition of all sheet tables, re-validated on `toSpec()` if `addTable` runs later.
+- Replacing or clearing bands: `setBands([])` is valid on an empty sheet, and calling `setBands` again replaces the prior layout.
+- Eager structure errors (`Error`): Empty `lanes` or `tables`, nested arrays or invalid items, and foreign, duplicate, or missing tables.
+- Eager gap errors (`Error`): Negative or non-integer gaps, and unused gaps (`gap` on Band `0`, `laneGap` on 1-lane band, `tableGap` on 1-table lane).
 
 ```ts
 sheet.setBands([
@@ -53,54 +51,62 @@ sheet.setBands([
 
 Selected on `model.addSheet(name, { layout: "auto" | "grid", colWidth })`:
 
-- `layout: "auto"` (default):
-  - Sizes each physical column independently to the widest header or data value across all tables spanning it (clamped between theme `min_col_width` and `max_col_width`, defaults `12.0..75.0`; `group` banners excluded from single-column width). Column A and gutter/gap-only columns use `gutter_col_width` (`2.0`).
-  - Text cells wider than `max_col_width` or containing `\n`/`\r`, and multiline column headers or `group` banners (`\n`/`\r`), size to their widest line and enable text wrap; Excel auto-fits row heights.
-- `layout: "grid"` (optional `colWidth` in `1..=255`, defaults to `theme.metrics.min_col_width`):
-  - Assigns one uniform width `W` to every physical column covered by any data column, widening `W` above base `colWidth` to fit the widest measure or non-text descriptor cell (ignoring `max_col_width`; Column A and gutter/gap-only columns keep `gutter_col_width`).
-  - If base `colWidth` is outside `1..=255` (for example, omitting `colWidth` when `theme.metrics.min_col_width < 1.0`) or computed `W` exceeds `255`, compilation fails with `SpecificationError` (never clamped).
-  - Descriptor overflow spans: `descriptor` columns auto-span contiguous physical columns (`>= 1`) with zero merged cells. Anchor cells remain in the first column (preserving vertical `XLOOKUP`/`XMATCH`/`INDEX` slices and contiguous `measure` ranges), while blank runway cells carry continuous fills and horizontal summary borders (`subtotal`/`total`) and place right borders on the final column.
-  - Leading descriptor alignment: Lanes finalize left-to-right; tables sharing `(laneIndex, startCol)` with at least one leading `descriptor` before their first `measure` column align their leading descriptor block (excluding trailing `addColumnGutter()` spacers). Descriptor-only tables skip alignment; span growth shifts subsequent lanes right automatically.
-  - Hard `grid` constraints (`SpecificationError`): Text wrapping is disabled, `\n`/`\r` line breaks are forbidden in data cells, column `headers`, and `group` banners, and every non-empty `measure` column header must fit within static base `colWidth`.
-- Character width (UAX #11): Column sizing, wrapping, `grid` spans/header checks, and `toMarkdown({ detail: "layout" })` measure East Asian wide/fullwidth characters (CJK ideographs, fullwidth punctuation) as width `2` and narrow/ambiguous characters as `1`.
+### `auto` Mode (Default)
+
+- Column sizing: Sizes each physical column independently to the widest header or data value across spanning tables, clamped to `min_col_width..max_col_width` (defaults `12.0..75.0`).
+- Exclusions & gutters: `group` banners are excluded from single-column sizing; Column A and gutter-only or gap-only columns use `gutter_col_width` (`2.0`).
+- Text wrapping: Text over `max_col_width` or with `\n` or `\r`, plus multiline headers and `group` banners, wraps to its widest line while Excel auto-fits heights.
+
+### `grid` Mode
+
+- Uniform width: Assigns one width `W` to every physical column covered by any data column, starting from optional `colWidth` (defaults to `theme.metrics.min_col_width`).
+- Widening & gutters: Widens `W` above base `colWidth` to fit the widest measure or non-text descriptor (ignoring `max_col_width`); Col A and gutter/gap-only cols keep `gutter_col_width`.
+- Width bounds (`SpecificationError`, never clamped): Fails if base `colWidth` falls outside `1..=255` (such as omitting `colWidth` when `theme.metrics.min_col_width < 1.0`) or computed `W` exceeds `255`.
+- Descriptor overflow spans: `descriptor` columns auto-span `>= 1` contiguous physical columns with zero merged cells.
+- Anchor preservation: Spanned anchor cells stay in the first column so vertical `XLOOKUP`, `XMATCH`, `INDEX`, and `measure` ranges remain contiguous.
+- Spanned runway styling: Blank runway cells carry continuous fills and horizontal `subtotal` or `total` borders, placing right borders on the final spanned column.
+- Leading descriptor alignment: Lanes finalize left-to-right, aligning leading `descriptor` blocks (excluding trailing `addColumnGutter()` spacers) for tables sharing `(laneIndex, startCol)` before their first `measure` column.
+- Alignment exclusions: Descriptor-only tables skip leading-block alignment, and span growth shifts subsequent lanes right automatically.
+- Line-break ban (`SpecificationError`): Text wrap is disabled, and `\n` or `\r` is forbidden in data cells, column `headers`, and `group` banners.
+- Header width check (`SpecificationError`): Every non-empty `measure` column header must fit within static base `colWidth`.
+
+### Character Width (UAX #11)
+
+- East Asian width: Sizing, wrapping, `grid` checks, and `toMarkdown("layout")` count East Asian wide/fullwidth chars (CJK, fullwidth punctuation) as `2` and narrow/ambiguous chars as `1`.
 
 ## 4. Print Setup and Page Breaks (`SheetPrintSpecInput`, `HeaderFooterInput`)
 
-```ts
-export interface HeaderFooterInput {
-  readonly left?: string
-  readonly center?: string
-  readonly right?: string
-}
-export interface SheetPrintSpecInput {
-  readonly paperSize: PaperSize // "a4" | "letter"
-  readonly orientation?: PageOrientation // "landscape" (default) | "portrait"
-  readonly fit?: PrintFitMode // "fit_width" (default) | "fit_page"
-  readonly centerHorizontally?: boolean // default true
-  readonly header?: HeaderFooterInput
-  readonly footer?: HeaderFooterInput
-}
-export interface SheetPrintOverrideInput {
-  readonly paperSize?: PaperSize
-  readonly orientation?: PageOrientation
-  readonly fit?: PrintFitMode
-  readonly centerHorizontally?: boolean
-  readonly header?: HeaderFooterInput | "none"
-  readonly footer?: HeaderFooterInput | "none"
-}
-```
+Entrypoints: `SheetPrintSpecInput`, `SheetPrintOverrideInput`, and `HeaderFooterInput` via `new Model({ print })` or `addSheet(name, { print })` (`f8-engine` `.d.ts`).
 
-- Opt-in page setup: Omit `print` to leave Excel page setup untouched. When enabled, sets `normal` view, hides print gridlines, applies fixed print margins, and auto-trims `Print_Area` to exclude the blank Col A / Row 1 margin (`B2:<last_col><last_row>`; omitted on empty sheets). Preserved identically under `valuesOnly: true`.
-- Required & default fields: `paperSize` (`"a4" | "letter"`) is required on the resolved sheet config (no regional default). Defaults: `orientation: "landscape"`, `fit: "fit_width"` (`1 x auto`; `"fit_page"` is `1 x 1`), `centerHorizontally: true`.
-- Headers & footers:
-  - `HeaderFooterInput` requires at least one of `left`, `center`, `right`. Placeholders: `{page}`, `{pages}`, `{sheet}`, `{model}`, `{date}`, plus `{{`/`}}` for literal braces (`&` is auto-escaped).
-  - Excel Online caveat: `{date}` emits Excel `&D`; Desktop Excel evaluates it, whereas Excel Online PDF export omits `&D`; inline a static date string if targeting Excel Online.
-  - Validation (`SpecificationError`): Rejects unknown/unmatched `{...}`, control chars (including inside `{model}`), post-expansion empty/whitespace zones, the 8 case-sensitive `rust_xlsxwriter` macro tokens (`&[Page]`, `&[Pages]`, `&[Date]`, `&[Time]`, `&[Tab]`, `&[File]`, `&[Path]`, `&[Picture]`), `theme.typography.font_family` containing `"`, `,`, or `&` (stricter than general theme validation), and compiled header or footer strings exceeding `255` UTF-16 code units (including per-zone `&L`/`&C`/`&R` and `&8&KRRGGBB&"<font>,Regular"` prefixes).
-- Workbook-to-sheet cascade:
-  - `new Model({ print })` accepts `SheetPrintSpecInput` to set defaults (requires `paperSize`; rejects `"none"` on `header`/`footer`).
-  - On `model.addSheet(name, { print })` / `new Sheet(name, { model, print })`, omitted/`undefined` inherits `model.print`, `"none"` disables printing on that sheet, and a `SheetPrintOverrideInput` shallow-merges fields (detached `Sheet` instances without `model` have no inherited base print config).
-  - Overriding `header`/`footer` replaces that section wholesale; `header: "none"` / `footer: "none"` clears an inherited section. Unknown keys throw `Error` in builders and `SpecificationError` in raw `compile()`.
-- Page breaks: `{ lanes: [...], pageBreakBefore: true }` inserts a manual horizontal page break before Band `b > 0` (capped at `1,023` breaks per worksheet, else `SpecificationError`). Valid only when sheet `print` is enabled with `fit: "fit_width"` (rejected on Band `0`, without `print`, or with `fit: "fit_page"`). On vertically stacked sheets, switch to `setBands` with bare `TableRef` + `{ lanes: [tbl], pageBreakBefore: true }`:
+### Defaults & Page Area
+
+- Opt-in setup: Omit `print` to leave Excel page setup untouched; print configuration is preserved identically under `valuesOnly: true`.
+- Active setup: Sets `normal` view, hides print gridlines, applies fixed margins, and trims `Print_Area` to `B2:<last_col><last_row>` (omitted on empty sheets).
+- Required `paperSize`: Resolved sheet print config requires `paperSize` (`"a4" | "letter"`) with no regional default.
+- Print defaults: `orientation: "landscape"`, `fit: "fit_width"` (`1 x auto`; `"fit_page"` is `1 x 1`), and `centerHorizontally: true`.
+
+### Headers & Footers
+
+- Zones & escaping: `HeaderFooterInput` requires at least one of `left`, `center`, or `right`; `&` is auto-escaped.
+- Placeholders: Supports `{page}`, `{pages}`, `{sheet}`, `{model}`, `{date}`, plus `{{` and `}}` for literal braces.
+- Excel Online caveat: `{date}` emits Excel `&D`, which Desktop Excel evaluates but Excel Online PDF export omits; inline a static date when targeting Excel Online.
+- Token validation (`SpecificationError`): Rejects unknown or unmatched `{...}`, control chars (including inside `{model}`), post-expansion empty or whitespace zones, and `theme.typography.font_family` containing `"`, `,`, or `&`.
+- Forbidden macros (`SpecificationError`): Rejects the 8 case-sensitive `rust_xlsxwriter` tokens `&[Page]`, `&[Pages]`, `&[Date]`, `&[Time]`, `&[Tab]`, `&[File]`, `&[Path]`, and `&[Picture]`.
+- Length cap (`SpecificationError`): Compiled header or footer strings cannot exceed `255` UTF-16 code units, including per-zone `&L`, `&C`, `&R`, and `&8&KRRGGBB&"<font>,Regular"` prefixes.
+
+### Workbook-to-Sheet Cascade
+
+- Workbook defaults: `new Model({ print })` accepts `SheetPrintSpecInput` (requires `paperSize` and rejects `"none"` on `header` or `footer`).
+- Sheet overrides: On `addSheet(name, { print })` or `new Sheet(name, { model, print })`, omitted/`undefined` inherits `model.print`, `"none"` disables printing, and an override shallow-merges fields.
+- Detached sheets: Standalone `new Sheet(name, { print })` instances without `model` have no inherited base print config.
+- Section clearing: Overriding `header` or `footer` replaces that section wholesale; `"none"` clears an inherited section.
+- Unknown print keys: Throw `Error` in builders and `SpecificationError` in raw `compile()`.
+
+### Page Breaks
+
+- Band breaks: `{ lanes: [...], pageBreakBefore: true }` inserts a horizontal page break before Band `b > 0`, capped at `1,023` breaks per sheet (`SpecificationError`).
+- Eligibility: Requires sheet `print` with `fit: "fit_width"`; Band `0` throws `Error` eagerly in `setBands`, while missing `print` or `fit: "fit_page"` throws `SpecificationError` at compile.
+- Vertical sheets: Switch to `setBands` with bare `TableRef` plus `{ lanes: [tbl], pageBreakBefore: true }`:
 
 ```ts
 sheet.setBands([
