@@ -2,13 +2,12 @@ pub mod error;
 pub mod model;
 
 use f8_core::compiler::Compiler;
-use f8_core::compiler::compiled::{ActionSyntax, CheckReport};
 use f8_core::compiler::error::CompilerError;
-use f8_core::model::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION};
+use f8_core::model::format::{CurrencyCode, FormatPreset};
 use f8_core::model::manifest::ProjectManifest;
 use f8_core::model::table::TableSpec;
 use f8_core::model::theme::{FormatDefaults, Theme};
-use f8_core::value::{CellValue, format_cell_value_with_unit};
+use f8_core::value::{CellValue, format_cell_value_validated};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
@@ -73,48 +72,22 @@ struct FormatCellValueRequest {
 pub(crate) fn format_cell_value_from_json(request_json: &str) -> Result<String, WasmErrorPayload> {
     let req: FormatCellValueRequest =
         serde_json::from_str(request_json).map_err(|e| deserialize_error_diagnostic(&e))?;
-    if let Some(decimals) = req.decimals
-        && decimals > MAX_DECIMAL_PRECISION
-    {
-        let msg = format!(
-            "Decimal precision ({decimals}) exceeds maximum supported precision ({MAX_DECIMAL_PRECISION})"
-        );
-        return Err(WasmErrorPayload::SpecificationError {
-            message: msg.clone(),
-            table: None,
-            reason: msg,
-        });
-    }
-    if let Some(ref defaults) = req.format_defaults {
-        defaults
-            .validate()
-            .map_err(|e| CompilerError::Model(e).diagnostic())?;
-    }
     let cell_val = req.value.unwrap_or(CellValue::Empty);
-    let effective_decimals = req.decimals.or_else(|| {
-        req.format
-            .and_then(|f| req.format_defaults.as_ref()?.default_decimals(f))
-    });
-    Ok(format_cell_value_with_unit(
+    format_cell_value_validated(
         &cell_val,
         req.format,
-        effective_decimals,
+        req.decimals,
         req.currency,
         Some(&req.unit),
-    ))
+        req.format_defaults.as_ref(),
+    )
+    .map_err(|e| CompilerError::Model(e).diagnostic())
 }
 
 /// Formats a JSON-encoded `CellValue` using core typed accounting formatting and an optional unit suffix.
 #[wasm_bindgen(js_name = "formatCellValue")]
 pub fn format_cell_value(request_json: &str) -> Result<String, JsValue> {
     format_cell_value_from_json(request_json).map_err(|diag| diagnostic_to_js_value(&diag))
-}
-
-/// Renders a JSON-encoded `CheckReport` to Markdown using TypeScript drill-down syntax.
-#[wasm_bindgen(js_name = "renderCheckReportMarkdown")]
-pub fn render_check_report_markdown(report_json: &str) -> Result<String, JsValue> {
-    let report: CheckReport = from_json(report_json)?;
-    Ok(report.to_markdown(ActionSyntax::TypeScript))
 }
 
 #[cfg(test)]

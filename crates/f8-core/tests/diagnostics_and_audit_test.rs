@@ -4664,3 +4664,978 @@ fn test_formula_hardcoded_literal_scenario_6_check_grouping_summary_and_recomput
         compiled.diagnostics(&DiagnosticFilter::default()).unwrap()
     );
 }
+
+#[test]
+fn test_multiline_headers_and_cr_cells_layout_metrics_and_header_clip() {
+    // 1. Multiline group banner whose full string would overflow 2 columns (33 chars > 24.0),
+    //    but whose widest line fits ("Historical Period" = 17 + 1 = 18.0 <= 24.0), avoids false HEADER_CLIP.
+    let mut grp_tbl = TableSpec::new("WrappedBanner", "Wrapped Banner");
+    grp_tbl.columns = vec![
+        ColumnSpec::new("c1")
+            .with_group("Historical Period\nActual Results")
+            .with_header("2023A"),
+        ColumnSpec::new("c2")
+            .with_group("Historical Period\nActual Results")
+            .with_header("2024A"),
+    ];
+    grp_tbl.rows = vec![
+        RowSpec::new("r1")
+            .with_cell("c1", 10.0)
+            .with_cell("c2", 20.0),
+    ];
+
+    let grp_manifest = simple_manifest("BannerNoFalseClip", "Main", &["WrappedBanner"]);
+    let grp_compiled = Compiler::compile(&grp_manifest, &[grp_tbl]).unwrap();
+    let clip_diags = grp_compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::HeaderClip]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        clip_diags.is_empty(),
+        "wrapped multiline group banner fitting per-line width must not emit HEADER_CLIP: {clip_diags:?}"
+    );
+
+    // 2. Multiline column headers and group banners scale estimated print height in layout_metrics.rs
+    //    even when the table has ZERO wrapped body cells (table_has_wraps == false).
+    //    Construct a portrait FitPage sheet with enough rows that single-line headers have higher v_pct
+    //    than identical tables whose column headers and group banner span multiple lines.
+    let build_print_model = |group_label: &str, col_header: &str, body_text: &str| {
+        let mut tbl = TableSpec::new("HeightTbl", "Height Table");
+        tbl.columns = vec![
+            ColumnSpec::descriptor("item", "Line Item"),
+            ColumnSpec::new("c1")
+                .with_group(group_label)
+                .with_header(col_header),
+            ColumnSpec::new("c2")
+                .with_group(group_label)
+                .with_header("2025E"),
+        ];
+        for i in 1..=45 {
+            tbl.rows.push(
+                RowSpec::new(format!("r{i}"))
+                    .with_cell("item", body_text)
+                    .with_cell("c1", i as f64)
+                    .with_cell("c2", (i * 2) as f64),
+            );
+        }
+
+        let manifest = ProjectManifest {
+            model_name: "MultilinePrintHeight".to_string(),
+            theme: ThemeSpec::default(),
+            sheets: vec![SheetSpec {
+                name: "PrintSheet".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: Some(SheetPrintSpec {
+                    paper_size: PaperSize::Letter,
+                    orientation: PageOrientation::Portrait,
+                    fit: PrintFitMode::FitPage,
+                    center_horizontally: true,
+                    header: None,
+                    footer: None,
+                }),
+                bands: vec![BandSpec::single("HeightTbl")],
+            }],
+        };
+
+        Compiler::compile(&manifest, &[tbl]).unwrap()
+    };
+
+    let extract_v_pct = |compiled: &f8_core::compiler::CompiledModel| -> u32 {
+        let md = compiled
+            .to_markdown(&ModelMarkdownOptions {
+                detail: ModelMarkdownDetail::Layout,
+                ..Default::default()
+            })
+            .unwrap();
+        // Layout markdown prints `v:~<N>%` for FitPage sheets
+        let marker = "v:~";
+        let start = md
+            .find(marker)
+            .unwrap_or_else(|| panic!("expected '{marker}' in layout markdown:\n{md}"))
+            + marker.len();
+        let end = md[start..].find('%').unwrap() + start;
+        md[start..end].parse::<u32>().unwrap()
+    };
+
+    let single_hdr_model = build_print_model("Historical", "Revenue", "Plain");
+    assert!(
+        single_hdr_model
+            .layout_map
+            .cells
+            .values()
+            .all(|c| !c.wrap_text),
+        "baseline model must have zero wrapped body cells"
+    );
+    let single_v_pct = extract_v_pct(&single_hdr_model);
+
+    // 10-line column header + 10-line group banner with ZERO wrapped body cells noticeably lowers v_pct
+    let multi_hdr_model = build_print_model(
+        "H1\nH2\nH3\nH4\nH5\nH6\nH7\nH8\nH9\nH10",
+        "L1\r\nL2\r\nL3\r\nL4\r\nL5\r\nL6\r\nL7\r\nL8\r\nL9\r\nL10",
+        "Plain",
+    );
+    assert!(
+        multi_hdr_model
+            .layout_map
+            .cells
+            .values()
+            .all(|c| !c.wrap_text),
+        "multiline-header model must still have zero wrapped body cells (table_has_wraps == false)"
+    );
+    let multi_v_pct = extract_v_pct(&multi_hdr_model);
+    assert!(
+        multi_v_pct < single_v_pct,
+        "multiline header rows must increase estimated height and lower v_pct (single={single_v_pct}%, multi={multi_v_pct}%)"
+    );
+
+    // 3. Standalone \r body cells scale estimated print height identically to \n body cells
+    let cr_body_model = build_print_model("Historical", "Revenue", "Alpha\rBeta");
+    let lf_body_model = build_print_model("Historical", "Revenue", "Alpha\nBeta");
+    let cr_v_pct = extract_v_pct(&cr_body_model);
+    let lf_v_pct = extract_v_pct(&lf_body_model);
+    assert_eq!(
+        cr_v_pct, lf_v_pct,
+        "standalone \\r body cells must estimate identical print height to \\n (cr={cr_v_pct}%, lf={lf_v_pct}%)"
+    );
+    assert!(
+        cr_v_pct < single_v_pct,
+        "standalone \\r 2-line body cells must scale print height vs single-line (cr={cr_v_pct}%, single={single_v_pct}%)"
+    );
+}
+
+#[test]
+fn test_custom_registry_error_attribution_na_escalation_custom_count_and_strict_emission() {
+    use f8_core::functions::VariadicRule;
+
+    #[derive(Debug)]
+    struct MyIsPos;
+    static MY_IS_POS_PARAMS: [ParameterDef; 1] = [ParameterDef::required(
+        "x",
+        "Number",
+        ParamKind::Scalar,
+        ParamType::Number,
+    )];
+    impl ExcelFunction for MyIsPos {
+        fn name(&self) -> &'static str {
+            "MY_IS_POS"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Logical
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            &MY_IS_POS_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            Some(ValueType::Boolean)
+        }
+        fn evaluate(
+            &self,
+            args: &[FunctionArg<'_>],
+            ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            let val = args[0].eval_scalar(self.name(), "x", 1, ctx)?;
+            match val.strict_number() {
+                Ok(n) => Ok(CellValue::Boolean(n > 0.0)),
+                Err(e) => Ok(CellValue::Error(e)),
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct CustomErr;
+    static EMPTY_PARAMS: [ParameterDef; 0] = [];
+    impl ExcelFunction for CustomErr {
+        fn name(&self) -> &'static str {
+            "CUSTOM_ERR"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Math
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            &EMPTY_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            Some(ValueType::Number)
+        }
+        fn evaluate(
+            &self,
+            _args: &[FunctionArg<'_>],
+            _ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            Ok(CellValue::Error(ExcelError::Div0))
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailNum;
+    impl ExcelFunction for FailNum {
+        fn name(&self) -> &'static str {
+            "FAIL_NUM"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Math
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            &EMPTY_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            Some(ValueType::Number)
+        }
+        fn evaluate(
+            &self,
+            _args: &[FunctionArg<'_>],
+            _ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            Ok(CellValue::Error(ExcelError::Num))
+        }
+    }
+
+    #[derive(Debug)]
+    struct ZeroCount;
+    static ZERO_COUNT_PARAMS: [ParameterDef; 1] = [ParameterDef::required(
+        "value",
+        "Value or range",
+        ParamKind::ScalarOrRange,
+        ParamType::Any,
+    )];
+    impl ExcelFunction for ZeroCount {
+        fn name(&self) -> &'static str {
+            "COUNT"
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Math
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            &ZERO_COUNT_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            Some(ValueType::Number)
+        }
+        fn variadic_rule(&self) -> VariadicRule {
+            VariadicRule::Single
+        }
+        fn evaluate(
+            &self,
+            _args: &[FunctionArg<'_>],
+            _ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            Ok(CellValue::Number(0.0))
+        }
+    }
+
+    let mut reg = FunctionRegistry::standard();
+    reg.register(Arc::new(MyIsPos));
+    reg.register(Arc::new(CustomErr));
+    reg.register(Arc::new(FailNum));
+
+    let mut tbl = TableSpec::new("T", "Custom Diagnostics");
+    tbl.columns = vec![ColumnSpec::new("c1").with_header("C1")];
+    tbl.rows = vec![
+        RowSpec::new("driver").with_cell("c1", 1.0),
+        RowSpec::new("na_src").with_cell("c1", CellInput::formula("NA()")),
+        RowSpec::new("via_custom_if").with_cell(
+            "c1",
+            CellInput::formula(r#"IF(MY_IS_POS(1), T["na_src", "c1"], 0)"#),
+        ),
+        RowSpec::new("div0_src").with_cell("c1", CellInput::formula("1 / 0")),
+        RowSpec::new("via_custom_iferror").with_cell(
+            "c1",
+            CellInput::formula(r#"IFERROR(CUSTOM_ERR(), T["div0_src", "c1"])"#),
+        ),
+        RowSpec::new("na_unprop").with_cell("c1", CellInput::formula("NA()")),
+        RowSpec::new("fail_plus_na").with_cell(
+            "c1",
+            CellInput::formula(r#"FAIL_NUM() + T["na_unprop", "c1"]"#),
+        ),
+        RowSpec::new("custom_if_na_guard")
+            .with_cell("c1", CellInput::formula("IF(MY_IS_POS(1), NA(), 0)")),
+    ];
+
+    let manifest = simple_manifest("CustomDiagModel", "Main", &["T"]);
+    let compiled = Arc::new(Compiler::compile_with_registry(&manifest, &[tbl], &reg).unwrap());
+
+    let mut ov = IndexMap::new();
+    ov.insert(CellId::new("T", "driver", "c1"), ValueLiteral::Number(2.0));
+    let recomputed = compiled.recompute(&ov).unwrap();
+
+    let na_src = CellId::new("T", "na_src", "c1");
+    let div0_src = CellId::new("T", "div0_src", "c1");
+    let fail_plus_na = CellId::new("T", "fail_plus_na", "c1");
+
+    let assert_errored_diags = |diags: &[f8_core::compiler::compiled::Diagnostic],
+                                errors: &[f8_core::compiler::compiled::CellError],
+                                check: &f8_core::compiler::compiled::CheckReport,
+                                has_err: bool| {
+        assert!(has_err);
+        let by_row: BTreeMap<String, _> = diags
+            .iter()
+            .map(|d| (d.coordinate.as_ref().unwrap().row.as_str().to_string(), d))
+            .collect();
+
+        // via_custom_if -> Propagated [na_src]
+        let via_if = by_row["via_custom_if"];
+        assert_eq!(via_if.severity, DiagnosticSeverity::Error);
+        assert_eq!(via_if.origin, Some(RuntimeErrorOrigin::Propagated));
+        assert_eq!(via_if.root_causes, vec![na_src.clone()]);
+
+        // na_src escalated to Error with is_explicit_na == Some(true)
+        let d_na_src = by_row["na_src"];
+        assert_eq!(d_na_src.severity, DiagnosticSeverity::Error);
+        assert_eq!(d_na_src.origin, Some(RuntimeErrorOrigin::Root));
+        assert_eq!(d_na_src.is_explicit_na, Some(true));
+
+        // via_custom_iferror -> Propagated [div0_src]
+        let via_iferr = by_row["via_custom_iferror"];
+        assert_eq!(via_iferr.severity, DiagnosticSeverity::Error);
+        assert_eq!(via_iferr.origin, Some(RuntimeErrorOrigin::Propagated));
+        assert_eq!(via_iferr.root_causes, vec![div0_src.clone()]);
+
+        // fail_plus_na -> Root (#NUM!, root_causes == [])
+        let d_fail = by_row["fail_plus_na"];
+        assert_eq!(d_fail.severity, DiagnosticSeverity::Error);
+        assert_eq!(d_fail.origin, Some(RuntimeErrorOrigin::Root));
+        assert_eq!(d_fail.excel_error, Some(ExcelError::Num));
+        assert!(d_fail.root_causes.is_empty());
+
+        // na_unprop and custom_if_na_guard stay Warning with is_explicit_na == Some(true)
+        for row in ["na_unprop", "custom_if_na_guard"] {
+            let d = by_row[row];
+            assert_eq!(d.severity, DiagnosticSeverity::Warning, "row {row}");
+            assert_eq!(d.origin, Some(RuntimeErrorOrigin::Root), "row {row}");
+            assert_eq!(d.is_explicit_na, Some(true), "row {row}");
+        }
+
+        // errors() parity
+        let err_by_row: BTreeMap<String, _> = errors
+            .iter()
+            .map(|e| (e.coordinate.row.as_str().to_string(), e))
+            .collect();
+        assert_eq!(
+            err_by_row["via_custom_if"].origin,
+            RuntimeErrorOrigin::Propagated
+        );
+        assert_eq!(
+            err_by_row["via_custom_if"].root_causes,
+            vec![na_src.clone()]
+        );
+        assert_eq!(
+            err_by_row["via_custom_iferror"].origin,
+            RuntimeErrorOrigin::Propagated
+        );
+        assert_eq!(
+            err_by_row["via_custom_iferror"].root_causes,
+            vec![div0_src.clone()]
+        );
+        assert_eq!(err_by_row["fail_plus_na"].origin, RuntimeErrorOrigin::Root);
+        assert!(err_by_row["fail_plus_na"].root_causes.is_empty());
+
+        // check() counts: 5 Error (3 roots: na_src, div0_src, fail_plus_na; 2 propagated), 2 Warning (na_unprop, custom_if_na_guard)
+        assert_eq!(check.status, CheckStatus::Errors);
+        assert_eq!(check.error_count, 5);
+        assert_eq!(check.root_error_count, 3);
+        assert_eq!(check.warning_count, 2);
+    };
+
+    let rt_filter = DiagnosticFilter {
+        codes: Some(vec![DiagnosticCode::RuntimeError]),
+        ..Default::default()
+    };
+    assert_errored_diags(
+        &compiled.diagnostics(&rt_filter).unwrap(),
+        &compiled.errors(),
+        &compiled.check(&CheckOptions::default()).unwrap(),
+        compiled.has_errors(),
+    );
+    assert_errored_diags(
+        &recomputed.diagnostics(&rt_filter).unwrap(),
+        &recomputed.errors(),
+        &recomputed.check(&CheckOptions::default()).unwrap(),
+        recomputed.has_errors(),
+    );
+
+    let summary = compiled.summary();
+    assert_eq!(summary.error_count, 5);
+    assert_eq!(summary.root_error_count, 3);
+    assert_eq!(summary.warning_count, 2);
+
+    // Strict emission on errored model reports exact root count and sample roots
+    let strict_err = compiled
+        .emit_workbook(&EmissionOptions::new().with_strict(true))
+        .expect_err("strict emission must fail on errored model");
+    assert!(matches!(
+        strict_err,
+        CompilerError::Emission(EmissionError::StrictCheckFailed {
+            error_count: 5,
+            root_error_count: 3,
+            ref sample_roots,
+        }) if *sample_roots == vec![na_src.clone(), div0_src.clone(), fail_plus_na.clone()]
+    ));
+
+    // Clean model with only unpropagated custom_if_na_guard: has_errors() == false and strict emission succeeds
+    let mut guard_tbl = TableSpec::new("T", "Custom Guard Only");
+    guard_tbl.columns = vec![ColumnSpec::new("c1").with_header("C1")];
+    guard_tbl.rows = vec![
+        RowSpec::new("driver").with_cell("c1", 1.0),
+        RowSpec::new("custom_if_na_guard")
+            .with_cell("c1", CellInput::formula("IF(MY_IS_POS(1), NA(), 0)")),
+    ];
+    let guard_compiled =
+        Arc::new(Compiler::compile_with_registry(&manifest, &[guard_tbl], &reg).unwrap());
+    let guard_recomputed = guard_compiled.recompute(&ov).unwrap();
+
+    assert!(!guard_compiled.has_errors());
+    assert!(!guard_recomputed.has_errors());
+    assert_eq!(guard_compiled.summary().error_count, 0);
+    assert_eq!(guard_compiled.summary().warning_count, 1);
+    assert_eq!(
+        guard_compiled
+            .check(&CheckOptions::default())
+            .unwrap()
+            .status,
+        CheckStatus::Warnings
+    );
+    assert_eq!(
+        guard_recomputed
+            .check(&CheckOptions::default())
+            .unwrap()
+            .status,
+        CheckStatus::Warnings
+    );
+    assert!(
+        guard_compiled
+            .emit_workbook(&EmissionOptions::new().with_strict(true))
+            .is_ok()
+    );
+
+    // Separate model overriding "COUNT" to return 0.0 on a numeric range where standard COUNT returns 1.0
+    let mut count_reg = FunctionRegistry::standard();
+    count_reg.register(Arc::new(ZeroCount));
+
+    let mut count_tbl = TableSpec::new("T", "Custom Count");
+    count_tbl.columns = vec![ColumnSpec::new("c1").with_header("C1")];
+    count_tbl.rows = vec![
+        RowSpec::new("driver").with_cell("c1", 1.0),
+        RowSpec::new("num_cell").with_cell("c1", 10.0),
+        RowSpec::new("div0_src").with_cell("c1", CellInput::formula("1 / 0")),
+        RowSpec::new("via_custom_count").with_cell(
+            "c1",
+            CellInput::formula(r#"IF(COUNT(T["num_cell", "c1"]) = 0, T["div0_src", "c1"], 1)"#),
+        ),
+    ];
+    let count_compiled =
+        Arc::new(Compiler::compile_with_registry(&manifest, &[count_tbl], &count_reg).unwrap());
+    let count_recomputed = count_compiled.recompute(&ov).unwrap();
+
+    for (label, diags, errors, check, has_err) in [
+        (
+            "compiled",
+            count_compiled.diagnostics(&rt_filter).unwrap(),
+            count_compiled.errors(),
+            count_compiled.check(&CheckOptions::default()).unwrap(),
+            count_compiled.has_errors(),
+        ),
+        (
+            "recomputed",
+            count_recomputed.diagnostics(&rt_filter).unwrap(),
+            count_recomputed.errors(),
+            count_recomputed.check(&CheckOptions::default()).unwrap(),
+            count_recomputed.has_errors(),
+        ),
+    ] {
+        assert!(has_err, "{label}");
+        let d_via = diags
+            .iter()
+            .find(|d| d.coordinate.as_ref().unwrap().row.as_str() == "via_custom_count")
+            .unwrap();
+        assert_eq!(
+            d_via.origin,
+            Some(RuntimeErrorOrigin::Propagated),
+            "{label}"
+        );
+        assert_eq!(d_via.root_causes, vec![div0_src.clone()], "{label}");
+        let e_via = errors
+            .iter()
+            .find(|e| e.coordinate.row.as_str() == "via_custom_count")
+            .unwrap();
+        assert_eq!(e_via.origin, RuntimeErrorOrigin::Propagated, "{label}");
+        assert_eq!(e_via.root_causes, vec![div0_src.clone()], "{label}");
+        assert_eq!(check.error_count, 2, "{label}");
+        assert_eq!(check.root_error_count, 1, "{label}");
+    }
+    let count_summary = count_compiled.summary();
+    assert_eq!(count_summary.error_count, 2);
+    assert_eq!(count_summary.root_error_count, 1);
+    assert_eq!(count_summary.warning_count, 0);
+
+    let count_strict_err = count_compiled
+        .emit_workbook(&EmissionOptions::new().with_strict(true))
+        .expect_err("strict emission must fail on custom COUNT error model");
+    assert!(matches!(
+        count_strict_err,
+        CompilerError::Emission(EmissionError::StrictCheckFailed {
+            error_count: 2,
+            root_error_count: 1,
+            ref sample_roots,
+        }) if *sample_roots == vec![div0_src.clone()]
+    ));
+}
+
+#[test]
+fn test_unknown_outcome_short_circuit_iferror_tail_vs_nested_count_fallback_and_error_match_guard()
+{
+    #[derive(Debug)]
+    struct ConstValFn {
+        name: &'static str,
+        val: CellValue,
+    }
+    static NO_PARAMS: [ParameterDef; 0] = [];
+    impl ExcelFunction for ConstValFn {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn category(&self) -> FunctionCategory {
+            FunctionCategory::Math
+        }
+        fn parameters(&self) -> &'static [ParameterDef] {
+            &NO_PARAMS
+        }
+        fn return_type(&self) -> Option<ValueType> {
+            Some(ValueType::Number)
+        }
+        fn evaluate(
+            &self,
+            _args: &[FunctionArg<'_>],
+            _ctx: &dyn EvalContext,
+        ) -> Result<CellValue, FunctionError> {
+            Ok(self.val.clone())
+        }
+    }
+
+    let mut base_reg = FunctionRegistry::standard();
+    base_reg.register(Arc::new(ConstValFn {
+        name: "FAIL_NUM",
+        val: CellValue::Error(ExcelError::Num),
+    }));
+    base_reg.register(Arc::new(ConstValFn {
+        name: "CUSTOM_ERR",
+        val: CellValue::Error(ExcelError::Div0),
+    }));
+    base_reg.register(Arc::new(ConstValFn {
+        name: "CUSTOM_OK",
+        val: CellValue::Number(42.0),
+    }));
+    base_reg.register(Arc::new(ConstValFn {
+        name: "SWITCHABLE",
+        val: CellValue::Error(ExcelError::Num),
+    }));
+
+    let mut tbl = TableSpec::new("T", "Unknown Soundness");
+    tbl.columns = vec![ColumnSpec::new("c1").with_header("C1")];
+    tbl.rows = vec![
+        RowSpec::new("driver").with_cell("c1", 1.0),
+        RowSpec::new("lookup_key").with_cell("c1", 1.0),
+        RowSpec::new("na_guard").with_cell("c1", CellInput::formula("NA()")),
+        RowSpec::new("div0_src").with_cell("c1", CellInput::formula("1 / 0")),
+        RowSpec::new("bin_arith")
+            .with_cell("c1", CellInput::formula(r#"FAIL_NUM() + T["na_guard", "c1"]"#)),
+        RowSpec::new("bin_cmp")
+            .with_cell("c1", CellInput::formula(r#"FAIL_NUM() = T["na_guard", "c1"]"#)),
+        RowSpec::new("eager_sum")
+            .with_cell("c1", CellInput::formula(r#"SUM(FAIL_NUM(), T["na_guard", "c1"])"#)),
+        RowSpec::new("tail_iferror")
+            .with_cell("c1", CellInput::formula(r#"IFERROR(CUSTOM_ERR(), T["div0_src", "c1"])"#)),
+        RowSpec::new("tail_iferror_in_if").with_cell(
+            "c1",
+            CellInput::formula(r#"IF(TRUE, IFERROR(CUSTOM_ERR(), T["div0_src", "c1"]), 0)"#),
+        ),
+        RowSpec::new("tail_iferror_in_choose").with_cell(
+            "c1",
+            CellInput::formula(r#"CHOOSE(1, IFERROR(CUSTOM_ERR(), T["div0_src", "c1"]))"#),
+        ),
+        RowSpec::new("tail_iferror_in_xlookup").with_cell(
+            "c1",
+            CellInput::formula(
+                r#"XLOOKUP(999, T["lookup_key".."lookup_key", "c1"], T["lookup_key".."lookup_key", "c1"], IFERROR(CUSTOM_ERR(), T["div0_src", "c1"]))"#,
+            ),
+        ),
+        RowSpec::new("nested_iferror").with_cell(
+            "c1",
+            CellInput::formula(r#"IFERROR(CUSTOM_OK(), T["na_guard", "c1"]) + NA()"#),
+        ),
+        RowSpec::new("switch_expr")
+            .with_cell("c1", CellInput::formula(r#"SWITCHABLE() + T["na_guard", "c1"]"#)),
+    ];
+
+    let manifest = simple_manifest("UnknownSoundness", "Main", &["T"]);
+    let compiled = Arc::new(Compiler::compile_with_registry(&manifest, &[tbl], &base_reg).unwrap());
+
+    let mut ov_driver = IndexMap::new();
+    ov_driver.insert(CellId::new("T", "driver", "c1"), ValueLiteral::Number(99.0));
+
+    // 1. Recompute with standard_ref() so custom functions are absent from active tracing registry
+    let r_std = compiled
+        .recompute_with_registry(&ov_driver, FunctionRegistry::standard_ref())
+        .unwrap();
+
+    let rt_filter = DiagnosticFilter {
+        codes: Some(vec![DiagnosticCode::RuntimeError]),
+        ..Default::default()
+    };
+    let std_diags = r_std.diagnostics(&rt_filter).unwrap();
+    let std_by_row: BTreeMap<String, _> = std_diags
+        .iter()
+        .map(|d| (d.coordinate.as_ref().unwrap().row.as_str().to_string(), d))
+        .collect();
+    let std_errors = r_std.errors();
+    let std_err_by_row: BTreeMap<String, _> = std_errors
+        .iter()
+        .map(|e| (e.coordinate.row.as_str().to_string(), e))
+        .collect();
+
+    for row in [
+        "bin_arith",
+        "bin_cmp",
+        "eager_sum",
+        "nested_iferror",
+        "switch_expr",
+    ] {
+        let d = std_by_row[row];
+        assert_eq!(d.origin, Some(RuntimeErrorOrigin::Root), "diag row {row}");
+        assert!(d.root_causes.is_empty(), "diag row {row} root_causes");
+        let e = std_err_by_row[row];
+        assert_eq!(e.origin, RuntimeErrorOrigin::Root, "err row {row}");
+        assert!(e.root_causes.is_empty(), "err row {row} root_causes");
+    }
+
+    let d_na_guard = std_by_row["na_guard"];
+    assert_eq!(d_na_guard.severity, DiagnosticSeverity::Warning);
+    assert_eq!(d_na_guard.origin, Some(RuntimeErrorOrigin::Root));
+    assert_eq!(d_na_guard.is_explicit_na, Some(true));
+
+    let div0_src = CellId::new("T", "div0_src", "c1");
+    for row in [
+        "tail_iferror",
+        "tail_iferror_in_if",
+        "tail_iferror_in_choose",
+        "tail_iferror_in_xlookup",
+    ] {
+        let d = std_by_row[row];
+        assert_eq!(
+            d.origin,
+            Some(RuntimeErrorOrigin::Propagated),
+            "diag row {row}"
+        );
+        assert_eq!(d.root_causes, vec![div0_src.clone()], "diag row {row}");
+        let e = std_err_by_row[row];
+        assert_eq!(e.origin, RuntimeErrorOrigin::Propagated, "err row {row}");
+        assert_eq!(e.root_causes, vec![div0_src.clone()], "err row {row}");
+    }
+
+    // 2. Switched registry where SWITCHABLE() returns 1.0 so tracing switch_expr yields Some(Na)
+    //    while active cell value is Error(Num) -> trace.as_error() == Some(error) guard keeps it Root.
+    let mut reg_switched = base_reg.clone();
+    reg_switched.register(Arc::new(ConstValFn {
+        name: "SWITCHABLE",
+        val: CellValue::Number(1.0),
+    }));
+    let r_switched = compiled
+        .recompute_with_registry(&ov_driver, &reg_switched)
+        .unwrap();
+    let sw_diags = r_switched.diagnostics(&rt_filter).unwrap();
+    let sw_by_row: BTreeMap<String, _> = sw_diags
+        .iter()
+        .map(|d| (d.coordinate.as_ref().unwrap().row.as_str().to_string(), d))
+        .collect();
+    let d_switch = sw_by_row["switch_expr"];
+    assert_eq!(d_switch.origin, Some(RuntimeErrorOrigin::Root));
+    assert_eq!(d_switch.excel_error, Some(ExcelError::Num));
+    assert!(d_switch.root_causes.is_empty());
+    let d_sw_na = sw_by_row["na_guard"];
+    assert_eq!(d_sw_na.severity, DiagnosticSeverity::Warning);
+    assert_eq!(d_sw_na.is_explicit_na, Some(true));
+    let sw_err = r_switched
+        .errors()
+        .into_iter()
+        .find(|e| e.coordinate.row.as_str() == "switch_expr")
+        .unwrap();
+    assert_eq!(sw_err.origin, RuntimeErrorOrigin::Root);
+    assert_eq!(sw_err.error, ExcelError::Num);
+    assert!(sw_err.root_causes.is_empty());
+
+    // 3. Missing-COUNT fallback: standard model recomputed with empty FunctionRegistry::new()
+    //    COUNT returns TraceOutcome::Unknown rather than fabricating ExcelError::Value.
+    let mut count_tbl = TableSpec::new("T", "Missing Count Fallback");
+    count_tbl.columns = vec![ColumnSpec::new("c1").with_header("C1")];
+    count_tbl.rows = vec![
+        RowSpec::new("driver").with_cell("c1", 1.0),
+        RowSpec::new("num_cell").with_cell("c1", 10.0),
+        RowSpec::new("na_guard").with_cell("c1", CellInput::formula("NA()")),
+        RowSpec::new("count_nested_iferror").with_cell(
+            "c1",
+            CellInput::formula(
+                r#"IFERROR(COUNT(T["num_cell", "c1"]), T["na_guard", "c1"]) + NA()"#,
+            ),
+        ),
+    ];
+    let count_compiled = Arc::new(Compiler::compile(&manifest, &[count_tbl]).unwrap());
+    let empty_reg = FunctionRegistry::new();
+    let r_empty = count_compiled
+        .recompute_with_registry(&ov_driver, &empty_reg)
+        .unwrap();
+
+    let empty_diags = r_empty.diagnostics(&rt_filter).unwrap();
+    let empty_by_row: BTreeMap<String, _> = empty_diags
+        .iter()
+        .map(|d| (d.coordinate.as_ref().unwrap().row.as_str().to_string(), d))
+        .collect();
+    let d_cni = empty_by_row["count_nested_iferror"];
+    assert_eq!(d_cni.origin, Some(RuntimeErrorOrigin::Root));
+    assert!(d_cni.root_causes.is_empty());
+    let d_empty_na = empty_by_row["na_guard"];
+    assert_eq!(d_empty_na.severity, DiagnosticSeverity::Warning);
+    assert_eq!(d_empty_na.is_explicit_na, Some(true));
+    let empty_err = r_empty
+        .errors()
+        .into_iter()
+        .find(|e| e.coordinate.row.as_str() == "count_nested_iferror")
+        .unwrap();
+    assert_eq!(empty_err.origin, RuntimeErrorOrigin::Root);
+    assert!(empty_err.root_causes.is_empty());
+}
+
+#[test]
+fn test_subtotal_double_count_mixed_sum_plus_and_nested_sum_positive_and_negative_controls() {
+    let mut tbl = TableSpec::new("T", "Mixed SUM and + Double Count");
+    tbl.columns = vec![ColumnSpec::new("c1").with_header("C1")];
+    tbl.rows = vec![
+        RowSpec::new("a").with_cell("c1", 10.0),
+        RowSpec::new("b").with_cell("c1", 20.0),
+        RowSpec::new("sub").with_expr(r#"SUM(T["a".."b", @col])"#),
+        RowSpec::new("c").with_cell("c1", 30.0),
+        RowSpec::new("other").with_cell("c1", 5.0),
+        // 8 positive patterns
+        RowSpec::new("bad1").with_expr(r#"SUM(T["a".."b", @col]) + T["sub", @col]"#),
+        RowSpec::new("bad1_rev").with_expr(r#"T["sub", @col] + SUM(T["a".."b", @col])"#),
+        RowSpec::new("bad2").with_expr(r#"SUM(T["a".."b", @col]) + SUM(T["sub".."c", @col])"#),
+        RowSpec::new("bad3").with_expr(r#"SUM(T["a", @col] + T["b", @col], T["sub", @col])"#),
+        RowSpec::new("bad4").with_expr(r#"SUM(SUM(T["a".."b", @col]), T["sub", @col])"#),
+        RowSpec::new("bad5")
+            .with_expr(r#"SUM(T["a".."b", @col]) - T["other", @col] + T["sub", @col]"#),
+        RowSpec::new("bad6").with_expr(
+            r#"SUM(T["a".."b", @col], MAX(T["a", @col] + T["b", @col] + T["sub", @col], 0))"#,
+        ),
+        RowSpec::new("bad7")
+            .with_expr(r#"SUM(T["a".."b", @col]) + IF(TRUE, SUM(T["a".."sub", @col]), 0)"#),
+        // 7 negative controls on T
+        RowSpec::new("neg1").with_expr(r#"SUM(T["a".."b", @col]) - T["sub", @col]"#),
+        RowSpec::new("neg2").with_expr(r#"-SUM(T["a".."b", @col]) + T["sub", @col]"#),
+        RowSpec::new("neg3").with_expr(r#"SUM(T["a".."b", @col]) + (-T["sub", @col])"#),
+        RowSpec::new("neg4").with_expr(r#"SUM(T["a".."b", @col], -SUM(T["sub".."sub", @col]))"#),
+        RowSpec::new("neg5")
+            .with_expr(r#"SUM(T["a", @col], T["b", @col], T["c", @col] - T["sub", @col])"#),
+        RowSpec::new("neg6")
+            .with_expr(r#"SUM((T["a", @col] + T["sub", @col]) / 2, T["other", @col])"#),
+        RowSpec::new("neg7")
+            .with_expr(r#"SUM(T["a".."b", @col]) + IF(TRUE, SUM(T["sub".."c", @col]), 0)"#),
+    ];
+
+    // Negative control 8: mixed SUM + (...) accounting addback
+    let mut addback = TableSpec::new("Addback", "Mixed Accounting Addback");
+    addback.columns = vec![ColumnSpec::new("c1").with_header("C1")];
+    addback.rows = vec![
+        RowSpec::new("ebitda").with_cell("c1", 100.0),
+        RowSpec::new("da").with_cell("c1", 10.0),
+        RowSpec::new("interest").with_cell("c1", 5.0),
+        RowSpec::new("tax").with_cell("c1", 20.0),
+        RowSpec::new("net_income")
+            .with_style(Some(SemanticStyle::Subtotal))
+            .with_expr(
+                r#"(Addback["ebitda", @col] - Addback["da", @col] - Addback["interest", @col]) - Addback["tax", @col]"#,
+            ),
+        RowSpec::new("cf_mixed").with_expr(
+            r#"SUM(Addback["net_income", @col], Addback["tax", @col]) + (Addback["interest", @col] + Addback["da", @col])"#,
+        ),
+    ];
+
+    let manifest = simple_manifest("MixedSumDoubleCount", "Main", &["T", "Addback"]);
+    let compiled = Compiler::compile(&manifest, &[tbl, addback]).unwrap();
+
+    let diags = compiled
+        .diagnostics(&DiagnosticFilter {
+            codes: Some(vec![DiagnosticCode::SubtotalDoubleCount]),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let coords: Vec<CellId> = diags
+        .iter()
+        .map(|d| d.coordinate.clone().unwrap())
+        .collect();
+    assert_eq!(
+        coords,
+        vec![
+            CellId::new("T", "bad1", "c1"),
+            CellId::new("T", "bad1_rev", "c1"),
+            CellId::new("T", "bad2", "c1"),
+            CellId::new("T", "bad3", "c1"),
+            CellId::new("T", "bad4", "c1"),
+            CellId::new("T", "bad5", "c1"),
+            CellId::new("T", "bad6", "c1"),
+            CellId::new("T", "bad7", "c1"),
+        ],
+        "unexpected SUBTOTAL_DOUBLE_COUNT diagnostics: {diags:?}"
+    );
+    for d in &diags {
+        assert_eq!(d.severity, DiagnosticSeverity::Warning);
+        assert!(
+            d.message.contains(r#"T["sub", "c1"]"#),
+            "expected diagnostic to cite T[\"sub\", \"c1\"], got: {}",
+            d.message
+        );
+    }
+}
+
+#[test]
+fn test_check_report_markdown_code_span_fencing_and_newline_targets() {
+    use f8_core::compiler::compiled::{CheckItem, CheckReport};
+
+    let mut t1 = TableSpec::new("T", "Backtick And Newline Table");
+    t1.subtitles = vec![
+        "This subtitle is intentionally very wide to trigger SUBTITLE_OVERFLOW on a backtick sheet"
+            .to_string(),
+    ];
+    t1.columns = vec![ColumnSpec::new("c\r\n1").with_header("Val")];
+    t1.rows = vec![
+        RowSpec::new("rev\n1")
+            .with_cell("c\r\n1", CellInput::formula(r#"IF("`" = "`", 1 / 0, 0)"#)),
+    ];
+
+    let mut t2 = TableSpec::new("T2", "Leading Backtick Table");
+    t2.subtitles = vec![
+        "Another intentionally very wide subtitle to trigger SUBTITLE_OVERFLOW on leading backtick sheet"
+            .to_string(),
+    ];
+    t2.columns = vec![ColumnSpec::new("v").with_header("V")];
+    t2.rows = vec![RowSpec::new("r1").with_cell("v", 1.0)];
+
+    let manifest = ProjectManifest {
+        model_name: "CheckMarkdownFencing".to_string(),
+        theme: ThemeSpec::default(),
+        sheets: vec![
+            SheetSpec {
+                name: "P&L `24".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("T")]),
+            },
+            SheetSpec {
+                name: "`24".to_string(),
+                tab_color: None,
+                freeze_panes: None,
+                show_gridlines: true,
+                layout: SheetLayoutSpec::Auto,
+                print: None,
+                bands: SheetSpec::stacked_bands([TableId::from("T2")]),
+            },
+        ],
+    };
+
+    let compiled = Compiler::compile(&manifest, &[t1, t2]).unwrap();
+    let report = compiled.check(&CheckOptions::default()).unwrap();
+
+    let rt_item = report
+        .items
+        .iter()
+        .find(|i| i.code == DiagnosticCode::RuntimeError)
+        .unwrap();
+    // Raw affected_targets must keep unnormalized newline characters intact.
+    assert_eq!(rt_item.affected_targets, vec!["T[\"rev\n1\", \"c\r\n1\"]"]);
+
+    for syntax in [
+        ActionSyntax::Rust,
+        ActionSyntax::Python,
+        ActionSyntax::TypeScript,
+    ] {
+        let md = report.to_markdown(syntax);
+        let bullets: Vec<&str> = md.lines().filter(|l| l.starts_with("- [")).collect();
+        // Exactly 2 diagnostic items (RUNTIME_ERROR and SUBTITLE_OVERFLOW) and zero split lines.
+        assert_eq!(
+            bullets.len(),
+            2,
+            "expected 2 single-line bullets for {syntax:?}, got:\n{md}"
+        );
+        assert_eq!(
+            md.lines().count(),
+            4,
+            "newlines in targets must not split markdown lines ({syntax:?}):\n{md}"
+        );
+        assert!(
+            bullets[0].contains(r#"`T["rev 1", "c 1"]`"#),
+            "expected newline-normalized target code span ({syntax:?}): {}",
+            bullets[0]
+        );
+        // Layout next_action contains sheet names `P&L `24` and `` `24 `` -> double-backtick fence!
+        assert!(
+            bullets[1].contains("next: ``"),
+            "expected variable-length backtick fence on next_action ({syntax:?}): {}",
+            bullets[1]
+        );
+        assert!(
+            bullets[1].contains("P&L `24") && bullets[1].contains("`24"),
+            "expected sheet names in next_action ({syntax:?}): {}",
+            bullets[1]
+        );
+    }
+
+    // Synthetic CheckReport verifying newline normalization, paired spaces, and multi-backtick targets
+    let synthetic = CheckReport {
+        status: CheckStatus::Warnings,
+        error_count: 0,
+        root_error_count: 0,
+        warning_count: 4,
+        items: vec![CheckItem {
+            code: DiagnosticCode::PrintLowScale,
+            severity: DiagnosticSeverity::Warning,
+            count: 4,
+            root_count: None,
+            affected_targets: vec![
+                "Line1\r\nLine2".to_string(),
+                "`tick`".to_string(),
+                "a``b".to_string(),
+                " rev ".to_string(),
+            ],
+            truncated_count: 0,
+            next_action: NextAction::Layout {
+                sheets: vec![SheetId::from("P&L `24"), SheetId::from("`edge`")],
+            },
+        }],
+    };
+    assert_eq!(synthetic.items[0].affected_targets[0], "Line1\r\nLine2");
+
+    let py_md = synthetic.to_markdown(ActionSyntax::Python);
+    assert_eq!(py_md.lines().count(), 3);
+    assert_eq!(
+        py_md.lines().nth(2).unwrap(),
+        r#"- [warning] `PRINT_LOW_SCALE` x4: `Line1 Line2`, `` `tick` ``, ```a``b```, `  rev  ` | next: ``model.to_markdown("layout", sheets=["P&L `24", "`edge`"])``"#
+    );
+
+    let ts_md = synthetic.to_markdown(ActionSyntax::TypeScript);
+    assert_eq!(
+        ts_md.lines().nth(2).unwrap(),
+        r#"- [warning] `PRINT_LOW_SCALE` x4: `Line1 Line2`, `` `tick` ``, ```a``b```, `  rev  ` | next: ``model.toMarkdown("layout", { sheets: ["P&L `24", "`edge`"] })``"#
+    );
+
+    let rs_md = synthetic.to_markdown(ActionSyntax::Rust);
+    assert_eq!(
+        rs_md.lines().nth(2).unwrap(),
+        r#"- [warning] `PRINT_LOW_SCALE` x4: `Line1 Line2`, `` `tick` ``, ```a``b```, `  rev  ` | next: ``model.to_markdown(&ModelMarkdownOptions { detail: ModelMarkdownDetail::Layout, sheets: Some(vec![SheetId::from("P&L `24"), SheetId::from("`edge`")]), ..Default::default() })``"#
+    );
+}

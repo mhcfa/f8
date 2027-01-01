@@ -529,11 +529,28 @@ export interface DependencyTree {
   readonly nodes: readonly DependencyNode[]
 }
 
+/** Options controlling OpenXML workbook emission. */
 export interface EmissionOptions {
+  /**
+   * Emit evaluated literals instead of live formulas (frozen audit workbook).
+   * Frozen runtime Excel errors are emitted as literal text strings (e.g.
+   * `"#DIV/0!"`, `t="s"`) because `rust_xlsxwriter` has no static error-cell
+   * API; numeric conditional-formatting rules can match those strings in Excel.
+   */
   readonly valuesOnly?: boolean
+  /**
+   * Skip populating Pass 4 formula results, emitting `rust_xlsxwriter`'s
+   * default `<v>0</v>` placeholder so Excel recalculates on open. When `false`
+   * (default), evaluated results are written into `<v>` tags except for
+   * ambiguous string results (such as `""`, `"42"`, `"TRUE"`, or `"#N/A"`),
+   * which emit `t="str"` with an empty `<v></v>` cache.
+   */
   readonly omitFormulaCache?: boolean
+  /** Abort emission with `EmissionError` if `hasErrors()` is `true`. */
   readonly strict?: boolean
+  /** Document title metadata in `docProps/core.xml`. */
   readonly title?: string
+  /** Document author metadata in `docProps/core.xml` (default `"f8 Compiler"`). */
   readonly author?: string
 }
 

@@ -3,6 +3,33 @@ use serde::{Deserialize, Serialize};
 use super::error::ModelError;
 use super::format::{CurrencyCode, FormatPreset, MAX_DECIMAL_PRECISION};
 
+/// Minimum allowed Excel font size in points.
+pub const MIN_THEME_FONT_SIZE: f64 = 1.0;
+
+/// Maximum allowed Excel font size in points.
+pub const MAX_THEME_FONT_SIZE: f64 = 409.0;
+
+/// Maximum allowed Excel font family name length in UTF-16 code units (ECMA-376 `CT_FontName`).
+pub const MAX_EXCEL_FONT_FAMILY_UTF16: usize = 31;
+
+/// Minimum allowed theme column width in Excel character units (above `rust_xlsxwriter`'s hidden-column threshold).
+pub const MIN_THEME_COL_WIDTH: f64 = 0.5;
+
+/// Maximum allowed theme column width in Excel character units.
+pub const MAX_THEME_COL_WIDTH: f64 = 255.0;
+
+/// Minimum allowed character width multiplier.
+pub const MIN_CHAR_WIDTH_MULTIPLIER: f64 = 0.1;
+
+/// Maximum allowed character width multiplier.
+pub const MAX_CHAR_WIDTH_MULTIPLIER: f64 = 10.0;
+
+/// Minimum allowed column padding in Excel character units.
+pub const MIN_COL_PADDING: f64 = 0.0;
+
+/// Maximum allowed column padding in Excel character units.
+pub const MAX_COL_PADDING: f64 = MAX_THEME_COL_WIDTH;
+
 /// Theme specification inside a project manifest: either a built-in theme name or an inline custom theme.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -393,47 +420,116 @@ fn is_valid_fill_color(s: &str) -> bool {
     s.eq_ignore_ascii_case("none") || s.eq_ignore_ascii_case("transparent") || is_valid_hex_color(s)
 }
 
-fn validate_metric(metric: &str, value: f64) -> Result<(), ModelError> {
-    if !value.is_finite() || value <= 0.0 {
+fn validate_metric_range(metric: &str, value: f64, min: f64, max: f64) -> Result<(), ModelError> {
+    if !value.is_finite() || !(min..=max).contains(&value) {
         Err(ModelError::InvalidThemeMetric {
             metric: metric.to_string(),
             value,
+            min,
+            max,
         })
     } else {
         Ok(())
     }
 }
 
-fn validate_non_negative_metric(metric: &str, value: f64) -> Result<(), ModelError> {
-    if !value.is_finite() || value < 0.0 {
-        Err(ModelError::InvalidThemeMetric {
-            metric: metric.to_string(),
-            value,
-        })
-    } else {
-        Ok(())
+fn validate_font_family(font_family: &str) -> Result<(), ModelError> {
+    if font_family.trim().is_empty() {
+        return Err(ModelError::InvalidThemeFontFamily {
+            font_family: font_family.to_string(),
+            reason: "font_family must not be empty or whitespace",
+        });
     }
+    if font_family.chars().any(char::is_control) {
+        return Err(ModelError::InvalidThemeFontFamily {
+            font_family: font_family.to_string(),
+            reason: "font_family must not contain control characters",
+        });
+    }
+    if font_family.encode_utf16().count() > MAX_EXCEL_FONT_FAMILY_UTF16 {
+        return Err(ModelError::InvalidThemeFontFamily {
+            font_family: font_family.to_string(),
+            reason: "font_family must not exceed 31 UTF-16 code units",
+        });
+    }
+    Ok(())
 }
 
 impl TypographyConfig {
     pub fn validate(&self) -> Result<(), ModelError> {
-        validate_metric("title_size", self.title_size)?;
-        validate_metric("subtitle_size", self.subtitle_size)?;
-        validate_metric("super_header_size", self.super_header_size)?;
-        validate_metric("col_header_size", self.col_header_size)?;
-        validate_metric("section_header_size", self.section_header_size)?;
-        validate_metric("data_size", self.data_size)?;
+        validate_font_family(&self.font_family)?;
+        validate_metric_range(
+            "title_size",
+            self.title_size,
+            MIN_THEME_FONT_SIZE,
+            MAX_THEME_FONT_SIZE,
+        )?;
+        validate_metric_range(
+            "subtitle_size",
+            self.subtitle_size,
+            MIN_THEME_FONT_SIZE,
+            MAX_THEME_FONT_SIZE,
+        )?;
+        validate_metric_range(
+            "super_header_size",
+            self.super_header_size,
+            MIN_THEME_FONT_SIZE,
+            MAX_THEME_FONT_SIZE,
+        )?;
+        validate_metric_range(
+            "col_header_size",
+            self.col_header_size,
+            MIN_THEME_FONT_SIZE,
+            MAX_THEME_FONT_SIZE,
+        )?;
+        validate_metric_range(
+            "section_header_size",
+            self.section_header_size,
+            MIN_THEME_FONT_SIZE,
+            MAX_THEME_FONT_SIZE,
+        )?;
+        validate_metric_range(
+            "data_size",
+            self.data_size,
+            MIN_THEME_FONT_SIZE,
+            MAX_THEME_FONT_SIZE,
+        )?;
         Ok(())
     }
 }
 
 impl MetricsConfig {
     pub fn validate(&self) -> Result<(), ModelError> {
-        validate_metric("gutter_col_width", self.gutter_col_width)?;
-        validate_metric("char_width_multiplier", self.char_width_multiplier)?;
-        validate_non_negative_metric("col_padding", self.col_padding)?;
-        validate_metric("min_col_width", self.min_col_width)?;
-        validate_metric("max_col_width", self.max_col_width)?;
+        validate_metric_range(
+            "gutter_col_width",
+            self.gutter_col_width,
+            MIN_THEME_COL_WIDTH,
+            MAX_THEME_COL_WIDTH,
+        )?;
+        validate_metric_range(
+            "char_width_multiplier",
+            self.char_width_multiplier,
+            MIN_CHAR_WIDTH_MULTIPLIER,
+            MAX_CHAR_WIDTH_MULTIPLIER,
+        )?;
+        validate_metric_range(
+            "col_padding",
+            self.col_padding,
+            MIN_COL_PADDING,
+            MAX_COL_PADDING,
+        )?;
+        validate_metric_range(
+            "min_col_width",
+            self.min_col_width,
+            MIN_THEME_COL_WIDTH,
+            MAX_THEME_COL_WIDTH,
+        )?;
+        validate_metric_range(
+            "max_col_width",
+            self.max_col_width,
+            MIN_THEME_COL_WIDTH,
+            MAX_THEME_COL_WIDTH,
+        )?;
         if self.max_col_width < self.min_col_width {
             return Err(ModelError::InvalidColWidthBounds {
                 min_col_width: self.min_col_width,

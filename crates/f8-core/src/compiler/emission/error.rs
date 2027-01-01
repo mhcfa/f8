@@ -3,6 +3,7 @@
 use thiserror::Error;
 
 use crate::compiler::ir::id::CellId;
+use crate::compiler::lowering::LoweringError;
 use crate::model::error::ModelError;
 use crate::model::id::{SheetId, TableId};
 
@@ -27,6 +28,10 @@ pub enum EmissionError {
     /// Theme or number format resolution error.
     #[error("Theme resolution error: {0}")]
     Model(#[from] ModelError),
+
+    /// Formula lowering error occurring during OpenXML formula emission.
+    #[error("Formula lowering error: {0}")]
+    Lowering(#[from] LoweringError),
 
     /// Worksheet declared in manifest was not found in layout.
     #[error("Worksheet '{sheet}' was not found in layout")]

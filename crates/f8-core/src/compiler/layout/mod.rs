@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use crate::compiler::eval::EvaluatedModel;
 use crate::compiler::ir::cell::{CellGrid, CellNode, CellPayload};
 use crate::compiler::ir::id::CellId;
-use crate::model::display_width;
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
 use crate::model::id::{SheetId, TableId};
 use crate::model::manifest::{
@@ -28,6 +27,7 @@ use crate::model::table::{
     AxisRole, ColumnSpec, DataColumnSpec, RowSpec, TableSpec, ValueLiteral, validate_tables,
 };
 use crate::model::theme::{MetricsConfig, Theme};
+use crate::model::{contains_line_break, display_width, max_line_display_width, split_line_breaks};
 use crate::value::CellValue;
 use crate::value::format::{NumericRightEdge, format_accounting_number_detailed};
 
@@ -101,10 +101,10 @@ pub(crate) fn grid_base_width(col_width: Option<f64>, metrics: &MetricsConfig) -
     round2(col_width.unwrap_or(metrics.min_col_width))
 }
 
-/// Computes Pass 5's required visual width for a single-line header or group banner label.
+/// Computes Pass 5's required visual width for a header or group banner label based on its widest line.
 #[must_use]
 pub(crate) fn required_header_width(label: &str, metrics: &MetricsConfig) -> f64 {
-    let w = display_width(label);
+    let w = max_line_display_width(label);
     if w == 0 {
         0.0
     } else {
@@ -219,10 +219,6 @@ pub(crate) fn grid_table_descriptor_req_widths(
         .into_iter()
         .map(|chars| grid_descriptor_req_width_from_chars(chars, &theme.metrics))
         .collect()
-}
-
-fn contains_line_break(s: &str) -> bool {
-    s.contains('\n') || s.contains('\r')
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -429,6 +425,7 @@ impl LayoutPlanner {
         theme.validate()?;
         manifest.validate_print_with_theme(theme)?;
         validate_tables(tables)?;
+        manifest.validate_with_tables(tables)?;
         Self::plan_validated(manifest, tables, grid, theme, evaluated)
     }
 
@@ -1379,8 +1376,14 @@ fn grid_cell_demand_from_source(
             } else {
                 match role {
                     AxisRole::Measure => {
-                        let (char_len, _) =
-                            measure_text_segments(s, role, fmt.format, indent, metrics);
+                        let (char_len, _) = measure_text_segments(
+                            s,
+                            role,
+                            fmt.format,
+                            fmt.decimals,
+                            indent,
+                            metrics,
+                        );
                         if char_len > 0 {
                             GridCellDemand::MeasureText {
                                 req_w: round2(char_len as f64 * mult + col_padding),
@@ -1688,6 +1691,7 @@ fn measure_text_segments(
     s: &str,
     role: AxisRole,
     format: Option<FormatPreset>,
+    decimals: Option<u32>,
     indent: u8,
     metrics: &MetricsConfig,
 ) -> (usize, usize) {
@@ -1704,15 +1708,14 @@ fn measure_text_segments(
         Some(FormatPreset::Date) => false,
         None => match role {
             AxisRole::Measure => true,
-            AxisRole::Descriptor => false,
+            AxisRole::Descriptor => decimals.is_some(),
         },
     });
     let indent_chars = usize::from(indent) * 2;
     let mut max_chars = 0;
-    let mut total_lines = 0;
+    let mut total_lines: usize = 0;
 
-    for raw_segment in s.split('\n') {
-        let segment = raw_segment.strip_suffix('\r').unwrap_or(raw_segment);
+    for segment in split_line_breaks(s) {
         let seg_w = display_width(segment);
         let seg_chars = if seg_w == 0 {
             indent_chars
@@ -1727,7 +1730,7 @@ fn measure_text_segments(
                 (seg_chars as f64) * metrics.char_width_multiplier + metrics.col_padding;
             ((seg_width / metrics.max_col_width).ceil() as usize).max(1)
         };
-        total_lines += seg_lines;
+        total_lines = total_lines.saturating_add(seg_lines);
     }
 
     (max_chars, total_lines)
@@ -1744,7 +1747,9 @@ fn measure_literal_value(
 ) -> (usize, usize) {
     let indent_chars = usize::from(indent) * 2;
     match lit {
-        ValueLiteral::String(s) => measure_text_segments(s, role, format, indent, metrics),
+        ValueLiteral::String(s) => {
+            measure_text_segments(s, role, format, decimals, indent, metrics)
+        }
         ValueLiteral::Number(n) => (
             formatted_number_estimate(*n, role, format, decimals, currency) + indent_chars,
             1,
@@ -1766,7 +1771,7 @@ fn measure_cell_value(
 ) -> (usize, usize) {
     let indent_chars = usize::from(indent) * 2;
     match val {
-        CellValue::Text(s) => measure_text_segments(s, role, format, indent, metrics),
+        CellValue::Text(s) => measure_text_segments(s, role, format, decimals, indent, metrics),
         CellValue::Number(n) => (
             formatted_number_estimate(*n, role, format, decimals, currency) + indent_chars,
             1,
@@ -1802,7 +1807,7 @@ fn formatted_number_estimate(
         Some(FormatPreset::Text) => false,
         None => match role {
             AxisRole::Measure => true,
-            AxisRole::Descriptor => false,
+            AxisRole::Descriptor => decimals.is_some(),
         },
     };
     let trailing_pad = match formatted.right_edge {
@@ -1810,4 +1815,30 @@ fn formatted_number_estimate(
         NumericRightEdge::OpenForTrailingPad | NumericRightEdge::Closed => 0,
     };
     display_width(&formatted.text) + trailing_pad
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_measure_text_segments_saturates_extreme_multiline_wrap() {
+        let metrics = MetricsConfig {
+            gutter_col_width: 2.0,
+            char_width_multiplier: 1.0,
+            col_padding: 0.0,
+            min_col_width: 1e-300,
+            max_col_width: 1e-300,
+        };
+        let (max_chars, total_lines) = measure_text_segments(
+            "line1\nline2\nline3",
+            AxisRole::Descriptor,
+            None,
+            None,
+            0,
+            &metrics,
+        );
+        assert_eq!(max_chars, 5);
+        assert_eq!(total_lines, usize::MAX);
+    }
 }

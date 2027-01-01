@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import copy
+import inspect
+import pickle
+from collections.abc import Callable
 from operator import methodcaller
 from typing import cast
 
@@ -15,6 +19,7 @@ from f8 import (
     DiagnosticCode,
     DiagnosticSeverity,
     EmissionError,
+    F8Error,
     InspectionError,
     Lane,
     Model,
@@ -441,9 +446,58 @@ def test_scenario_9_and_10_dependency_tree_and_strict_python_validation() -> Non
     with pytest.raises(SpecificationError):
         compiled.diagnostics(severity=cast(DiagnosticSeverity, "fatal"))
 
-    # Existing Python conventions on to_markdown and TableAuditor stay intact
-    with pytest.raises(ValueError):
+    # to_markdown aligns with SpecificationError; TableAuditor keeps KeyError/ValueError
+    with pytest.raises(
+        SpecificationError,
+        match=r"Invalid detail mode 'bad_mode'\. Expected one of 'values', 'index', 'layout'\.",
+    ) as exc_bad_mode:
         compiled.to_markdown(cast(ModelMarkdownDetail, "bad_mode"))
+    assert isinstance(exc_bad_mode.value, F8Error)
+
+    for bad_detail in (None, 123, True):
+        with pytest.raises(SpecificationError) as exc_detail_type:
+            compiled.to_markdown(cast(ModelMarkdownDetail, bad_detail))
+        assert isinstance(exc_detail_type.value, F8Error)
+
+    for bad_seq in ("Main", b"Main", bytearray(), bytearray(b"Main"), [123], 123):
+        with pytest.raises(SpecificationError):
+            compiled.to_markdown(sheets=cast(list[str], bad_seq))
+        with pytest.raises(SpecificationError):
+            compiled.to_markdown(tables=cast(list[str], bad_seq))
+
+    for bad_flag in (1, 0, "false", None):
+        with pytest.raises(SpecificationError):
+            compiled.to_markdown(show_ids=cast(bool, bad_flag))
+
+    # Generator iterables are accepted by to_markdown(sheets=..., tables=...)
+    sheet_gen = cast(list[str], cast(object, (s for s in ["Main"])))
+    table_gen = cast(list[str], cast(object, (t for t in ["Dag"])))
+    assert compiled.to_markdown(sheets=sheet_gen) == compiled.to_markdown(sheets=["Main"])
+    assert compiled.to_markdown(tables=table_gen) == compiled.to_markdown(tables=["Dag"])
+
+    # diagnostics(roots_only=...) and bytearray() filters raise SpecificationError on both models
+    recomp_dag = compiled.recompute({})
+    for view in (compiled, recomp_dag):
+        with pytest.raises(SpecificationError):
+            view.diagnostics(codes=cast(list[DiagnosticCode], bytearray()))
+        with pytest.raises(SpecificationError):
+            view.diagnostics(sheets=cast(list[str], bytearray()))
+        with pytest.raises(SpecificationError):
+            view.diagnostics(tables=cast(list[str], bytearray()))
+        with pytest.raises(SpecificationError):
+            view.diagnostics(input_tables=cast(list[str], bytearray()))
+        for bad_roots in (1, 0, "true", None):
+            with pytest.raises(SpecificationError) as exc_roots:
+                view.diagnostics(roots_only=cast(bool, bad_roots))
+            assert isinstance(exc_roots.value, F8Error)
+
+    # inspect.signature defaults remain synced with stubs
+    md_sig = inspect.signature(compiled.to_markdown)
+    assert md_sig.parameters["detail"].default == "values"
+    assert md_sig.parameters["show_ids"].default is True
+    assert inspect.signature(compiled.diagnostics).parameters["roots_only"].default is False
+    assert inspect.signature(recomp_dag.diagnostics).parameters["roots_only"].default is False
+
     auditor = compiled.table("Dag")
     with pytest.raises(KeyError):
         auditor.value("missing_row", "v")
@@ -836,3 +890,127 @@ def test_formula_hardcoded_literal_cross_stack_parity() -> None:
     assert not recomp.has_errors()
     assert recomp.check() == report
     assert recomp.diagnostics(codes=[code]) == diags
+
+
+def test_check_report_copy_deepcopy_and_pickle_protocols() -> None:
+    model = Model("CopyPickleReport")
+    sheet = model.add_sheet("Main")
+    tbl = sheet.add_table("T", "T")
+    tbl.add_column("c1", header="C1")
+    tbl.add_row("err", cells={"c1": Cell(expr="1 / 0")})
+    tbl.add_row("prop", cells={"c1": Cell(expr='T["err", @col] + 1')})
+
+    report = model.compile().check()
+    assert report.status == "errors"
+    expected_dict = report.to_dict()
+    expected_md = report.to_markdown()
+
+    def _assert_report_clone(clone: CheckReport) -> None:
+        assert isinstance(clone, CheckReport)
+        assert clone is not report
+        assert clone == report
+        assert clone.to_dict() == expected_dict
+        assert clone.to_markdown() == expected_md
+        attr_name = "status"
+        with pytest.raises(AttributeError):
+            setattr(clone, attr_name, "clean")
+        with pytest.raises(AttributeError):
+            delattr(clone, attr_name)
+
+    _assert_report_clone(copy.copy(report))
+    _assert_report_clone(copy.deepcopy(report))
+
+    aliased = copy.deepcopy([report, report])
+    assert len(aliased) == 2
+    assert aliased[0] is aliased[1]
+    _assert_report_clone(aliased[0])
+
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        restored = pickle.loads(pickle.dumps(report, protocol=protocol))
+        _assert_report_clone(restored)
+
+
+def test_check_report_and_model_markdown_code_span_fencing_and_newlines() -> None:
+    model = Model("BacktickAndNewline")
+    s1 = model.add_sheet("P&L `24")
+    t1 = s1.add_table(
+        "T1",
+        "Backtick Table",
+        subtitle=(
+            "Intentionally very long subtitle to trigger SUBTITLE_OVERFLOW on a backtick sheet"
+        ),
+    )
+    t1.add_column("item", role="descriptor", header="Item")
+    t1.add_column("c\r\n1", role="measure", header="C1")
+    t1.add_column(" c2 ", role="measure", header="C2")
+    t1.add_row(
+        "rev\n1",
+        cells={
+            "item": "Err",
+            "c\r\n1": Cell(expr='IF("`" = "`", 1 / 0, 0)'),
+            " c2 ": 1.0,
+        },
+    )
+    t1.add_row("a``b", style="total", cells={"item": "Double", "c\r\n1": 2.0, " c2 ": 3.0})
+
+    s2 = model.add_sheet("`24")
+    t2 = s2.add_table(
+        "T2",
+        "Edge Sheet",
+        subtitle=(
+            "Another intentionally very long subtitle to trigger SUBTITLE_OVERFLOW "
+            "on edge backtick sheet"
+        ),
+    )
+    t2.add_column("v", header="V")
+    t2.add_row(" rev ", cells={"v": 1.0})
+
+    for sheet_name, table_id in (("`tick`", "T3"), (" Pad ", "T4")):
+        wide_sheet = model.add_sheet(
+            sheet_name,
+            print=PrintSetup(paper_size="letter", orientation="portrait", fit="fit_width"),
+        )
+        wide_tbl = wide_sheet.add_table(table_id, table_id)
+        for c in range(1, 21):
+            wide_tbl.add_column(f"c{c}", header=f"Col{c}")
+        wide_tbl.add_row("r1", cells={f"c{c}": float(c) for c in range(1, 21)})
+
+    compiled = model.compile()
+    report = compiled.check()
+    rt_item = next(item for item in report.items if item["code"] == "RUNTIME_ERROR")
+    assert rt_item["affected_targets"] == ['T1["rev\n1", "c\r\n1"]']
+
+    print_item = next(item for item in report.items if item["code"] == "PRINT_LOW_SCALE")
+    assert print_item["affected_targets"] == ["`tick`", " Pad "]
+
+    report_md = report.to_markdown()
+    report_lines = report_md.splitlines()
+    assert len(report_lines) == 5
+    assert '`T1["rev 1", "c 1"]`' in report_lines[2]
+    assert report_lines[3] == (
+        "- [warning] `PRINT_LOW_SCALE` x2: `` `tick` ``, `  Pad  ` | "
+        'next: ``model.to_markdown("layout", sheets=["`tick`", " Pad "])``'
+    )
+    assert 'next: ``model.to_markdown("layout", sheets=["P&L `24", "`24"])``' in report_lines[4]
+
+    values_md = compiled.to_markdown("values")
+    assert (
+        '- `T1["rev 1", "c 1"]` (``\'P&L `24\'!C6``): `#DIV/0!` (``=IF("`"="`",1/0,0)``)'
+        in values_md
+    )
+
+    index_md = compiled.to_markdown("index")
+    assert "`c 1` (C1), `  c2  ` (C2)" in index_md
+    assert "- **```a``b```**: Double (total)" in index_md
+    assert "- `  rev  `" in index_md
+
+    layout_md = compiled.to_markdown("layout")
+    assert "- [warning] `SUBTITLE_OVERFLOW` `T1` (sheet ``P&L `24``):" in layout_md
+    assert "- [warning] `SUBTITLE_OVERFLOW` `T2` (sheet `` `24 ``):" in layout_md
+
+    # CheckReport is factory-only: direct user construction fails with TypeError
+    report_ctor = cast(Callable[..., object], CheckReport)
+    with pytest.raises(TypeError, match="cannot be instantiated directly"):
+        report_ctor()
+    with pytest.raises(TypeError, match="cannot be instantiated directly"):
+        report_ctor(report.to_dict())

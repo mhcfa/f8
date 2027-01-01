@@ -20,4 +20,7 @@ pub use model::{
     PageOrientation, PaperSize, PrintFitMode, ScaleAnchor, ScaleAnchorSlot, ScaleDirection,
     SemanticTone, SheetLayoutSpec, SheetPrintSpec, ThresholdValue, ToneStyle, ToneStyleMode,
 };
-pub use value::{format_accounting_number, format_cell_value, format_cell_value_with_unit};
+pub use value::{
+    format_accounting_number, format_cell_value, format_cell_value_validated,
+    format_cell_value_with_unit,
+};

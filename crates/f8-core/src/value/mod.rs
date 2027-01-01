@@ -14,12 +14,16 @@ pub mod date;
 pub mod error;
 pub mod format;
 
+pub use crate::model::normalize_zero;
 pub use date::{
     DateSerial, DateTuple, EXCEL_1900_LEAP_DAY_SERIAL, MAX_EXCEL_SERIAL, MIN_INPUT_DATE_SERIAL,
     is_valid_input_date_serial, validate_date_serial,
 };
 pub use error::{ExcelError, TypeError, ValueType};
-pub use format::{format_accounting_number, format_cell_value, format_cell_value_with_unit};
+pub use format::{
+    format_accounting_number, format_cell_value, format_cell_value_validated,
+    format_cell_value_with_unit,
+};
 
 /// Maximum exact integer magnitude representable without precision loss in IEEE-754 `f64` (`2^53 - 1`).
 pub(crate) const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -34,13 +38,6 @@ pub(crate) fn f64_to_strict_integer(n: f64) -> Result<i64, ExcelError> {
         return Err(ExcelError::Num);
     }
     Ok(norm as i64)
-}
-
-/// Normalizes IEEE-754 negative zero (`-0.0`) to canonical positive zero (`0.0`).
-#[inline]
-#[must_use]
-pub fn normalize_zero(val: f64) -> f64 {
-    if val == 0.0 { 0.0 } else { val }
 }
 
 /// Base-10 15-significant-digit representation of a finite non-zero `f64`.

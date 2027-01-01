@@ -22,9 +22,7 @@ pub use compiled::{
     RuntimeErrorOrigin, SheetCellInspection, SheetCellKind, SheetInspection, SheetRowInspection,
     SheetSummary, TableCellInfo, TableInspection, TableSummary, parse_coordinate_tokens,
 };
-pub use emission::{
-    CellFormatKey, EmissionError, EmissionOptions, FormatCache, SpanEdge, WorkbookEmitter,
-};
+pub use emission::{CellFormatKey, EmissionError, EmissionOptions, FormatCache, SpanEdge};
 pub use error::{CompilerError, ErrorDiagnostic};
 pub use eval::{EvalError, EvaluatedModel, Evaluator, eval_expr, validate_conditional_formats};
 pub use layout::{
@@ -46,6 +44,7 @@ fn validate_workbook_specs(
     let theme = manifest.resolve_theme()?;
     manifest.validate_print_with_theme(&theme)?;
     validate_tables(tables)?;
+    manifest.validate_with_tables(tables)?;
     Ok(theme)
 }
 
@@ -178,6 +177,7 @@ impl Compiler {
             evaluated,
             layout_map,
             lowered_map,
+            custom_registry: compiled::snapshot_registry(registry, None),
         })
     }
 

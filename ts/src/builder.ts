@@ -45,6 +45,7 @@ import type {
   ThemeInput,
 } from "./types.js"
 import {
+  defineDataProperty,
   describeValueKind,
   findUnknownObjectKey,
   isPlainObject,
@@ -170,32 +171,27 @@ function validateOptionalBuilderOptions(
   }
 }
 
-function normalizeCurrency(currency: CurrencyCodeInput): CurrencyCode {
-  return currency.toLowerCase() as CurrencyCode
+function normalizeCurrency(currency: unknown): CurrencyCode {
+  if (typeof currency === "string") {
+    return currency.toLowerCase() as CurrencyCode
+  }
+  return currency as CurrencyCode
 }
 
 function normalizeBuilderCellObject(cell: CellOptions): DetailedCellInput {
   assertPlainObjectKeys(cell, "Cell options", ALLOWED_CELL_KEYS)
   const normCell: Record<string, unknown> = {}
-  let modified = false
   for (const [key, val] of Object.entries(cell)) {
     if (val === undefined) {
-      modified = true
       continue
     }
     if (key === "currency" && typeof val === "string") {
-      const lowered = val.toLowerCase()
-      if (lowered !== val) {
-        modified = true
-      }
-      normCell[key] = lowered
+      normCell[key] = val.toLowerCase()
     } else {
       normCell[key] = val
     }
   }
-  return modified
-    ? (normCell as DetailedCellInput)
-    : (cell as DetailedCellInput)
+  return normCell as DetailedCellInput
 }
 
 function isCellValueLiteral(value: unknown): value is CellValueLiteral {
@@ -313,7 +309,7 @@ type ColumnItem = DataColumnItem | GutterColumnItem
 interface DataRowItem {
   readonly kind: "data"
   readonly id: string
-  readonly cells: Record<string, CellInputValue>
+  readonly cells: Map<string, CellInputValue>
   readonly expr: string | null
   readonly style: SemanticStyle | null
   readonly highlight: boolean | null
@@ -506,13 +502,20 @@ export class Table {
       throw new Error(`Row '${id}' already exists in table '${this.id}'`)
     }
 
-    const storedCells: Record<string, CellInputValue> = {}
+    const storedCells = new Map<string, CellInputValue>()
     if (options?.cells !== undefined) {
       for (const [colId, cellVal] of Object.entries(options.cells)) {
+        if (cellVal === undefined) {
+          throw new Error(
+            `Cell value for row '${id}', col '${colId}' cannot be undefined; use null for an explicit empty cell`
+          )
+        }
         if (isPlainObject(cellVal)) {
           assertPlainObjectKeys(cellVal, "Cell options", ALLOWED_CELL_KEYS)
+          storedCells.set(colId, { ...cellVal } as CellOptions)
+        } else {
+          storedCells.set(colId, cellVal)
         }
-        storedCells[colId] = cellVal
       }
     }
     const row: DataRowItem = {
@@ -703,13 +706,9 @@ export class Table {
       cell,
       `Cell override for row '${row}', col '${col}'`
     )
-    const hasExisting = Object.prototype.hasOwnProperty.call(
-      targetRow.cells,
-      col
-    )
-    const existing = hasExisting
+    const existing = targetRow.cells.has(col)
       ? extractCellFields(
-          targetRow.cells[col],
+          targetRow.cells.get(col),
           `Existing cell for row '${row}', col '${col}'`
         )
       : undefined
@@ -769,7 +768,7 @@ export class Table {
       throw new Error(`Column '${col}' does not exist in table '${this.id}'`)
     }
 
-    targetRow.cells[col] = this.#resolveCellOverride(row, col, cell)
+    targetRow.cells.set(col, this.#resolveCellOverride(row, col, cell))
     return this
   }
 
@@ -788,7 +787,7 @@ export class Table {
     for (const [rId, cId, resolvedCell] of updates) {
       const targetRow = this.#dataRows.get(rId)
       if (targetRow) {
-        targetRow.cells[cId] = resolvedCell
+        targetRow.cells.set(cId, resolvedCell)
       }
     }
 
@@ -906,8 +905,8 @@ export class Table {
         }
         case "data": {
           const cellsSpec: Record<string, CellInput> = {}
-          for (const [colId, cellIn] of Object.entries(row.cells)) {
-            cellsSpec[colId] = serializeCellInput(cellIn)
+          for (const [colId, cellIn] of row.cells.entries()) {
+            defineDataProperty(cellsSpec, colId, serializeCellInput(cellIn))
           }
           const dataRow: DataRowSpecInput = {
             kind: "data",
@@ -1337,7 +1336,8 @@ export class Sheet {
           }
         }
       }
-    } else if (this.#tableIds.has(id)) {
+    }
+    if (this.#tableIds.has(id)) {
       throw new Error(`Table '${id}' already exists in sheet '${this.name}'`)
     }
 

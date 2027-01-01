@@ -1,10 +1,10 @@
 ---
 name: autonomous-sdd
 description: >-
-  Manual-only autonomous multi-increment SDD loop from an agreed design doc.
-  Invoke explicitly (`/autonomous-sdd`) after co-designing a design doc to drive
-  per-increment spec drafting, spec probing, implementation, review, and local commits;
-  do not use for interactive design (`spec-driven-development`) or standalone diff review (`review-implementation`).
+  Manual-only autonomous SDD loop from an agreed design doc or fix plan.
+  Invoke explicitly (`/autonomous-sdd`) after co-designing a plan (`feature-design`) or audit fix plan (`codebase-audit`)
+  to drive per-increment spec drafting, probing, implementation, review, and local commits;
+  do not use for interactive design (`feature-design`) or standalone diff review (`review-implementation`).
 disable-model-invocation: true
 ---
 
@@ -12,54 +12,84 @@ disable-model-invocation: true
 
 ## Core rules
 
-- Keep the Orchestrator thin so context stays on loop state; delegate code reading, probing, spec work, implementation, and review to fresh-context subagents in the same workspace.
-- Direct Spec Drafter and Spec Prober to apply their strongest codebase-grounded recommendation on local design choices instead of asking the Orchestrator.
-- Pause and escalate to the user only on a fundamental architectural contradiction with the design doc, an architectural review `Flag`, or repeated review cycle failures.
-- Keep subagents out of git mutations and design-doc edits; handle draft-spec deletion and local commits solely in the Orchestrator, leaving pushes to the user.
-- Before starting the first increment, verify via `git status --porcelain -uall` that no unrelated edits exist aside from an untracked design doc so every increment diff stays isolated.
+- Keep the Orchestrator thin for loop state; delegate reading, probing, spec work, implementation, and review to fresh-context subagents in the same workspace.
+- Direct Spec Drafter and Spec Prober to apply their strongest codebase-grounded recommendation on local choices instead of asking the Orchestrator.
+- Keep each increment focused on its design-doc goal without future-increment scaffolding or guards for unproven edge cases.
+- Apply `AGENTS.md` `Architectural trade-offs`: execute clean origin-level reshapes and explicitly accepted trade-offs autonomously, and escalate any unapproved trade-off via `Skip and log` instead of bolting on workarounds or pausing the loop.
+- Keep subagents out of git mutations and design-doc edits; handle draft-spec cleanup, skipped-increment reverts, design-doc skip logs, and local commits only in the Orchestrator, leaving pushes to the user.
+- Before increment 1, run `git status --porcelain -uall` to confirm no unrelated edits exist aside from an untracked design doc, fix plan, or audit reports; stop immediately if unrelated edits exist.
 
 ## Increment loop
 
-Repeat steps 1 through 5 sequentially for each remaining increment in the design doc.
-
-For direct-execution items, skip steps 1 and 2 and run steps 3 through 5 against the design-doc item using separate fresh Implementer and Reviewer subagents.
+Repeat steps 1–5 sequentially for each actionable increment in the design doc or fix plan, skipping items already marked as awaiting user decision.
+For `direct-execution` items, skip steps 1–2 and run steps 3–5 against the plan item directly.
 
 ### 1. Probe and draft spec (Spec Drafter subagent)
 
-- Dispatch a fresh-context subagent to read the design doc, inspect target modules, and probe remaining increment assumptions via scratch probes outside the worktree.
-- Instruct it to write `docs/specs/drafts/YYYY-MM-DD-<increment-name>.md` using the `spec-driven-development` draft spec template.
-- Done when the draft spec is saved with grounded assumptions and no unresolved local choices, or a fundamental contradiction is escalated.
+- Inspect the design doc and target modules, probing uncertain assumptions in an external scratch directory while leaving the repository clean.
+- Save `docs/specs/drafts/YYYY-MM-DD-<increment-name>.md` using `Draft spec template`, or report an unapproved `AGENTS.md` architectural trade-off with probe evidence and options.
 
 ### 2. Probe and harden spec (Spec Prober subagent)
 
-- Dispatch a fresh-context subagent to read the design doc, draft spec, and touched modules independently.
-- Instruct it to verify boundary contracts, edge cases, and non-trivial claims via scratch probes outside the worktree, editing only the draft spec to fix defects.
-- Done when the draft spec is hardened in place with verified contracts and tasks, or a fundamental architectural contradiction is escalated to the user.
+- Independently inspect the design doc, draft spec, and touched modules, verifying boundary contracts, edge cases, and non-trivial claims via external scratch probes.
+- Edit only the draft spec to fix defects, or report an unapproved `AGENTS.md` architectural trade-off with probe evidence and options.
 
 ### 3. Implement (Implementer subagent)
 
-- Dispatch a fresh-context subagent to implement only the hardened draft spec scope, covering every executable acceptance criterion with falsifiable tests.
-- Instruct it to pass the `AGENTS.md` verification suite while leaving the draft spec, design doc, and git state untouched.
-- Done when the Implementer reports every acceptance criterion covered and the `AGENTS.md` verification suite passing.
+- Implement only the hardened draft spec or direct-execution item in the same workspace.
+- Cover every executable acceptance criterion with falsifiable tests, pass the `AGENTS.md` verification suite, and leave the draft spec, design doc, and git state untouched.
+- Stop without adding a workaround and report evidence and options if implementation uncovers an unapproved `AGENTS.md` architectural trade-off (for example, on a `direct-execution` item).
 
-### 4. Review and gate (Reviewer subagent)
+### 4. Review (Reviewer subagent)
 
-- Dispatch a fresh-context subagent to run `review-implementation` against the draft spec and uncommitted diff, actively probing changed paths and edge cases against real code.
-- Handle the verdict:
-  - On `Changes required`: Re-dispatch a fresh Implementer with the draft spec and findings, then re-review with a fresh Reviewer; escalate after 2 failed cycles as a design smell.
-  - On `Approve with flags`: Pause and escalate to the user when a `Flag` trades off architecture; pass otherwise, noting waived items for the final report.
-  - On `Approve`: Pass to step 5; `Minor` findings do not block advancement.
-- Done when no `Blocker` or architectural `Flag` remains unresolved.
+- Run `review-implementation` against the draft spec or direct-execution item and uncommitted diff in the same workspace.
+- On `Changes required`: Re-dispatch a fresh Implementer with the findings and re-review with a fresh Reviewer while distinct blockers resolve; if repeated cycles stall on the same underlying blocker without progress after testing the shared premise per `AGENTS.md`, trigger `Skip and log`.
+- On `Approve with flags`: Trigger `Skip and log` for any unapproved architectural `Flag`, carry durable-doc or skill-sync `Flag`s into step 5, and note other waived `Flag`s for the final report.
+- Done when no `Blocker` or unapproved architectural `Flag` remains, or when `Skip and log` handles the increment.
 
-### 5. Checkpoint and advance (Orchestrator)
+### 5. Fold docs and commit (Orchestrator)
 
-- Fold any lasting architectural, schema, DSL, or API changes from this increment into `docs/architecture.md`, and re-run doc or format checks when it changes.
-- Delete the finished increment's draft spec from `docs/specs/drafts/`.
-- Stage only this increment's code, test, and `docs/architecture.md` paths explicitly rather than running `git add -A`, leaving any untracked design doc unstaged.
-- Create a local Conventional Commit per `AGENTS.md`, then advance to the next increment.
-- Done when the increment is committed locally and `git status` is clean aside from any untracked design doc.
+- Update `docs/architecture.md` only when module boundaries, layering, or domain invariants change, distilling concepts instead of appending increment details; sync any `README.md` or repository skill flagged in step 4.
+- Re-run applicable doc or format checks whenever durable docs or skills change, then delete the finished draft spec when one exists.
+- Explicitly stage this increment's code, test, and updated doc or skill paths rather than `git add -A`, leaving the design doc, fix plan, and audit reports unstaged.
+- Create a local Conventional Commit per `AGENTS.md`, advancing only when `git status` is clean aside from the unstaged design doc, fix plan, or audit reports.
+
+### Skip and log (Orchestrator)
+
+Run this path whenever steps 1–4 report an unapproved `AGENTS.md` architectural trade-off or a stalled review blocker:
+
+- Restore tracked files modified by this increment and delete only files created by this increment (including its draft spec), leaving the design doc, fix plan, and audit reports intact.
+- Confirm `git status --porcelain -uall` is clean aside from the unstaged design doc, fix plan, or audit reports before continuing.
+- Append unbolded `Key: value` bullets under the increment in the design doc or fix plan recording `Status: skipped`, `Conflict`, `Evidence`, and `Options` for user triage.
+- Mark any later increment that depends on the skipped increment with `Status: blocked` referencing the skipped prerequisite, then continue the loop with remaining independent increments.
 
 ## Final report
 
-- After the last increment commits, report landed commit hashes, any waived `Minor` or non-architectural `Flag` notes, and final `git status`.
-- Leave any untracked design doc untouched for the user to archive or delete.
+- After all increments finish or are skipped, report landed commit hashes, skipped or blocked items (with the design doc or fix plan path where details were logged), waived `Minor` or non-architectural `Flag` notes, and final `git status`.
+- Leave the design doc, fix plan, and audit reports unstaged for user triage, archival, or re-runs.
+
+## Draft spec template
+
+```markdown
+# <Short Title>
+
+## Scope
+
+- In-scope: Concrete deliverables and behavioral changes.
+- Out-of-scope: Deferred capabilities and deliberately avoided patterns.
+
+## Design & Contracts
+
+- Decisions & rationale: Chosen architecture, module boundary, or data structure and why.
+- Invariants: Domain invariants, boundary contracts, and guarantees preserved.
+- Data contracts: Compact type signatures or schemas for new or modified AST/IR nodes, traits, or public CLI/API contracts (omit if none).
+
+## Acceptance Criteria
+
+- Scenario 1: <Behavior / Error Case>
+  - Given <precondition> / When <action> / Then <expected outcome>
+
+## Tasks
+
+1. <Vertical slice title>: Covering tests, implementation details, and affected file paths.
+```

@@ -1576,3 +1576,122 @@ fn test_span_edge_vertical_border_gating_and_runway_visibility() {
     assert!(!cache.has_visible_runway_style(StyleRole::data(), SpanEdge::Middle));
     assert!(cache.has_visible_runway_style(StyleRole::data(), SpanEdge::End));
 }
+
+#[test]
+fn test_preset_free_decimals_synthesizes_number_mask_and_opt_out() {
+    let default_theme = Theme::corporate_navy();
+    let mut cache = FormatCache::new(&default_theme).expect("valid theme");
+
+    // 1. Both measure and descriptor cells with preset: None, decimals: Some(d) match FormatPreset::Number for d in 0..=6
+    for d in 0..=6 {
+        let expected_mask = default_theme
+            .resolve_number_format(FormatPreset::Number, Some(d), None)
+            .unwrap();
+        for is_descriptor in [false, true] {
+            let none_key = CellFormatKey::new(
+                StyleRole::data(),
+                None,
+                Some(d),
+                None,
+                false,
+                is_descriptor,
+                0,
+            );
+            let num_key = CellFormatKey::new(
+                StyleRole::data(),
+                Some(FormatPreset::Number),
+                Some(d),
+                None,
+                false,
+                is_descriptor,
+                0,
+            );
+            let none_debug = format!("{:?}", cache.get_cell_format(&none_key).unwrap());
+            let num_debug = format!("{:?}", cache.get_cell_format(&num_key).unwrap());
+            assert_eq!(
+                none_debug, num_debug,
+                "preset: None with decimals: Some({d}) must match Number (is_descriptor={is_descriptor})"
+            );
+            assert!(
+                none_debug.contains(&format!("num_format: {:?}", expected_mask)),
+                "expected resolved Number mask {expected_mask:?}, got {none_debug}"
+            );
+        }
+    }
+
+    // 2. Companion cells with preset: None, decimals: None preserve general (measure) and native General (descriptor)
+    let measure_none = format!(
+        "{:?}",
+        cache
+            .get_cell_format(&CellFormatKey::new(
+                StyleRole::data(),
+                None,
+                None,
+                None,
+                false,
+                false,
+                0
+            ))
+            .unwrap()
+    );
+    let desc_none = format!(
+        "{:?}",
+        cache
+            .get_cell_format(&CellFormatKey::new(
+                StyleRole::data(),
+                None,
+                None,
+                None,
+                false,
+                true,
+                0
+            ))
+            .unwrap()
+    );
+    assert!(measure_none.contains(r#"num_format: "General_);(General);0_);@_)""#));
+    assert!(desc_none.contains(r#"num_format: """#));
+
+    // 3. Direct FormatCache opt-out: "General", "general", "" suppress custom num_format
+    for opt_out in ["General", "general", "GENERAL", ""] {
+        let mut t = Theme::corporate_navy();
+        t.number_formats.number = opt_out.to_string();
+        let mut opt_cache = FormatCache::new(&t).expect("valid cache");
+        for is_descriptor in [false, true] {
+            let key = CellFormatKey::new(
+                StyleRole::data(),
+                None,
+                Some(2),
+                None,
+                false,
+                is_descriptor,
+                0,
+            );
+            let dbg = format!("{:?}", opt_cache.get_cell_format(&key).unwrap());
+            assert!(
+                dbg.contains(r#"num_format: """#),
+                "opt-out number={opt_out:?} must emit native General: {dbg}"
+            );
+        }
+    }
+
+    // 4. Validated theme opt-out templates ("General{dec}" and "{dec}") at decimals: Some(0) emit native General
+    for template in ["General{dec}", "{dec}"] {
+        let mut t = Theme::corporate_navy();
+        t.number_formats.number = template.to_string();
+        t.validate().expect("template with {dec} must validate");
+        let mut opt_cache = FormatCache::new(&t).expect("valid cache");
+        let key0 = CellFormatKey::new(StyleRole::data(), None, Some(0), None, false, false, 0);
+        let dbg0 = format!("{:?}", opt_cache.get_cell_format(&key0).unwrap());
+        assert!(
+            dbg0.contains(r#"num_format: """#),
+            "template={template:?} at decimals=0 must emit native General: {dbg0}"
+        );
+    }
+
+    // 5. Public single-line header methods remain unwrapped
+    assert!(format!("{:?}", cache.super_header_format()).contains("text_wrap: false"));
+    assert!(format!("{:?}", cache.col_header_format(false)).contains("text_wrap: false"));
+    assert!(format!("{:?}", cache.col_header_format(true)).contains("text_wrap: false"));
+    assert!(format!("{:?}", cache.col_header_upper_format(false)).contains("text_wrap: false"));
+    assert!(format!("{:?}", cache.col_header_upper_format(true)).contains("text_wrap: false"));
+}

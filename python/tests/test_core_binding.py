@@ -9,6 +9,7 @@ from typing import cast
 
 import f8
 import f8._core as core_module
+import f8.model as model_module
 import pytest
 from f8 import (
     BandSpecDict,
@@ -115,7 +116,8 @@ def test_scenario_1_in_memory_compilation_and_emission(
     sample_model: SampleModelFixture,
 ) -> None:
     manifest, tables = sample_model
-    assert f8.compile is core_compile
+    assert f8.compile is model_module.compile
+    assert f8.compile is not core_compile
     default_theme = f8.default_theme()
     assert default_theme["name"] == "corporate_navy"
     palette = default_theme["palette"]
@@ -269,13 +271,10 @@ def test_scenario_6_cyclic_dependency_error() -> None:
         core_compile(manifest, tables)
 
     err = exc_info.value
-    assert isinstance(err, CycleDetectedError)
+    assert type(err) is CycleDetectedError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "cycle")
-    assert isinstance(err.cycle, list)
-    assert len(err.cycle) >= 2
-    assert hasattr(err, "message")
-    assert "Circular dependency" in err.message or "cycle" in err.message.lower()
+    assert err.cycle == ['T["a", "val"]', 'T["b", "val"]', 'T["a", "val"]']
+    assert "Circular dependency" in err.message
 
 
 def test_scenario_7_reference_resolution_error() -> None:
@@ -307,11 +306,45 @@ def test_scenario_7_reference_resolution_error() -> None:
         core_compile(manifest, tables)
 
     err = exc_info.value
-    assert isinstance(err, ReferenceResolutionError)
+    assert type(err) is ReferenceResolutionError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "coordinate")
-    assert hasattr(err, "target_table")
+    assert err.coordinate == 'T["a", "val"]'
     assert err.target_table == "NONEXISTENT"
+    assert err.row is None
+    assert err.col is None
+    assert "NONEXISTENT" in err.message
+
+    # Unknown column reference populates coordinate, target_table, and col
+    unknown_col_tables: list[TableSpecDict] = [
+        {
+            "id": "T",
+            "title": "Table",
+            "columns": [
+                {"kind": "data", "id": "desc", "role": "descriptor", "headers": ["Desc"]},
+                {"kind": "data", "id": "val", "headers": ["Val"]},
+            ],
+            "rows": [
+                {
+                    "kind": "data",
+                    "id": "a",
+                    "expr": 'T["a", "unknown_col"]',
+                    "cells": {"desc": "Row A"},
+                }
+            ],
+        }
+    ]
+
+    with pytest.raises(ReferenceResolutionError) as col_exc_info:
+        core_compile(manifest, unknown_col_tables)
+
+    col_err = col_exc_info.value
+    assert type(col_err) is ReferenceResolutionError
+    assert isinstance(col_err, F8Error)
+    assert col_err.coordinate == 'T["a", "val"]'
+    assert col_err.target_table == "T"
+    assert col_err.row is None
+    assert col_err.col == "unknown_col"
+    assert "unknown_col" in col_err.message
 
 
 def test_scenario_8_formula_syntax_parse_error() -> None:
@@ -343,14 +376,47 @@ def test_scenario_8_formula_syntax_parse_error() -> None:
         core_compile(manifest, tables)
 
     err = exc_info.value
-    assert isinstance(err, FormulaParseError)
+    assert type(err) is FormulaParseError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "table")
     assert err.table == "T"
-    assert hasattr(err, "row")
-    assert hasattr(err, "col")
-    assert hasattr(err, "token_offset")
-    assert hasattr(err, "message")
+    assert err.row == "a"
+    assert err.col is None
+    assert err.token_offset is None
+    assert "end of" in err.message.lower()
+
+    # Cell-level token syntax error populates row, col, and exact token_offset
+    cell_tables: list[TableSpecDict] = [
+        {
+            "id": "T",
+            "title": "Table",
+            "columns": [
+                {"kind": "data", "id": "desc", "role": "descriptor", "headers": ["Desc"]},
+                {"kind": "data", "id": "val", "headers": ["Val"]},
+            ],
+            "rows": [
+                {
+                    "kind": "data",
+                    "id": "a",
+                    "cells": {
+                        "desc": "Row A",
+                        "val": {"expr": "100 + * 2"},
+                    },
+                }
+            ],
+        }
+    ]
+
+    with pytest.raises(FormulaParseError) as cell_exc_info:
+        core_compile(manifest, cell_tables)
+
+    cell_err = cell_exc_info.value
+    assert type(cell_err) is FormulaParseError
+    assert isinstance(cell_err, F8Error)
+    assert cell_err.table == "T"
+    assert cell_err.row == "a"
+    assert cell_err.col == "val"
+    assert cell_err.token_offset == 6
+    assert "unexpected" in cell_err.message.lower()
 
 
 def test_scenario_9_specification_error() -> None:
@@ -387,11 +453,12 @@ def test_scenario_9_specification_error() -> None:
         core_compile(manifest, tables)
 
     err = exc_info.value
-    assert isinstance(err, SpecificationError)
+    assert type(err) is SpecificationError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "table")
-    assert hasattr(err, "reason")
+    assert err.table == "T"
     assert "duplicate" in err.reason.lower()
+    assert "dup" in err.reason
+    assert "duplicate" in err.message.lower()
 
     # Empty column group raises SpecificationError with table attribute
     empty_group_tables: list[TableSpecDict] = [
@@ -422,18 +489,16 @@ def test_scenario_10_inspection_entity_not_found(
     with pytest.raises(InspectionError) as exc_info:
         compiled.inspect_cell("NONEXISTENT", "r", "c")
     err = exc_info.value
-    assert isinstance(err, InspectionError)
+    assert type(err) is InspectionError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "entity")
-    assert "NONEXISTENT" in err.entity
+    assert err.entity == 'NONEXISTENT["r", "c"]'
 
     with pytest.raises(InspectionError) as exc_info:
         compiled.inspect_table("UNKNOWN_TABLE")
     err = exc_info.value
-    assert isinstance(err, InspectionError)
+    assert type(err) is InspectionError
     assert isinstance(err, F8Error)
-    assert hasattr(err, "entity")
-    assert "UNKNOWN_TABLE" in err.entity
+    assert err.entity == "UNKNOWN_TABLE"
 
 
 def test_scenario_11_save_workbook_str_and_path(
@@ -538,7 +603,7 @@ def test_scenario_12_typeddict_contracts_and_schema_compatibility() -> None:
         ],
     }
 
-    compiled = core_compile(manifest, [table])
+    compiled = f8.compile(manifest, [table])
     assert isinstance(compiled, CompiledModel)
     summary = compiled.summary()
     assert summary["model_name"] == "TypedModel"
@@ -2678,9 +2743,9 @@ def test_pyerr_setattr_failure_propagates_without_swallowing(
 
 
 def test_pyo3_class_and_exception_module_metadata() -> None:
-    exported_types: tuple[type[object], ...] = (
-        CompiledModel,
-        RecomputedModel,
+    native_exported_types: tuple[type[object], ...] = (
+        core_module._CompiledModel,
+        core_module._RecomputedModel,
         F8Error,
         CycleDetectedError,
         ReferenceResolutionError,
@@ -2689,9 +2754,19 @@ def test_pyo3_class_and_exception_module_metadata() -> None:
         InspectionError,
         EmissionError,
     )
-    for cls in exported_types:
+    for cls in native_exported_types:
         assert cls.__module__ == "f8._core", f"{cls.__name__}.__module__ was {cls.__module__!r}"
         assert inspect.getmodule(cls) is core_module, (
+            f"inspect.getmodule({cls.__name__}) was {inspect.getmodule(cls)!r}"
+        )
+
+    python_wrapper_types: tuple[type[object], ...] = (
+        CompiledModel,
+        RecomputedModel,
+    )
+    for cls in python_wrapper_types:
+        assert cls.__module__ == "f8.model", f"{cls.__name__}.__module__ was {cls.__module__!r}"
+        assert inspect.getmodule(cls) is model_module, (
             f"inspect.getmodule({cls.__name__}) was {inspect.getmodule(cls)!r}"
         )
 
@@ -2790,10 +2865,17 @@ def test_compile_large_integer_i128_u128_literals_and_invalid_cell_inputs() -> N
     large_cases: tuple[int, ...] = (
         10**20,
         -(10**20),
-        2**128 - 1,
-        -(2**127),
         2**64,
         -(2**63) - 1,
+        2**100,
+        2**128 - 1,
+        -(2**127),
+        2**128,
+        -(2**127) - 1,
+        10**40,
+        -(10**40),
+        10**308,
+        -(10**308),
     )
 
     for value in large_cases:
@@ -2814,7 +2896,47 @@ def test_compile_large_integer_i128_u128_literals_and_invalid_cell_inputs() -> N
         )
         assert compiled_kind_last_detailed.num("T", "r1", "c1") == expected
 
-    # Formula referencing bare and detailed i128/u128 inputs evaluates cleanly end-to-end.
+        cf_table = cast(
+            TableInput,
+            cast(
+                object,
+                {
+                    "id": "T",
+                    "title": "Large Int CF",
+                    "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                    "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+                    "conditional_formats": [
+                        {
+                            "rows": ["r1"],
+                            "cols": ["c1"],
+                            "rule": {
+                                "kind": "cell_compare",
+                                "op": "greater_than",
+                                "value": {"kind": "number", "value": value},
+                                "style": {"tone": "positive"},
+                            },
+                        },
+                        {
+                            "rows": ["r1"],
+                            "cols": ["c1"],
+                            "rule": {
+                                "kind": "two_color_scale",
+                                "min": {"kind": "number", "value": value},
+                                "max": {"kind": "highest"},
+                            },
+                        },
+                    ],
+                },
+            ),
+        )
+        compiled_cf = f8.compile(manifest, [cf_table])
+        assert compiled_cf.num("T", "r1", "c1") == 1.0
+
+        assert core_module.format_cell_value(
+            cast(CellValueDict, cast(object, {"Number": value}))
+        ) == core_module.format_cell_value({"Number": expected})
+
+    # Formula referencing bare and detailed large integer inputs evaluates cleanly end-to-end.
     formula_tables: list[TableSpecDict] = [
         {
             "id": "T",
@@ -2836,12 +2958,86 @@ def test_compile_large_integer_i128_u128_literals_and_invalid_cell_inputs() -> N
     assert compiled_formula.num("T", "neg", "c1") == float(-(10**20))
     assert compiled_formula.num("T", "sum", "c1") == 0.0
 
-    # Out-of-range integers (> u128::MAX or < i128::MIN) still raise SpecificationError.
-    for overflow_val in (10**400, -(10**400), 2**128, -(2**127) - 1):
+    # Non-finite f64-overflowing integers raise SpecificationError everywhere.
+    for overflow_val in (10**309, -(10**309), 10**400, -(10**400), 2**1024, -(2**1024)):
         with pytest.raises(SpecificationError):
             _compile_single_cell(overflow_val)
         with pytest.raises(SpecificationError):
             _compile_single_cell({"value": overflow_val})
+        with pytest.raises(SpecificationError):
+            _compile_single_cell(overflow_val, kind_last=True)
+        with pytest.raises(SpecificationError):
+            core_module.format_cell_value(
+                cast(CellValueDict, cast(object, {"Number": overflow_val}))
+            )
+        cf_overflow_rules: tuple[object, ...] = (
+            {
+                "kind": "cell_compare",
+                "op": "greater_than",
+                "value": {"kind": "number", "value": overflow_val},
+                "style": {"tone": "positive"},
+            },
+            {
+                "kind": "two_color_scale",
+                "min": {"kind": "number", "value": overflow_val},
+                "max": {"kind": "highest"},
+            },
+        )
+        for cf_rule in cf_overflow_rules:
+            cf_overflow_table = cast(
+                TableInput,
+                cast(
+                    object,
+                    {
+                        "id": "T",
+                        "title": "Overflow CF",
+                        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+                        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+                        "conditional_formats": [{"rows": ["r1"], "cols": ["c1"], "rule": cf_rule}],
+                    },
+                ),
+            )
+            with pytest.raises(SpecificationError):
+                f8.compile(manifest, [cf_overflow_table])
+
+    # Oversized finite integers are still rejected in integer-typed fields.
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value({"Number": 1.0}, "number", decimals=10**40)
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": 1.0, "decimals": 10**40})
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": 1.0, "decimals": 10**40}, kind_last=True)
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": 1.0, "indent": 10**40})
+    with pytest.raises(SpecificationError):
+        _compile_single_cell({"value": 1.0, "indent": 10**40}, kind_last=True)
+    oversized_gap_manifest = cast(
+        ManifestInput,
+        cast(
+            object,
+            {
+                "model_name": "GapOverflow",
+                "sheets": [
+                    {
+                        "name": "Main",
+                        "bands": [
+                            {"lanes": [{"tables": ["T1"]}]},
+                            {"gap": 10**40, "lanes": [{"tables": ["T2"]}]},
+                        ],
+                    }
+                ],
+            },
+        ),
+    )
+    t1: TableSpecDict = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+    t2: TableSpecDict = {**t1, "id": "T2"}
+    with pytest.raises(SpecificationError):
+        f8.compile(oversized_gap_manifest, [t1, t2])
 
     # Unknown fields in DetailedCellInput still fail strictly with SpecificationError.
     with pytest.raises(SpecificationError, match="unknown field"):
@@ -3134,3 +3330,439 @@ def test_raw_compile_canonical_lowercase_currency_public_exports_and_cell_value_
     assert len(errs) == 1
     err_code: ExcelErrorCode = errs[0]["error"]
     assert err_code == "#DIV/0!"
+
+
+def test_strict_depythonize_rejects_non_bools_for_bool_fields(
+    sample_model: SampleModelFixture,
+    tmp_path: Path,
+) -> None:
+    manifest, tables = sample_model
+    compiled = core_compile(manifest, tables)
+
+    t1: TableSpecDict = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+    t2: TableSpecDict = {**t1, "id": "T2"}
+
+    bad_bools: tuple[object, ...] = ("false", 1, 0, [1], None)
+
+    for bad in bad_bools:
+        # EmissionOptions across emit_workbook and save
+        for opt_key in ("strict", "values_only", "omit_formula_cache"):
+            opts = cast(f8.EmissionOptions, cast(object, {opt_key: bad}))
+            with pytest.raises(SpecificationError) as exc_emit:
+                compiled.emit_workbook(opts)
+            assert isinstance(exc_emit.value, F8Error)
+            with pytest.raises(SpecificationError) as exc_save:
+                compiled.save(tmp_path / "bad_opts.xlsx", opts)
+            assert isinstance(exc_save.value, F8Error)
+
+        # SheetSpec.show_gridlines
+        bad_gridlines = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "sheets": [
+                        {
+                            "name": "S1",
+                            "show_gridlines": bad,
+                            "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                        }
+                    ],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_gridlines, [t1])
+
+        # TableSpec.collapsible
+        bad_collapsible = cast(
+            TableInput,
+            cast(object, {**t1, "collapsible": bad}),
+        )
+        ok_manifest: ProjectManifestDict = {
+            "model_name": "M",
+            "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
+        }
+        with pytest.raises(SpecificationError):
+            f8.compile(ok_manifest, [bad_collapsible])
+
+        # BandSpec.page_break_before
+        bad_break = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "sheets": [
+                        {
+                            "name": "S1",
+                            "print": {"paper_size": "a4"},
+                            "bands": [
+                                {"lanes": [{"tables": ["T1"]}]},
+                                {"page_break_before": bad, "lanes": [{"tables": ["T2"]}]},
+                            ],
+                        }
+                    ],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_break, [t1, t2])
+
+        # SheetPrintSpec.center_horizontally
+        bad_center = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "sheets": [
+                        {
+                            "name": "S1",
+                            "print": {"paper_size": "a4", "center_horizontally": bad},
+                            "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                        }
+                    ],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_center, [t1])
+
+        # TypographyConfig.section_header_underline
+        bad_theme = f8.default_theme()
+        typo = cast(dict[str, object], bad_theme["typography"])
+        typo["section_header_underline"] = bad
+        bad_typo_manifest = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "theme": bad_theme,
+                    "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_typo_manifest, [t1])
+
+        # format_cell_value({"Boolean": ...})
+        with pytest.raises(SpecificationError):
+            core_module.format_cell_value(cast(CellValueDict, cast(object, {"Boolean": bad})))
+
+
+def test_strict_depythonize_rejects_bools_for_numeric_fields() -> None:
+    t1: TableSpecDict = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+    t2: TableSpecDict = {**t1, "id": "T2"}
+    base_manifest: ProjectManifestDict = {
+        "model_name": "M",
+        "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
+    }
+
+    for b in (True, False):
+        # freeze_panes row and col
+        for fp in ({"row": b, "col": 0}, {"row": 0, "col": b}):
+            m = cast(
+                ManifestInput,
+                cast(
+                    object,
+                    {
+                        "model_name": "M",
+                        "sheets": [
+                            {
+                                "name": "S1",
+                                "freeze_panes": fp,
+                                "bands": [{"lanes": [{"tables": ["T1"]}]}],
+                            }
+                        ],
+                    },
+                ),
+            )
+            with pytest.raises(SpecificationError, match="boolean"):
+                f8.compile(m, [t1])
+
+        # band.gap, band.lane_gap, lane.table_gap
+        band_manifests: tuple[object, ...] = (
+            {
+                "model_name": "M",
+                "sheets": [
+                    {
+                        "name": "S1",
+                        "bands": [
+                            {"lanes": [{"tables": ["T1"]}]},
+                            {"gap": b, "lanes": [{"tables": ["T2"]}]},
+                        ],
+                    }
+                ],
+            },
+            {
+                "model_name": "M",
+                "sheets": [
+                    {
+                        "name": "S1",
+                        "bands": [
+                            {
+                                "lane_gap": b,
+                                "lanes": [{"tables": ["T1"]}, {"tables": ["T2"]}],
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                "model_name": "M",
+                "sheets": [
+                    {
+                        "name": "S1",
+                        "bands": [{"lanes": [{"tables": ["T1", "T2"], "table_gap": b}]}],
+                    }
+                ],
+            },
+        )
+        for raw_m in band_manifests:
+            with pytest.raises(SpecificationError, match="boolean"):
+                f8.compile(cast(ManifestInput, raw_m), [t1, t2])
+
+        # theme.metrics.min_col_width, typography.data_size, currency_decimals
+        for section, key in (
+            ("metrics", "min_col_width"),
+            ("typography", "data_size"),
+        ):
+            th = f8.default_theme()
+            cast(dict[str, object], th[section])[key] = b
+            m_th = cast(
+                ManifestInput,
+                cast(object, {**base_manifest, "theme": th}),
+            )
+            with pytest.raises(SpecificationError, match="boolean"):
+                f8.compile(m_th, [t1])
+
+        th_dec = f8.default_theme()
+        nf = cast(dict[str, object], th_dec["number_formats"])
+        cast(dict[str, object], nf["defaults"])["currency_decimals"] = b
+        with pytest.raises(SpecificationError, match="boolean"):
+            f8.compile(cast(ManifestInput, cast(object, {**base_manifest, "theme": th_dec})), [t1])
+
+        # format_cell_value: Number, decimals, format_defaults
+        with pytest.raises(SpecificationError, match="boolean"):
+            core_module.format_cell_value(cast(CellValueDict, cast(object, {"Number": b})))
+        with pytest.raises(SpecificationError, match="boolean"):
+            core_module.format_cell_value({"Number": 1.0}, "number", decimals=cast(int, b))
+        with pytest.raises(SpecificationError, match="boolean"):
+            core_module.format_cell_value(
+                {"Number": 1.0},
+                "currency",
+                format_defaults=cast(
+                    f8.FormatDefaults,
+                    cast(
+                        object,
+                        {
+                            "currency_decimals": b,
+                            "number_decimals": 0,
+                            "percentage_decimals": 1,
+                            "multiple_decimals": 1,
+                            "basis_points_decimals": 0,
+                        },
+                    ),
+                ),
+            )
+
+        # Conditional format numeric thresholds and scale anchors
+        cf_rules: tuple[object, ...] = (
+            {
+                "kind": "cell_compare",
+                "op": "greater_than",
+                "value": {"kind": "number", "value": b},
+                "style": {"tone": "positive"},
+            },
+            {
+                "kind": "two_color_scale",
+                "min": {"kind": "number", "value": b},
+                "max": {"kind": "highest"},
+            },
+            {
+                "kind": "two_color_scale",
+                "min": {"kind": "percentile", "value": b},
+                "max": {"kind": "highest"},
+            },
+        )
+        for cf_rule in cf_rules:
+            cf_tbl = cast(
+                TableInput,
+                cast(
+                    object,
+                    {
+                        **t1,
+                        "conditional_formats": [
+                            {"rows": ["r1"], "cols": ["c1"], "rule": cf_rule},
+                        ],
+                    },
+                ),
+            )
+            with pytest.raises(SpecificationError, match="boolean"):
+                f8.compile(base_manifest, [cf_tbl])
+
+
+def test_strict_depythonize_rejects_bare_strings_sets_unit_maps_and_duck_numerics() -> None:
+    from decimal import Decimal
+
+    class _IndexLike:
+        def __index__(self) -> int:
+            return 1
+
+    class _FloatLike:
+        def __float__(self) -> float:
+            return 1.5
+
+    t1: TableSpecDict = {
+        "id": "T1",
+        "title": "T1",
+        "columns": [{"kind": "data", "id": "c1", "headers": ["C1"]}],
+        "rows": [{"kind": "data", "id": "r1", "cells": {"c1": 1.0}}],
+    }
+    t2: TableSpecDict = {**t1, "id": "T2"}
+    base_manifest: ProjectManifestDict = {
+        "model_name": "M",
+        "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": ["T1"]}]}]}],
+    }
+    compiled = f8.compile(base_manifest, [t1])
+
+    # 1. Bare str, bytes, bytearray, set, frozenset rejected for sequence fields
+    for bad_seq in ("T1", b"T1", bytearray(b"T1"), {"T1"}, frozenset({"T1"})):
+        bad_lane_m = cast(
+            ManifestInput,
+            cast(
+                object,
+                {
+                    "model_name": "M",
+                    "sheets": [{"name": "S1", "bands": [{"lanes": [{"tables": bad_seq}]}]}],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(bad_lane_m, [t1])
+
+    for bad_seq in ("Sub", b"Sub", bytearray(b"Sub"), {"Sub"}, frozenset({"Sub"})):
+        bad_sub_t = cast(TableInput, cast(object, {**t1, "subtitles": bad_seq}))
+        with pytest.raises(SpecificationError):
+            f8.compile(base_manifest, [bad_sub_t])
+
+    for bad_seq in ("r1", b"r1", bytearray(b"r1"), {"r1"}, frozenset({"r1"})):
+        bad_cf_t = cast(
+            TableInput,
+            cast(
+                object,
+                {
+                    **t1,
+                    "conditional_formats": [
+                        {
+                            "rows": bad_seq,
+                            "cols": ["c1"],
+                            "rule": {
+                                "kind": "cell_compare",
+                                "op": "greater_than",
+                                "value": {"kind": "number", "value": 0.0},
+                                "style": {"tone": "positive"},
+                            },
+                        }
+                    ],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(base_manifest, [bad_cf_t])
+
+    # 2. Dict-wrapped unit variants rejected strictly
+    for payload in ({"Empty": 123}, {"Empty": None}):
+        with pytest.raises(SpecificationError):
+            core_module.format_cell_value(cast(CellValueDict, cast(object, payload)))
+
+    for fmt_payload in ({"currency": 123}, {"currency": None}):
+        with pytest.raises(SpecificationError):
+            core_module.format_cell_value(
+                {"Number": 1.0},
+                format=cast(f8.FormatPreset, cast(object, fmt_payload)),
+            )
+
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(
+            {"Number": 1.0},
+            currency=cast(CurrencyCode, cast(object, {"usd": 123})),
+        )
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(cast(CellValueDict, cast(object, {"Error": {"Div0": 123}})))
+    with pytest.raises(SpecificationError):
+        compiled.diagnostics(severity=cast(f8.DiagnosticSeverity, cast(object, {"error": 123})))
+    with pytest.raises(SpecificationError):
+        compiled.diagnostics(
+            codes=cast(list[f8.DiagnosticCode], cast(object, [{"RUNTIME_ERROR": 123}]))
+        )
+
+    # 3. Duck-typed numeric objects (Decimal, __index__, __float__) rejected strictly
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(cast(CellValueDict, cast(object, {"Number": Decimal("1.5")})))
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(cast(CellValueDict, cast(object, {"Number": _FloatLike()})))
+    with pytest.raises(SpecificationError):
+        core_module.format_cell_value(
+            {"Number": 1.0},
+            "number",
+            decimals=cast(int, _IndexLike()),
+        )
+
+    dec_theme = f8.default_theme()
+    cast(dict[str, object], dec_theme["metrics"])["min_col_width"] = Decimal("12.5")
+    with pytest.raises(SpecificationError):
+        f8.compile(cast(ManifestInput, cast(object, {**base_manifest, "theme": dec_theme})), [t1])
+
+    idx_gap_manifest = cast(
+        ManifestInput,
+        cast(
+            object,
+            {
+                "model_name": "M",
+                "sheets": [
+                    {
+                        "name": "S1",
+                        "bands": [
+                            {"lanes": [{"tables": ["T1"]}]},
+                            {"gap": _IndexLike(), "lanes": [{"tables": ["T2"]}]},
+                        ],
+                    }
+                ],
+            },
+        ),
+    )
+    with pytest.raises(SpecificationError):
+        f8.compile(idx_gap_manifest, [t1, t2])
+
+    for duck_val in (Decimal("1.5"), _IndexLike(), _FloatLike()):
+        duck_table = cast(
+            TableInput,
+            cast(
+                object,
+                {
+                    **t1,
+                    "rows": [{"kind": "data", "id": "r1", "cells": {"c1": duck_val}}],
+                },
+            ),
+        )
+        with pytest.raises(SpecificationError):
+            f8.compile(base_manifest, [duck_table])
+
+    # 4. Non-finite PyFloat values are preserved into core formatting (e.g. "#NUM!")
+    assert core_module.format_cell_value({"Number": math.nan}) == "#NUM!"
+    assert core_module.format_cell_value({"Number": math.inf}) == "#NUM!"
+    assert core_module.format_cell_value({"Number": -math.inf}) == "#NUM!"

@@ -184,6 +184,16 @@ pub enum ModelError {
     },
 
     #[error(
+        "Sheet '{sheet}': band {band_index}, lane {lane_index} table '{table}' cannot enable 'collapsible' inside a multi-lane band"
+    )]
+    CollapsibleTableInMultiLaneBand {
+        sheet: String,
+        band_index: usize,
+        lane_index: usize,
+        table: TableId,
+    },
+
+    #[error(
         "Table '{table}': table id must be a valid f8 identifier ([A-Za-z0-9_]+ with at least one letter or '_', excluding 'TRUE', 'FALSE', '_', and scientific notation)"
     )]
     InvalidTableId { table: TableId },
@@ -204,8 +214,21 @@ pub enum ModelError {
     #[error("Invalid hex color code '{color}' in theme for field '{field}'")]
     InvalidThemeColor { field: String, color: String },
 
-    #[error("Invalid theme metric '{metric}': expected positive finite value, found {value}")]
-    InvalidThemeMetric { metric: String, value: f64 },
+    #[error(
+        "Invalid theme metric '{metric}': expected finite value in {min}..={max}, found {value}"
+    )]
+    InvalidThemeMetric {
+        metric: String,
+        value: f64,
+        min: f64,
+        max: f64,
+    },
+
+    #[error("Invalid theme font_family '{font_family}': {reason}")]
+    InvalidThemeFontFamily {
+        font_family: String,
+        reason: &'static str,
+    },
 
     #[error(
         "Invalid theme column width bounds: max_col_width ({max_col_width}) must be greater than or equal to min_col_width ({min_col_width})"
@@ -220,6 +243,9 @@ pub enum ModelError {
 
     #[error("Theme format template for 'currency' must contain '{{sym}}' placeholder")]
     MissingCurrencySymbolPlaceholder,
+
+    #[error("Decimal precision ({decimals}) exceeds maximum supported precision ({max})")]
+    DecimalPrecisionOutOfBounds { decimals: u32, max: u32 },
 
     #[error(
         "Theme format for '{preset}' specifies precision ({decimals}) exceeding maximum supported precision ({max})"

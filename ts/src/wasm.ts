@@ -1,4 +1,5 @@
 import { F8Error, toF8Error } from "./errors.js"
+import { stringifyStrict } from "./json.js"
 import type { WasmCompiledModelBinding } from "./model.js"
 import type {
   CellValueDict,
@@ -11,7 +12,6 @@ import initWasm, {
   defaultTheme as wasmDefaultTheme,
   formatCellValue as wasmFormatCellValue,
   initSync as initWasmSync,
-  renderCheckReportMarkdown as wasmRenderCheckReportMarkdown,
   type InitInput,
   type InitOutput,
 } from "../wasm/f8_wasm.js"
@@ -148,11 +148,7 @@ export function compileWasm(
 
 export function formatCellValue(req: CellFormatRequest): string {
   ensureInitSync()
-  const payload = {
-    value: req.value,
-    format: req.format,
-    decimals: req.decimals,
-    currency: req.currency,
+  const payload: Record<string, unknown> = {
     unit: req.unit,
     format_defaults:
       req.formatDefaults !== null && req.formatDefaults !== undefined
@@ -165,17 +161,20 @@ export function formatCellValue(req: CellFormatRequest): string {
           }
         : null,
   }
-  try {
-    return wasmFormatCellValue(JSON.stringify(payload))
-  } catch (err: unknown) {
-    throw toF8Error(err)
+  if (req.value !== undefined) {
+    payload.value = req.value
   }
-}
-
-export function renderCheckReportMarkdown(reportJson: string): string {
-  ensureInitSync()
+  if (req.format !== undefined) {
+    payload.format = req.format
+  }
+  if (req.decimals !== undefined) {
+    payload.decimals = req.decimals
+  }
+  if (req.currency !== undefined) {
+    payload.currency = req.currency
+  }
   try {
-    return wasmRenderCheckReportMarkdown(reportJson)
+    return wasmFormatCellValue(stringifyStrict(payload))
   } catch (err: unknown) {
     throw toF8Error(err)
   }

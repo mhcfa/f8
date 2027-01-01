@@ -5,7 +5,7 @@ use f8_core::compiler::emission::EmissionOptions;
 use f8_core::compiler::error::CompilerError;
 use f8_core::compiler::ir::CellId;
 use f8_core::compiler::{
-    CheckOptions, CheckReport, CompiledModel, DependencyTraceFormat, DependencyTraceOptions,
+    ActionSyntax, CheckOptions, CompiledModel, DependencyTraceFormat, DependencyTraceOptions,
     DiagnosticCode, DiagnosticFilter, DiagnosticSeverity, ModelMarkdownDetail,
     ModelMarkdownOptions, RecomputedModel, parse_coordinate_tokens,
 };
@@ -13,17 +13,18 @@ use f8_core::model::id::{SheetId, TableId};
 use f8_core::model::table::ValueLiteral;
 use f8_core::value::CellValue;
 use indexmap::IndexMap;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyString, PyTuple};
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyString, PyTuple};
 
+use crate::de::depythonize_strict;
 use crate::error::{
     make_emission_error, make_specification_error, map_compiler_error, map_inspection_error,
     map_pythonize_error,
 };
 
-/// Compiled, verified, and evaluated financial model ready for auditing and `.xlsx` emission.
-#[pyclass(name = "CompiledModel", module = "f8._core", frozen)]
+/// Native compiled, verified, and evaluated financial model handle ready for auditing and `.xlsx` emission.
+#[pyclass(name = "_CompiledModel", module = "f8._core", frozen)]
 pub struct PyCompiledModel {
     pub(crate) inner: Arc<CompiledModel>,
 }
@@ -36,8 +37,8 @@ impl PyCompiledModel {
     }
 }
 
-/// Immutable, value-only recomputed view over a compiled financial model.
-#[pyclass(name = "RecomputedModel", module = "f8._core", frozen)]
+/// Native immutable, value-only recomputed view handle over a compiled financial model.
+#[pyclass(name = "_RecomputedModel", module = "f8._core", frozen)]
 pub struct PyRecomputedModel {
     pub(crate) inner: RecomputedModel,
 }
@@ -261,7 +262,10 @@ fn parse_opt_string_seq(
     if obj.is_none() {
         return Ok(None);
     }
-    if obj.is_instance_of::<PyString>() || obj.is_instance_of::<PyBytes>() {
+    if obj.is_instance_of::<PyString>()
+        || obj.is_instance_of::<PyBytes>()
+        || obj.is_instance_of::<PyByteArray>()
+    {
         let msg = format!("Invalid '{name}': expected a sequence of str, not str/bytes");
         return Err(make_specification_error(py, msg.clone(), None, msg)?);
     }
@@ -291,7 +295,10 @@ fn parse_opt_codes(
     if obj.is_none() {
         return Ok(None);
     }
-    if obj.is_instance_of::<PyString>() || obj.is_instance_of::<PyBytes>() {
+    if obj.is_instance_of::<PyString>()
+        || obj.is_instance_of::<PyBytes>()
+        || obj.is_instance_of::<PyByteArray>()
+    {
         let msg = "Invalid 'codes': expected a sequence of DiagnosticCode strings, not str/bytes"
             .to_string();
         return Err(make_specification_error(py, msg.clone(), None, msg)?);
@@ -304,7 +311,7 @@ fn parse_opt_codes(
     for item in iter {
         let elem = item?;
         let code: DiagnosticCode =
-            pythonize::depythonize(&elem).map_err(|e| map_pythonize_error(py, e))?;
+            depythonize_strict(&elem).map_err(|e| map_pythonize_error(py, e))?;
         out.push(code);
     }
     Ok(Some(out))
@@ -321,26 +328,52 @@ fn parse_opt_severity(
         return Ok(None);
     }
     let sev: DiagnosticSeverity =
-        pythonize::depythonize(obj).map_err(|e| map_pythonize_error(py, e))?;
+        depythonize_strict(obj).map_err(|e| map_pythonize_error(py, e))?;
     Ok(Some(sev))
 }
 
-fn parse_opt_bool(
-    py: Python<'_>,
-    arg: Option<&Bound<'_, PyAny>>,
+fn parse_detail_str<'a>(obj: &'a Bound<'_, PyAny>) -> PyResult<&'a str> {
+    let py = obj.py();
+    let Ok(s) = obj.downcast::<PyString>() else {
+        let msg = "Invalid 'detail': expected str ('values', 'index', or 'layout')".to_string();
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
+    };
+    s.to_str()
+}
+
+fn parse_strict_bool_with_expected(
+    obj: &Bound<'_, PyAny>,
     name: &str,
-) -> PyResult<Option<bool>> {
+    expected: &str,
+) -> PyResult<bool> {
+    let py = obj.py();
+    let Ok(b) = obj.downcast::<PyBool>() else {
+        let msg = format!("Invalid '{name}': expected {expected}");
+        return Err(make_specification_error(py, msg.clone(), None, msg)?);
+    };
+    Ok(b.is_true())
+}
+
+fn parse_strict_bool(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
+    parse_strict_bool_with_expected(obj, name, "bool")
+}
+
+fn parse_show_ids(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+    parse_strict_bool(obj, "show_ids")
+}
+
+fn parse_roots_only(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+    parse_strict_bool(obj, "roots_only")
+}
+
+fn parse_opt_bool(arg: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<Option<bool>> {
     let Some(obj) = arg else {
         return Ok(None);
     };
     if obj.is_none() {
         return Ok(None);
     }
-    if !obj.is_instance_of::<PyBool>() {
-        let msg = format!("Invalid '{name}': expected bool or None");
-        return Err(make_specification_error(py, msg.clone(), None, msg)?);
-    }
-    Ok(Some(obj.extract::<bool>()?))
+    parse_strict_bool_with_expected(obj, name, "bool or None").map(Some)
 }
 
 fn parse_opt_max_depth(py: Python<'_>, arg: Option<&Bound<'_, PyAny>>) -> PyResult<Option<usize>> {
@@ -374,7 +407,7 @@ fn parse_trace_options(
     max_depth: Option<&Bound<'_, PyAny>>,
     format: &str,
 ) -> PyResult<DependencyTraceOptions> {
-    let parsed_recursive = parse_opt_bool(py, recursive, "recursive")?;
+    let parsed_recursive = parse_opt_bool(recursive, "recursive")?;
     let parsed_max_depth = parse_opt_max_depth(py, max_depth)?;
     let parsed_format = match format {
         "tree" => DependencyTraceFormat::Tree,
@@ -428,13 +461,6 @@ fn parse_diagnostic_filter(
     })
 }
 
-fn wrap_check_report<'py>(py: Python<'py>, report: &CheckReport) -> PyResult<Bound<'py, PyAny>> {
-    let raw = pythonize::pythonize(py, report).map_err(|e| map_pythonize_error(py, e))?;
-    let audit_mod = py.import("f8.audit")?;
-    let report_cls = audit_mod.getattr("CheckReport")?;
-    report_cls.call1((raw,))
-}
-
 #[pymethods]
 impl PyCompiledModel {
     /// Emits and writes the compiled OpenXML (`.xlsx`) workbook to `path`.
@@ -446,7 +472,7 @@ impl PyCompiledModel {
         options: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<()> {
         let opts = match options {
-            Some(opt) if !opt.is_none() => pythonize::depythonize::<EmissionOptions>(opt)
+            Some(opt) if !opt.is_none() => depythonize_strict::<EmissionOptions>(opt)
                 .map_err(|e| map_pythonize_error(py, e))?,
             _ => EmissionOptions::default(),
         };
@@ -496,7 +522,7 @@ impl PyCompiledModel {
         options: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let opts = match options {
-            Some(opt) if !opt.is_none() => pythonize::depythonize::<EmissionOptions>(opt)
+            Some(opt) if !opt.is_none() => depythonize_strict::<EmissionOptions>(opt)
                 .map_err(|e| map_pythonize_error(py, e))?,
             _ => EmissionOptions::default(),
         };
@@ -528,18 +554,24 @@ impl PyCompiledModel {
         pythonize::pythonize(py, &res).map_err(|e| map_pythonize_error(py, e))
     }
 
-    /// Runs the unified model health check and returns a bounded `CheckReport`.
+    /// Runs the unified model health check and returns `(CheckReportDict, markdown)`.
     #[pyo3(signature = (*, input_tables = None))]
     pub fn check<'py>(
         &self,
         py: Python<'py>,
         input_tables: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    ) -> PyResult<(Bound<'py, PyAny>, String)> {
         let opts = parse_check_options(py, input_tables)?;
-        let report = py
-            .allow_threads(|| self.inner.check(&opts))
+        let (report, markdown) = py
+            .allow_threads(|| {
+                self.inner.check(&opts).map(|report| {
+                    let markdown = report.to_markdown(ActionSyntax::Python);
+                    (report, markdown)
+                })
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
-        wrap_check_report(py, &report)
+        let raw = pythonize::pythonize(py, &report).map_err(|e| map_pythonize_error(py, e))?;
+        Ok((raw, markdown))
     }
 
     /// Queries structured model diagnostics with optional filtering.
@@ -550,7 +582,7 @@ impl PyCompiledModel {
         severity: Option<&Bound<'py, PyAny>>,
         sheets: Option<&Bound<'py, PyAny>>,
         tables: Option<&Bound<'py, PyAny>>,
-        roots_only: bool,
+        #[pyo3(from_py_with = parse_roots_only)] roots_only: bool,
         input_tables: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
@@ -609,26 +641,32 @@ impl PyCompiledModel {
     pub fn to_markdown(
         &self,
         py: Python<'_>,
-        detail: &str,
-        sheets: Option<Vec<String>>,
-        tables: Option<Vec<String>>,
-        show_ids: bool,
+        #[pyo3(from_py_with = parse_detail_str)] detail: &str,
+        sheets: Option<&Bound<'_, PyAny>>,
+        tables: Option<&Bound<'_, PyAny>>,
+        #[pyo3(from_py_with = parse_show_ids)] show_ids: bool,
     ) -> PyResult<String> {
         let detail_mode = match detail {
             "values" => ModelMarkdownDetail::Values,
             "index" => ModelMarkdownDetail::Index,
             "layout" => ModelMarkdownDetail::Layout,
             other => {
-                return Err(PyValueError::new_err(format!(
+                let msg = format!(
                     "Invalid detail mode '{other}'. Expected one of 'values', 'index', 'layout'."
-                )));
+                );
+                return Err(make_specification_error(py, msg.clone(), None, msg)?);
             }
         };
 
+        let sheet_ids = parse_opt_string_seq(py, sheets, "sheets")?
+            .map(|items| items.into_iter().map(SheetId::from).collect());
+        let table_ids = parse_opt_string_seq(py, tables, "tables")?
+            .map(|items| items.into_iter().map(TableId::from).collect());
+
         let options = ModelMarkdownOptions {
             detail: detail_mode,
-            sheets: sheets.map(|items| items.into_iter().map(SheetId::from).collect()),
-            tables: tables.map(|items| items.into_iter().map(TableId::from).collect()),
+            sheets: sheet_ids,
+            tables: table_ids,
             show_ids,
         };
 
@@ -733,15 +771,6 @@ impl PyCompiledModel {
         pythonize::pythonize(py, &inspection).map_err(|e| map_pythonize_error(py, e))
     }
 
-    /// Returns a high-level `TableAuditor` wrapper for inspecting and exporting `table`.
-    #[pyo3(signature = (table,))]
-    pub fn table<'py>(&self, py: Python<'py>, table: &str) -> PyResult<Bound<'py, PyAny>> {
-        let raw = self.inspect_table(py, table)?;
-        let audit_mod = py.import("f8.audit")?;
-        let auditor_cls = audit_mod.getattr("TableAuditor")?;
-        auditor_cls.call1((raw,))
-    }
-
     /// Returns the physical grid `SheetInspection` dictionary for `sheet`.
     #[pyo3(signature = (sheet,))]
     pub fn inspect_sheet<'py>(&self, py: Python<'py>, sheet: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -820,18 +849,24 @@ impl PyRecomputedModel {
         Ok(PyRecomputedModel::new(recomputed))
     }
 
-    /// Runs the unified model health check on this recomputed view and returns a `CheckReport`.
+    /// Runs the unified model health check on this recomputed view and returns `(CheckReportDict, markdown)`.
     #[pyo3(signature = (*, input_tables = None))]
     pub fn check<'py>(
         &self,
         py: Python<'py>,
         input_tables: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    ) -> PyResult<(Bound<'py, PyAny>, String)> {
         let opts = parse_check_options(py, input_tables)?;
-        let report = py
-            .allow_threads(|| self.inner.check(&opts))
+        let (report, markdown) = py
+            .allow_threads(|| {
+                self.inner.check(&opts).map(|report| {
+                    let markdown = report.to_markdown(ActionSyntax::Python);
+                    (report, markdown)
+                })
+            })
             .map_err(|e| map_inspection_error(py, &e))?;
-        wrap_check_report(py, &report)
+        let raw = pythonize::pythonize(py, &report).map_err(|e| map_pythonize_error(py, e))?;
+        Ok((raw, markdown))
     }
 
     /// Queries structured model diagnostics on this recomputed view with optional filtering.
@@ -842,7 +877,7 @@ impl PyRecomputedModel {
         severity: Option<&Bound<'py, PyAny>>,
         sheets: Option<&Bound<'py, PyAny>>,
         tables: Option<&Bound<'py, PyAny>>,
-        roots_only: bool,
+        #[pyo3(from_py_with = parse_roots_only)] roots_only: bool,
         input_tables: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();

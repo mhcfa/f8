@@ -343,11 +343,17 @@ describe("TypeScript Fluent Builder DSL", () => {
       10n,
     ]
     for (const badCell of unsupportedCells) {
-      expect(() => untypedStrictTbl.setCell("r1", "c1", badCell)).toThrow()
-      expect(() => untypedStrictTbl.setCell("r1", "c2", badCell)).toThrow()
+      expect(() => untypedStrictTbl.setCell("r1", "c1", badCell)).toThrow(
+        /^Cell override for row 'r1', col 'c1' must be a scalar literal, Cell, or plain options object, got /
+      )
+      expect(() => untypedStrictTbl.setCell("r1", "c2", badCell)).toThrow(
+        /^Cell override for row 'r1', col 'c2' must be a scalar literal, Cell, or plain options object, got /
+      )
       expect(() =>
         untypedStrictTbl.setCells("r1", ["c1", "c2"], badCell)
-      ).toThrow()
+      ).toThrow(
+        /^Cell override for row 'r1', col 'c1' must be a scalar literal, Cell, or plain options object, got /
+      )
     }
 
     // Non-scalar values inside Cell / DetailedCellInput fail eagerly too
@@ -2860,5 +2866,195 @@ describe("TypeScript Fluent Builder DSL", () => {
         compile(badManifest as Parameters<typeof compile>[0], [minTbl, minTbl2])
       ).toThrow(SpecificationError)
     }
+  })
+
+  it("clones cell options in addRow/toSpec, rejects undefined cell entries atomically, guards non-string currency, and rejects detached sheet duplicates", () => {
+    // (a) Mutation isolation in Table.addRow and Table.toSpec
+    const mutableCellOpts: {
+      value: number
+      note: string
+      currency: CurrencyCodeInput
+    } = {
+      value: 100.0,
+      note: "initial",
+      currency: "usd",
+    }
+    const model = new Model({ name: "MutationIsolation" })
+    const tbl = model.addSheet("S1").addTable("T1", "Table 1")
+    tbl.addColumn("c1", { header: "C1", format: "currency" })
+    tbl.addRow("r1", { cells: { c1: mutableCellOpts } })
+
+    // Mutate caller object after addRow
+    mutableCellOpts.value = 999.0
+    mutableCellOpts.note = "mutated-after-addRow"
+    mutableCellOpts.currency = "EUR"
+
+    const spec1 = tbl.toSpec()
+    const row1Spec = spec1.rows[0]
+    expect(row1Spec?.kind).toBe("data")
+    if (row1Spec?.kind === "data") {
+      const cellSpec = row1Spec.cells?.c1
+      expect(cellSpec).toEqual({
+        value: 100.0,
+        note: "initial",
+        currency: "usd",
+      })
+      if (
+        typeof cellSpec === "object" &&
+        cellSpec !== null &&
+        "value" in cellSpec
+      ) {
+        ;(cellSpec as { value: number; note: string }).value = 777.0
+        ;(cellSpec as { value: number; note: string }).note =
+          "mutated-after-toSpec"
+      }
+    }
+
+    // Subsequent toSpec() and compile() are unaffected by mutations to spec1
+    const spec2 = tbl.toSpec()
+    expect(spec2.rows[0]).toEqual({
+      kind: "data",
+      id: "r1",
+      cells: { c1: { value: 100.0, note: "initial", currency: "usd" } },
+    })
+    const compiled = model.compile()
+    try {
+      expect(compiled.num("T1", "r1", "c1")).toBe(100.0)
+      expect(compiled.inspectCell("T1", "r1", "c1").note).toBe("initial")
+      expect(compiled.inspectCell("T1", "r1", "c1").currency).toBe("usd")
+    } finally {
+      compiled.dispose()
+    }
+
+    // (b) Table.addRow rejects undefined cell entries atomically
+    const atomicTbl = new Table("TAtomic", "Atomic")
+    atomicTbl.addColumn("c1", { header: "C1" })
+    atomicTbl.addColumn("c2", { header: "C2" })
+    expect(() =>
+      atomicTbl.addRow("r1", {
+        cells: {
+          c1: 10.0,
+          c2: undefined as unknown as number,
+        },
+      })
+    ).toThrow(/undefined/i)
+    expect(atomicTbl.toSpec().rows).toEqual([])
+    // Row ID "r1" was not partially registered
+    atomicTbl.addRow("r1", { cells: { c1: 10.0, c2: null } })
+    expect(atomicTbl.toSpec().rows).toHaveLength(1)
+
+    // (c) Non-string currency across all builder entrypoints: toSpec() succeeds without TypeError, compile() throws SpecificationError
+    const badCurrency = 123 as unknown as CurrencyCodeInput
+    const buildNonStringCurrencyModels: readonly (() => Model)[] = [
+      () => {
+        const m = new Model()
+        const t = m.addSheet("S").addTable("T", "T", { currency: badCurrency })
+        t.addColumn("c1", { header: "C1" })
+        t.addRow("r1", { cells: { c1: 10 } })
+        return m
+      },
+      () => {
+        const m = new Model()
+        const t = m.addSheet("S").addTable("T", "T")
+        t.addColumn("c1", { header: "C1", currency: badCurrency })
+        t.addRow("r1", { cells: { c1: 10 } })
+        return m
+      },
+      () => {
+        const m = new Model()
+        const t = m.addSheet("S").addTable("T", "T")
+        t.addColumn("c1", { header: "C1" })
+        t.addRow("r1", { currency: badCurrency, cells: { c1: 10 } })
+        return m
+      },
+      () => {
+        const m = new Model()
+        const t = m.addSheet("S").addTable("T", "T")
+        t.addColumn("c1", { header: "C1" })
+        t.addRow("r1", {
+          cells: { c1: new Cell({ value: 10, currency: badCurrency }) },
+        })
+        return m
+      },
+      () => {
+        const m = new Model()
+        const t = m.addSheet("S").addTable("T", "T")
+        t.addColumn("c1", { header: "C1" })
+        t.addRow("r1", { cells: { c1: 10 } })
+        t.setCell("r1", "c1", { value: 10, currency: badCurrency })
+        return m
+      },
+      () => {
+        const m = new Model()
+        const t = m.addSheet("S").addTable("T", "T")
+        t.addColumn("c1", { header: "C1" })
+        t.addRow("r1", { cells: { c1: 10 } })
+        t.setCells("r1", "c1", { value: 10, currency: badCurrency })
+        return m
+      },
+      () => {
+        const m = new Model()
+        const t = m.addSheet("S").addTable("T", "T")
+        t.addColumn("c1", { header: "C1" })
+        t.addRow("r1", { cells: { c1: { value: 10, currency: badCurrency } } })
+        return m
+      },
+    ]
+    for (const makeBadModel of buildNonStringCurrencyModels) {
+      const m = makeBadModel()
+      expect(() => m.toSpec()).not.toThrow()
+      expect(() => m.compile()).toThrow(SpecificationError)
+    }
+
+    // (d) Detached Sheet with { model } enforces both sheet-local and model-wide duplicate table IDs
+    const parentModel = new Model({ name: "ParentModel" })
+    parentModel.addSheet("Attached").addTable("T_Attached", "Attached Table")
+    const detached = new Sheet("Detached", { model: parentModel })
+    expect(() => detached.addTable("T_Attached", "Model Dup")).toThrow(
+      "Table 'T_Attached' already exists in model 'ParentModel'"
+    )
+    detached.addTable("T1", "First")
+    expect(() => detached.addTable("T1", "Second")).toThrow(
+      "Table 'T1' already exists in sheet 'Detached'"
+    )
+  })
+
+  it("handles '__proto__' row and column IDs safely in Table builder, toSpec(), and compile()", () => {
+    const model = new Model({ name: "ProtoBuilder" })
+    const tbl = model.addSheet("S1").addTable("T", "Proto Table")
+    tbl.addColumn("__proto__", { header: "Proto Col" })
+    tbl.addColumn("other", { header: "Other" })
+    tbl.addRow("__proto__", {
+      cells: { ["__proto__"]: 10.0, other: 5.0 },
+    })
+    tbl.addRow("r2", {
+      cells: { ["__proto__"]: 20.0, other: 30.0 },
+    })
+    tbl.setCell("__proto__", "__proto__", { value: 42.0, note: "proto cell" })
+    tbl.setCells("r2", "__proto__", 77.0)
+
+    const spec = tbl.toSpec()
+    const row0 = spec.rows[0]
+    expect(row0?.kind).toBe("data")
+    if (row0?.kind === "data" && row0.cells !== undefined) {
+      expect(Object.getPrototypeOf(row0.cells)).toBe(Object.prototype)
+      expect(Object.hasOwn(row0.cells, "__proto__")).toBe(true)
+      expect(Object.keys(row0.cells)).toContain("__proto__")
+      expect(row0.cells["__proto__"]).toEqual({
+        value: 42.0,
+        note: "proto cell",
+      })
+    }
+
+    const compiled = model.compile()
+    try {
+      expect(compiled.num("T", "__proto__", "__proto__")).toBe(42.0)
+      expect(compiled.num("T", "__proto__", "other")).toBe(5.0)
+      expect(compiled.num("T", "r2", "__proto__")).toBe(77.0)
+      expect(compiled.num("T", "r2", "other")).toBe(30.0)
+    } finally {
+      compiled.dispose()
+    }
+    expect(Object.hasOwn(Object.prototype, "other")).toBe(false)
   })
 })

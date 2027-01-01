@@ -592,3 +592,92 @@ fn test_dotted_function_name_roundtrip_and_malformed_rejection() {
         assert!(Expr::parse(bad).is_err(), "expected parse error on '{bad}'");
     }
 }
+
+#[test]
+fn test_relative_offset_strict_integer_grammar_and_eof_diagnostics() {
+    use f8_core::expr::ast::{ColSelector, RelativeOffset, RowSelector, TableRef};
+
+    // 1. Decimal, scientific, zero, out-of-range, sign, and empty tokens fail with exact raw `found`
+    for (formula, expected_found) in [
+        (r#"T["r", col.prev(1.0)]"#, "1.0"),
+        (r#"T["r", col.next(1.0)]"#, "1.0"),
+        (r#"T[row.prev(1e2), "c"]"#, "1e2"),
+        (r#"T[row.next(1E2), "c"]"#, "1E2"),
+        (r#"T["r", col.prev(1E+2)]"#, "1E+2"),
+        (r#"T["r", col.prev(1.0e2)]"#, "1.0e2"),
+        (r#"T["r", col.prev(0)]"#, "0"),
+        (r#"T["r", col.prev(00)]"#, "00"),
+        (r#"T["r", col.prev(2147483648)]"#, "2147483648"),
+        (r#"T["r", col.prev(-1)]"#, "-"),
+        (r#"T["r", col.prev(+1)]"#, "+"),
+        (r#"T["r", col.prev()]"#, ")"),
+    ] {
+        let err = Expr::parse(formula).expect_err(&format!("'{formula}' must fail"));
+        assert!(
+            matches!(
+                err,
+                ParseError::UnexpectedToken {
+                    expected: "positive integer offset",
+                    ref found,
+                    ..
+                } if found == expected_found
+            ),
+            "expected UnexpectedToken(expected='positive integer offset', found='{expected_found}') for '{formula}', got {err:?}"
+        );
+    }
+
+    // 2. Immediate EOF after '(' emits UnexpectedEof { expected: "positive integer offset" }
+    for truncated in [
+        r#"T["r", col.prev("#,
+        r#"T["r", col.next("#,
+        r#"T[row.prev("#,
+        r#"T[row.next("#,
+    ] {
+        let err = Expr::parse(truncated).expect_err(&format!("'{truncated}' must fail"));
+        assert_eq!(
+            err,
+            ParseError::UnexpectedEof {
+                expected: "positive integer offset",
+            },
+            "immediate EOF mismatch for '{truncated}'"
+        );
+    }
+
+    // 3. EOF after a valid integer still reports missing ')'
+    for (truncated, expected_rparen) in [
+        (r#"T["r", col.prev(2"#, "')' after col.prev offset"),
+        (r#"T["r", col.next(2"#, "')' after col.next offset"),
+        (r#"T[row.prev(2"#, "')' after row.prev offset"),
+        (r#"T[row.next(2"#, "')' after row.next offset"),
+    ] {
+        let err = Expr::parse(truncated).expect_err(&format!("'{truncated}' must fail"));
+        assert_eq!(
+            err,
+            ParseError::UnexpectedEof {
+                expected: expected_rparen,
+            },
+            "post-integer EOF mismatch for '{truncated}'"
+        );
+    }
+
+    // 4. Valid pure decimal integers (including leading zero "01") parse and display accurately
+    let prev1 = Expr::parse(r#"T["r", col.prev(1)]"#).unwrap();
+    let prev01 = Expr::parse(r#"T["r", col.prev(01)]"#).unwrap();
+    assert_eq!(
+        prev1,
+        Expr::Reference(TableRef::new(
+            "T",
+            RowSelector::Key("r".into()),
+            ColSelector::Offset(RelativeOffset::Prev(1)),
+        ))
+    );
+    assert_eq!(prev01, prev1);
+    assert_eq!(prev1.to_string(), r#"T["r", col.prev]"#);
+    assert_eq!(prev01.to_string(), r#"T["r", col.prev]"#);
+
+    for valid in [r#"T["r", col.prev(2)]"#, r#"T["r", col.prev(2147483647)]"#] {
+        let parsed = Expr::parse(valid).unwrap();
+        assert_eq!(parsed.to_string(), valid);
+        assert_eq!(Expr::parse(&parsed.to_string()).unwrap(), parsed);
+    }
+}

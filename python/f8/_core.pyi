@@ -4,7 +4,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Never, final
 
-from f8.audit import CheckReport, TableAuditor
 from f8.types import (
     CellCoordinate,
     CellError,
@@ -30,6 +29,22 @@ from f8.types import (
     TableInspection,
 )
 
+__all__ = [
+    "__version__",
+    "compile",
+    "default_theme",
+    "format_cell_value",
+    "_CompiledModel",
+    "_RecomputedModel",
+    "F8Error",
+    "CycleDetectedError",
+    "ReferenceResolutionError",
+    "SpecificationError",
+    "FormulaParseError",
+    "InspectionError",
+    "EmissionError",
+]
+
 __version__: str
 
 def format_cell_value(
@@ -45,18 +60,15 @@ def format_cell_value(
 def default_theme() -> dict[str, object]:
     """Returns the built-in `corporate_navy` theme specification dictionary."""
 
-def render_check_report_markdown(report: CheckReportDict) -> str:
-    """Renders a serialized `CheckReport` dictionary to Markdown using Python drill-down syntax."""
-
 def compile(
     manifest: ManifestInput,
     tables: Sequence[TableInput],
-) -> CompiledModel:
-    """Compiles a project manifest and table specifications into an evaluated `CompiledModel`."""
+) -> _CompiledModel:
+    """Compiles a project manifest and table specifications into a native `_CompiledModel`."""
 
 @final
-class CompiledModel:
-    """Compiled, verified, and evaluated financial model ready for auditing and `.xlsx` emission."""
+class _CompiledModel:
+    """Native compiled, verified, and evaluated financial model handle."""
 
     def __new__(cls, _: Never, /) -> Never: ...
     def emit_workbook(self, options: EmissionOptions | None = None) -> bytes:
@@ -65,14 +77,14 @@ class CompiledModel:
     def save(self, path: str | Path, options: EmissionOptions | None = None) -> None:
         """Emits and writes the compiled OpenXML (`.xlsx`) workbook to `path`."""
 
-    def recompute(self, overrides: CellOverrides) -> RecomputedModel:
+    def recompute(self, overrides: CellOverrides) -> _RecomputedModel:
         """Incrementally recomputes affected downstream cells after pinning `overrides`."""
 
     def summary(self) -> ModelSummary:
         """Returns high-level structural and cell classification statistics for the model."""
 
-    def check(self, *, input_tables: Sequence[str] | None = None) -> CheckReport:
-        """Runs the unified model health check and returns a bounded `CheckReport`."""
+    def check(self, *, input_tables: Sequence[str] | None = None) -> tuple[CheckReportDict, str]:
+        """Runs the unified model health check and returns `(CheckReportDict, markdown)`."""
 
     def diagnostics(
         self,
@@ -147,9 +159,6 @@ class CompiledModel:
     def inspect_table(self, table: str) -> TableInspection:
         """Returns the raw 2D `TableInspection` dictionary for `table`."""
 
-    def table(self, table: str) -> TableAuditor:
-        """Returns a high-level `TableAuditor` wrapper for inspecting and exporting `table`."""
-
     def inspect_sheet(self, sheet: str) -> SheetInspection:
         """Returns the physical grid `SheetInspection` dictionary for `sheet`."""
 
@@ -178,15 +187,15 @@ class CompiledModel:
         """Traces direct or recursive downstream dependent cells for the target coordinate."""
 
 @final
-class RecomputedModel:
-    """Immutable, value-only recomputed view over a compiled financial model."""
+class _RecomputedModel:
+    """Native immutable, value-only recomputed view handle over a compiled financial model."""
 
     def __new__(cls, _: Never, /) -> Never: ...
-    def recompute(self, overrides: CellOverrides) -> RecomputedModel:
+    def recompute(self, overrides: CellOverrides) -> _RecomputedModel:
         """Chains another incremental recompute on top of this recomputed view."""
 
-    def check(self, *, input_tables: Sequence[str] | None = None) -> CheckReport:
-        """Runs the unified model health check on this recomputed view."""
+    def check(self, *, input_tables: Sequence[str] | None = None) -> tuple[CheckReportDict, str]:
+        """Runs the unified model health check and returns `(CheckReportDict, markdown)`."""
 
     def diagnostics(
         self,

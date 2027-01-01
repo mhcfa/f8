@@ -4,11 +4,12 @@ use indexmap::IndexMap;
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, FormatUnderline};
 
 use super::error::EmissionError;
-use crate::compiler::layout::StyleRole;
+use crate::compiler::layout::{HeaderTierPosition, StyleRole};
 use crate::model::conditional_format::{
     DiscreteFormatStyle, ScaleDirection, SemanticTone, ToneStyleMode,
 };
 use crate::model::format::{CurrencyCode, FormatPreset, SemanticStyle, Shade};
+use crate::model::table::AxisRole;
 use crate::model::theme::{
     BorderStyle, ConditionalFormatThemeConfig, PaletteConfig, Theme, ToneStyle, parse_hex_rgb,
 };
@@ -557,7 +558,10 @@ impl FormatCache {
         }
 
         // 6. Number Format Mask
-        if let Some(preset) = key.preset {
+        let resolved_preset = key
+            .preset
+            .or_else(|| key.decimals.map(|_| FormatPreset::Number));
+        if let Some(preset) = resolved_preset {
             let mask = self
                 .theme
                 .resolve_number_format(preset, key.decimals, key.currency)?;
@@ -591,6 +595,13 @@ impl FormatCache {
         self.super_header_format.clone()
     }
 
+    /// Returns the super-header format, optionally enabling OpenXML text wrapping (`wrapText="1"`).
+    #[must_use]
+    pub(crate) fn super_header_format_for(&self, wrap_text: bool) -> Format {
+        let fmt = self.super_header_format.clone();
+        if wrap_text { fmt.set_text_wrap() } else { fmt }
+    }
+
     /// Returns the upper-tier stacked column header format (descriptor or measure, without bottom border).
     #[must_use]
     pub fn col_header_upper_format(&self, is_descriptor: bool) -> Format {
@@ -609,6 +620,32 @@ impl FormatCache {
         } else {
             self.col_header_measure_format.clone()
         }
+    }
+
+    /// Returns the column header format for the given tier position and axis role,
+    /// optionally enabling OpenXML text wrapping (`wrapText="1"`).
+    #[must_use]
+    pub(crate) fn col_header_format_for(
+        &self,
+        position: HeaderTierPosition,
+        role: AxisRole,
+        wrap_text: bool,
+    ) -> Format {
+        let fmt = match (position, role) {
+            (HeaderTierPosition::Upper, AxisRole::Descriptor) => {
+                self.col_header_upper_descriptor_format.clone()
+            }
+            (HeaderTierPosition::Upper, AxisRole::Measure) => {
+                self.col_header_upper_measure_format.clone()
+            }
+            (HeaderTierPosition::Bottom, AxisRole::Descriptor) => {
+                self.col_header_descriptor_format.clone()
+            }
+            (HeaderTierPosition::Bottom, AxisRole::Measure) => {
+                self.col_header_measure_format.clone()
+            }
+        };
+        if wrap_text { fmt.set_text_wrap() } else { fmt }
     }
 
     /// Returns true if the theme defines a background fill for column headers.
@@ -724,5 +761,56 @@ impl FormatCache {
     #[must_use]
     pub const fn theme(&self) -> &Theme {
         &self.theme
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_header_format_for_helpers_toggle_wrap_text_exhaustively() {
+        let theme = Theme::corporate_navy();
+        let cache = FormatCache::new(&theme).unwrap();
+
+        let super_unwrapped = format!("{:?}", cache.super_header_format_for(false));
+        let super_wrapped = format!("{:?}", cache.super_header_format_for(true));
+        assert_eq!(
+            super_unwrapped,
+            format!("{:?}", cache.super_header_format())
+        );
+        assert!(super_unwrapped.contains("text_wrap: false"));
+        assert!(super_wrapped.contains("text_wrap: true"));
+        assert!(super_wrapped.contains("horizontal: CenterAcross"));
+
+        for (position, role, public_fmt) in [
+            (
+                HeaderTierPosition::Upper,
+                AxisRole::Descriptor,
+                cache.col_header_upper_format(true),
+            ),
+            (
+                HeaderTierPosition::Upper,
+                AxisRole::Measure,
+                cache.col_header_upper_format(false),
+            ),
+            (
+                HeaderTierPosition::Bottom,
+                AxisRole::Descriptor,
+                cache.col_header_format(true),
+            ),
+            (
+                HeaderTierPosition::Bottom,
+                AxisRole::Measure,
+                cache.col_header_format(false),
+            ),
+        ] {
+            let unwrapped = format!("{:?}", cache.col_header_format_for(position, role, false));
+            let wrapped = format!("{:?}", cache.col_header_format_for(position, role, true));
+            assert_eq!(unwrapped, format!("{public_fmt:?}"));
+            assert!(unwrapped.contains("text_wrap: false"));
+            assert!(wrapped.contains("text_wrap: true"));
+        }
     }
 }
